@@ -281,9 +281,10 @@ function App() {
   }, [symbolQuery, cSymbols]);
   const chapter = chapterIndex >= 0 ? chapters[chapterIndex] : undefined;
   const lessonStops = lessonStopsFor(chapterIndex);
-  const activeChapterFixture = chapterIndex === 5
-    ? referenceLessonFixture
-    : chapter?.example;
+  const currentLessonStop = lessonStops[Math.min(lessonStopIndex, Math.max(0, lessonStops.length - 1))];
+  const activeChapterFixture = chapterIndex >= 0
+    ? currentLessonStop?.fixture ?? (chapterIndex === 5 ? referenceLessonFixture : chapter?.example)
+    : undefined;
   const opcodeDescriptors = opcodeData as Opcode[];
   const allProtos = useMemo(() => {
     const result: LuaProto[] = [];
@@ -515,7 +516,7 @@ function App() {
         setSourceName(chapters[index].files[0]);
       }
       setFollowExecution(false);
-      loadExample(index === 5 ? referenceLessonFixture : chapters[index].example);
+      loadExample(firstStop?.fixture ?? (index === 5 ? referenceLessonFixture : chapters[index].example));
     } else {
       setLessonStopIndex(0);
       setSourceName("lvm.c");
@@ -541,6 +542,11 @@ function App() {
     if (compileDiagnostic) {
       setLessonError("Fix the compile error before running a verified lesson stop.");
       return;
+    }
+    const fixture = stop.fixture ?? (chapterIndex === 5 ? referenceLessonFixture : chapter?.example);
+    if (fixture && code !== fixture) {
+      loadIntoRuntime(fixture);
+      setMessage(`Loaded fixture for ${stop.fixtureLabel ?? stop.investigationTitle ?? stop.title}`);
     }
     const requestId = ++stopRequestRef.current;
     let spec: { kind: "reach-opcode"; opcode: number; protoAddress?: number; occurrence?: number } | { kind: "step-once"; fromStep?: number } | { kind: "complete" };
@@ -615,8 +621,7 @@ function App() {
     workerRef.current?.postMessage({ type: "RESOLVE_INDEX", index });
   };
   const handleCodeChange = (value: string) => {
-    const inReferenceLesson = workspaceMode === "guided" && chapterIndex >= 0 && activeChapterFixture !== undefined &&
-      (code === activeChapterFixture || experimentActive);
+    const inReferenceLesson = workspaceMode === "guided" && chapterIndex >= 0 && activeChapterFixture !== undefined;
     if (inReferenceLesson) {
       if (!experimentActive) archiveExperiment(experimentCode, value);
       setExperimentActive(true);
@@ -1419,7 +1424,8 @@ function App() {
         setRunning((value) => !value);
       } else if (event.code === "F10" || event.key.toLowerCase() === "s") {
         event.preventDefault();
-        stepForward();
+        if (event.shiftKey) workerRef.current?.postMessage({ type: "NEXT_LINE" });
+        else stepForward();
       } else if (event.code === "F11" || event.key.toLowerCase() === "m") {
         event.preventDefault();
         stepMicro(1);

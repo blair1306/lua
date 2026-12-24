@@ -35,6 +35,12 @@ export type ReferenceLessonStop = {
   verify?: LessonVerification;
   /** Present when the stop can only be read because the browser runtime lacks the facility. */
   sourceOnlyReason?: string;
+  /** Fixture loaded before this stop's execution action. */
+  fixture?: string;
+  /** Human-readable fixture/investigation label shown beside progress. */
+  fixtureLabel?: string;
+  investigationId?: string;
+  investigationTitle?: string;
 };
 
 export type LessonRunContext = {

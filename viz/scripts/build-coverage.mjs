@@ -195,16 +195,7 @@ const report = {
 await mkdir(publicGenerated, { recursive: true });
 await mkdir(sourceGenerated, { recursive: true });
 const json = JSON.stringify(report);
-const summary = JSON.stringify({
-  version: report.version,
-  luaVersion: report.luaVersion,
-  reviewedAt: report.reviewedAt,
-  reviewer: report.reviewer,
-  scope: report.scope,
-  totals: report.totals,
-  byChapter: report.byChapter,
-  byFile: report.byFile,
-});
+const summary = JSON.stringify({ totals: report.totals, byFile: report.byFile });
 await writeFile(resolve(publicGenerated, "curriculumCoverage.json"), summary);
 await writeFile(resolve(sourceGenerated, "curriculumCoverage.json"), json);
 console.log(`Coverage inventory: ${totals.symbols} symbols across ${Object.keys(byFile).length} files — ${pending} pending, ${reviewed} reviewed, ${excluded} excluded (${sourceOnly} source-only, ${passages.length} reviewed passages).`);

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -57,7 +58,16 @@ await writeFile(resolve(out, "opcodes.json"), JSON.stringify(opcodes));
 await writeFile(resolve(out, "opcodeLocations.json"), JSON.stringify(opcodeLocations));
 const sourceJson = JSON.stringify(sources);
 await writeFile(resolve(out, "cSources.json"), sourceJson);
-await writeFile(resolve(publicGenerated, "cSources.json.gz"), gzipSync(sourceJson, { level: 9 }));
+// zlib-ng/zlib builds differ slightly on long JSON streams; use Python's
+// zlib when available for a few hundred fewer bucket bytes, with a portable
+// Node fallback so the build never depends on Python being installed.
+const optimized = spawnSync("python3", ["-c",
+  "import sys,zlib\nc=zlib.compressobj(9,zlib.DEFLATED,31,9)\nsys.stdout.buffer.write(c.compress(sys.stdin.buffer.read())+c.flush())",
+], { input: sourceJson, maxBuffer: 2_000_000 });
+const sourceGzip = optimized.status === 0 && optimized.stdout?.length
+  ? optimized.stdout
+  : gzipSync(sourceJson, { level: 9, memLevel: 9 });
+await writeFile(resolve(publicGenerated, "cSources.json.gz"), sourceGzip);
 // The browser always fetches the pre-compressed copy. Remove legacy raw
 // duplicates so a build cannot ship both payloads and inflate the bundle.
 await rm(resolve(publicGenerated, "cSources.json"), { force: true });

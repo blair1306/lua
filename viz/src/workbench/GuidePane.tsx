@@ -141,13 +141,17 @@ export function GuidePane({
         /></div>
       ) : (
         <div className="guide-body">
-          <div className="guide-lesson">
+          <div className="guide-lesson" data-stop-id={stop?.id} data-action={stop?.action.kind}>
             {lesson && stop ? <>
               <div className="lesson-progress">
                 <span>STEP {lesson.index + 1} / {lesson.stops.length}</span>
                 <span className={`stop-kind ${stop.action.kind === "read" ? "stop-read" : "stop-run"}`}>{stop.sourceOnlyReason ? "Source-only" : stop.action.kind === "read" ? "Read source" : "Run to event"}</span>
                 <small>{lesson.completed.length} complete</small>
               </div>
+              {(stop.investigationTitle || stop.fixtureLabel) && <div className="lesson-investigation">
+                <strong>{stop.investigationTitle ?? "Investigation"}</strong>
+                {stop.fixtureLabel && stop.fixtureLabel !== stop.investigationTitle && <span>{stop.fixtureLabel}</span>}
+              </div>}
               <p className="guide-focus">{stop.question}</p>
               <p className="guide-note">{stop.body}</p>
               {stop.sourceOnlyReason && <p className="lesson-source-only"><strong>Browser limitation:</strong> {stop.sourceOnlyReason} Read the highlighted branch and its effects; execution is disabled for this passage.</p>}
