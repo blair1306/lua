@@ -1,0 +1,2240 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import opcodeData from "../generated/opcodes.json";
+import opcodeLocations from "../generated/opcodeLocations.json";
+import { chapters } from "../curriculum/chapters";
+import { chapterChecks } from "../curriculum/checks";
+import { evaluateLessonEvidence, referenceLessonFixture, type LessonRunContext, type ReferenceLessonStop } from "../curriculum/lesson";
+import { lessonStopsFor } from "../curriculum/chapterLessons";
+import { decodeInstruction, type DecodedInstruction, type Opcode } from "../engine/opcodes";
+import { describeInstruction } from "../engine/opcodeGuide";
+import { buildMacroExpansion, buildSymbolIndex, buildSymbolPreview, type MacroExpansion, type SymbolPreview } from "../engine/cSource";
+import { decodeWorkbenchHash, encodeWorkbenchHash } from "../engine/urlState";
+import type { AbiLayout, LuaBlock, LuaCallInfo, LuaConsoleLine, LuaGcListPage, LuaGcObject, LuaGcSnapshot, LuaProto, LuaSnapshot, LuaStringInspection, LuaSymbolicTrace, LuaTableInspection, LuaThreadInfo, LuaTrace, LuaValueEntry, WorkerResponse } from "../worker/protocol";
+import { PaneHeader, TValueReadout, InspectorValue, TableInspector, StringInspector, TableReadout, NodeReadout, formatBytes, GcObjectLink, AllocationStructReadout } from "./Inspectors";
+import { allocationKind } from "./kinds";
+import { HeapCanvas } from "./HeapCanvas";
+import { SourcePane } from "./SourcePane";
+import { latestTraceHook, mergeTraceWindow, retainedTraceHook } from "./traceWindow";
+import { liveLocalName } from "./locals";
+import { EditorPane } from "./EditorPane";
+import { registerAccess } from "../engine/registerAccess";
+import { MachinePane } from "./MachinePane";
+import { GuidePane } from "./GuidePane";
+import { BytecodePane } from "./BytecodePane";
+import { buildInstructionConcepts } from "../engine/walkthrough";
+import { MapPane } from "./MapPane";
+import type { SourceAnnotation } from "./SourcePane";
+import {
+  clearWorkspace,
+  exportWorkspace,
+  loadWorkspace,
+  planWorkspaceImport,
+  saveWorkspace,
+  type Bookmark,
+  type CheckResponse,
+  type ImportPlan,
+  type ReadingNote,
+  type WorkspaceData,
+} from "./workspaceData";
+
+const demo = `local total = 0
+for i = 1, 4 do
+  total = total + i
+end
+return total`;
+
+const sourcePriority = ["lua.h", "luaconf.h", "lobject.h", "lstate.h", "lopcodes.h", "lvm.c", "ldo.c", "ldebug.c", "lapi.c", "lfunc.c", "lgc.c", "ltable.h", "ltable.c", "lstring.c", "ltm.c", "llex.c", "lparser.c", "lcode.c", "lmathlib.c", "lstrlib.c"];
+const LUA_REGISTRYINDEX = -1073742823;
+const LUA_UPVALUE1 = LUA_REGISTRYINDEX - 1;
+const constantFieldByOpcode: Record<string, string> = {
+  LOADK: "Bx", GETTABUP: "C", GETFIELD: "C", SETTABUP: "B", SETFIELD: "B", SELF: "C",
+  ADDK: "C", SUBK: "C", MULK: "C", MODK: "C", POWK: "C", DIVK: "C", IDIVK: "C",
+  BANDK: "C", BORK: "C", BXORK: "C", EQK: "B", MMBINK: "B", EXTRAARG: "Ax",
+};
+const upvalueFieldByOpcode: Record<string, string> = {
+  GETUPVAL: "B", SETUPVAL: "B", GETTABUP: "B", SETTABUP: "A",
+};
+
+function withFieldRanges(decoded: DecodedInstruction) {
+  let remaining = 32;
+  return decoded.fields.map((field, index) => {
+    remaining -= field.width;
+    return { ...field, index, shift: remaining, high: remaining + field.width - 1 };
+  });
+}
+
+function instructionAnnotation(decoded: DecodedInstruction, proto?: LuaProto, pc = -1): string {
+  if (!proto) return "";
+  const fieldValue = (name: string) => decoded.fields.find((field) => field.name === name)?.value;
+  const parts: string[] = [];
+  const upvalueField = upvalueFieldByOpcode[decoded.name];
+  if (upvalueField) {
+    const index = fieldValue(upvalueField);
+    if (index !== undefined && proto.upvalues[index]) {
+      const upvalue = proto.upvalues[index];
+      parts.push(`U[${index}] = ${upvalue.name || "?"}${upvalue.instack ? " (stack)" : " (outer)"}`);
+    }
+  }
+  const constantField = constantFieldByOpcode[decoded.name];
+  if (constantField) {
+    const index = fieldValue(constantField);
+    if (index !== undefined && proto.constants[index]) {
+      const constant = proto.constants[index];
+      parts.push(`K[${index}] = ${typeof constant.value === "string" ? JSON.stringify(constant.value) : String(constant.value)}`);
+    }
+  }
+  if (decoded.name === "CLOSURE") {
+    const index = fieldValue("Bx");
+    if (index !== undefined && proto.children?.[index])
+      parts.push(`Proto ${proto.children[index].name}`);
+  }
+  const destination = fieldValue("A");
+  const destinationName = destination === undefined
+    ? undefined
+    : liveLocalName(proto, pc, destination);
+  if (destinationName) parts.push(`A=R${destination}(${destinationName})`);
+  return parts.length ? `; ${parts.join(" · ")}` : "";
+}
+const expKinds = [
+  "VVOID", "VNIL", "VTRUE", "VFALSE", "VK", "VKFLT", "VKINT", "VKSTR",
+  "VNONRELOC", "VLOCAL", "VVARGVAR", "VGLOBAL", "VUPVAL", "VCONST",
+  "VINDEXED", "VVARGIND", "VINDEXUP", "VINDEXI", "VINDEXSTR", "VJMP",
+  "VRELOC", "VCALL", "VVARARG",
+];
+
+function getBranchTarget(decoded: DecodedInstruction, pc: number): number | undefined {
+  const field = (name: string) => decoded.fields.find((item) => item.name === name);
+  if (decoded.name === "JMP") {
+    const offset = field("sJ")?.signed;
+    return offset === undefined ? undefined : pc + 1 + offset;
+  }
+  if (decoded.name === "FORLOOP" || decoded.name === "TFORLOOP") {
+    const offset = field("Bx")?.value;
+    return offset === undefined ? undefined : pc + 1 - offset;
+  }
+  if (decoded.name === "FORPREP") {
+    const offset = field("Bx")?.value;
+    return offset === undefined ? undefined : pc + offset + 2;
+  }
+  if (decoded.name === "TFORPREP") {
+    const offset = field("Bx")?.value;
+    return offset === undefined ? undefined : pc + 1 + offset;
+  }
+  if (decoded.name === "LFALSESKIP" ||
+      ["EQ", "LT", "LE", "EQK", "EQI", "LTI", "LEI", "GTI", "GEI", "TEST", "TESTSET"].includes(decoded.name))
+    return pc + 2;
+  if (["ADDI", "ADDK", "SUBK", "MULK", "MODK", "POWK", "DIVK", "IDIVK", "BANDK", "BORK", "BXORK",
+       "SHLI", "SHRI", "ADD", "SUB", "MUL", "MOD", "POW", "DIV", "IDIV", "BAND", "BOR", "BXOR", "SHL", "SHR"].includes(decoded.name))
+    return pc + 2;
+  return undefined;
+}
+
+function App() {
+  const [code, setCode] = useState(demo);
+  const [sources, setSources] = useState<Record<string, string>>({});
+  const [cSymbols, setCSymbols] = useState<Record<string, Array<{ file: string; line: number }>>>({});
+  const [chapterIndex, setChapterIndex] = useState(-1);
+  const [sourceName, setSourceName] = useState("lvm.c");
+  const [running, setRunning] = useState(false);
+  const [step, setStep] = useState(0);
+  const [message, setMessage] = useState("Initializing Lua 5.5.1 WebAssembly runtime");
+  const [engineReady, setEngineReady] = useState(false);
+  const [proto, setProto] = useState<LuaProto[]>([]);
+  const [selectedProtoAddress, setSelectedProtoAddress] = useState<number>();
+  const [snapshot, setSnapshot] = useState<LuaSnapshot>();
+  const [blocks, setBlocks] = useState<LuaBlock[]>([]);
+  const [traces, setTraces] = useState<LuaTrace[]>([]);
+  const [gc, setGc] = useState<LuaGcSnapshot>();
+  const [gcListPage, setGcListPage] = useState<LuaGcListPage>();
+  const [traceCursor, setTraceCursor] = useState(0);
+  const [traceEarliest, setTraceEarliest] = useState(0);
+  const [microTarget, setMicroTarget] = useState(0);
+  const [selectedPc, setSelectedPc] = useState<number>();
+  const [breakpoints, setBreakpoints] = useState<string[]>([]);
+  const [sourceBreakpoints, setSourceBreakpoints] = useState<number[]>([]);
+  const [linkReady, setLinkReady] = useState(false);
+  const [hexBytes, setHexBytes] = useState<number[]>([]);
+  const [allocationLedger, setAllocationLedger] = useState<LuaBlock[]>([]);
+  const [hoveredSourceLine, setHoveredSourceLine] = useState<number | null>(null);
+  const [compileDiagnostic, setCompileDiagnostic] = useState<string>();
+  const compileErrorLine = compileDiagnostic
+    ? Number(compileDiagnostic.match(/:(\d+):/)?.[1] ?? 0) || null
+    : null;
+  const [selectedBlock, setSelectedBlock] = useState<LuaBlock>();
+  const [memoryTarget, setMemoryTarget] = useState<{ address: number; label: string; size: number }>();
+  const [tableInspector, setTableInspector] = useState<LuaTableInspection>();
+  const [stringInspector, setStringInspector] = useState<LuaStringInspection>();
+  const [symbolicTrace, setSymbolicTrace] = useState<LuaSymbolicTrace>();
+  const [symbolicReg, setSymbolicReg] = useState(0);
+  const [tableArrayOffset, setTableArrayOffset] = useState(0);
+  const [tableNodeOffset, setTableNodeOffset] = useState(0);
+  const [stringChainOffset, setStringChainOffset] = useState(0);
+  const [abi, setAbi] = useState<AbiLayout>();
+  const [pinned, setPinned] = useState<string[]>(["lobject.h", "lstate.h"]);
+  const [ramView, setRamView] = useState<"map" | "hex" | "struct">("map");
+  const [heapPalette, setHeapPalette] = useState<"type" | "gc">("type");
+  const [colWeights, setColWeights] = useState<number[]>([1, 1.28, 1.17]);
+  const [rowWeights, setRowWeights] = useState<number[]>([1, 1]);
+  const [layoutPreset, setLayoutPreset] = useState("default");
+  const gridRef = useRef<HTMLElement | null>(null);
+  const [stackTab, setStackTab] = useState<"stack" | "capi" | "threads">("stack");
+  const [indexInput, setIndexInput] = useState("1");
+  const [indexResult, setIndexResult] = useState<{ index: number; valid?: boolean; address?: number; syntheticNil?: boolean; value?: LuaValueEntry; error?: string }>();
+  const [threads, setThreads] = useState<LuaThreadInfo[]>([]);
+  const [jumpTarget, setJumpTarget] = useState<{ file: string; line: number }>();
+  const [followExecution, setFollowExecution] = useState(true);
+  const [chapterExpanded, setChapterExpanded] = useState(false);
+  const [consoleLines, setConsoleLines] = useState<LuaConsoleLine[]>([]);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [maxStep, setMaxStep] = useState(0);
+  const [symbolQuery, setSymbolQuery] = useState("");
+  const [hoveredField, setHoveredField] = useState<{ offset: number; width: number; label: string }>();
+  const [workspaceMode, setWorkspaceMode] = useState<"map" | "guided" | "workbench">("map");
+  const [conceptIndex, setConceptIndex] = useState(0);
+  const [lessonStopIndex, setLessonStopIndex] = useState(0);
+  const [completedStops, setCompletedStops] = useState<string[]>([]);
+  const [stopEvidence, setStopEvidence] = useState<Record<string, string>>({});
+  const [predictions, setPredictions] = useState<Record<string, string>>({});
+  const [lessonPending, setLessonPending] = useState(false);
+  const [lessonError, setLessonError] = useState<string>();
+  const [expandedAnnotations, setExpandedAnnotations] = useState<string[]>([]);
+  const [checkResponses, setCheckResponses] = useState<Record<string, CheckResponse>>({});
+  const [notes, setNotes] = useState<ReadingNote[]>([]);
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [experimentsByChapter, setExperimentsByChapter] = useState<Record<number, string>>({});
+  const [experimentHistoryByChapter, setExperimentHistoryByChapter] = useState<Record<number, string[]>>({});
+  const [experimentActive, setExperimentActive] = useState(false);
+  const [importPreview, setImportPreview] = useState<ImportPlan>();
+  const [workspaceNotice, setWorkspaceNotice] = useState<string>();
+  const workspaceReadyRef = useRef(false);
+  const sharedLinkActiveRef = useRef(false);
+  const [sharedLinkPreview, setSharedLinkPreview] = useState<{ code: string; chapter: number; step: number }>();
+  const stopRequestRef = useRef(0);
+  const pendingStopRef = useRef<{ requestId: number; stop: ReferenceLessonStop }>();
+  const lessonContextRef = useRef<LessonRunContext>({});
+  const protoRef = useRef<LuaProto[]>([]);
+  const [symbolPreview, setSymbolPreview] = useState<SymbolPreview>();
+  const [macroTrail, setMacroTrail] = useState<MacroExpansion[]>([]);
+  const [sharePreview, setSharePreview] = useState<{ url: string; code: string; chapter: number; step: number }>();
+  const [sourceHistory, setSourceHistory] = useState<Array<{ file: string; line: number; scrollTop?: number; expanded?: string[] }>>([]);
+  const [hoveredRegister, setHoveredRegister] = useState<number>();
+  const [memoryHistory, setMemoryHistory] = useState<Array<{ address: number; label: string; size: number }>>([]);
+  const [inspectedThread, setInspectedThread] = useState<{ address: number; snapshot: LuaSnapshot }>();
+  const followExecutionRef = useRef(true);
+  useEffect(() => {
+    followExecutionRef.current = followExecution;
+  }, [followExecution]);
+  const experimentCode = chapterIndex >= 0 ? experimentsByChapter[chapterIndex] : undefined;
+  const experimentDrafts = chapterIndex >= 0 ? experimentHistoryByChapter[chapterIndex] ?? [] : [];
+  const workerRef = useRef<Worker | undefined>(undefined);
+  const workerLoadGenerationRef = useRef(0);
+  const sourcePaneRef = useRef<HTMLDivElement>(null);
+  const sourceScrollOffsets = useRef(new Map<string, number>());
+  const preserveSourceScroll = useRef(false);
+  const consoleRef = useRef<HTMLDivElement>(null);
+  const pendingSeekRef = useRef(0);
+  const immediateLoadedCodeRef = useRef<string>();
+  const microTargetRef = useRef(0);
+  const source = sources[sourceName] ?? (Object.keys(sources).length ? "Source file not bundled." : "Loading bundled C sources…");
+  const lines = useMemo(() => source.split("\n"), [source]);
+  const sourceNames = useMemo(() => {
+    const names = Object.keys(sources);
+    if (!names.length) return ["lvm.c"];
+    return names.sort((left, right) => {
+      const leftIndex = sourcePriority.indexOf(left);
+      const rightIndex = sourcePriority.indexOf(right);
+      if (leftIndex >= 0 || rightIndex >= 0)
+        return (leftIndex < 0 ? Number.MAX_SAFE_INTEGER : leftIndex) -
+          (rightIndex < 0 ? Number.MAX_SAFE_INTEGER : rightIndex);
+      return left.localeCompare(right);
+    });
+  }, [sources]);
+  const symbolMatches = useMemo(() => {
+    const query = symbolQuery.trim().toLowerCase();
+    if (!query) return [];
+    return Object.keys(cSymbols)
+      .filter((name) => name.toLowerCase().includes(query))
+      .slice(0, 12)
+      .map((name) => ({ name, sites: cSymbols[name], site: cSymbols[name][0] }));
+  }, [symbolQuery, cSymbols]);
+  const chapter = chapterIndex >= 0 ? chapters[chapterIndex] : undefined;
+  const lessonStops = lessonStopsFor(chapterIndex);
+  const activeChapterFixture = chapterIndex === 5
+    ? referenceLessonFixture
+    : chapter?.example;
+  const opcodeDescriptors = opcodeData as Opcode[];
+  const allProtos = useMemo(() => {
+    const result: LuaProto[] = [];
+    const visit = (items: LuaProto[]) => items.forEach((item) => { result.push(item); if (item.children) visit(item.children); });
+    visit(proto);
+    return result;
+  }, [proto]);
+  const activeProto = allProtos.find((item) => item.address === selectedProtoAddress) ?? allProtos[0];
+  const activePc = selectedPc ?? (snapshot?.event.valid ? snapshot.event.pc : activeProto?.instructions[0]?.pc ?? -1);
+  const protoByAddress = useMemo(() =>
+    new Map(allProtos.map((item) => [item.address, item])), [allProtos]);
+  const breakpointTargets = useMemo(() => allProtos
+    .flatMap((item) => item.instructions
+      .filter((instruction) => sourceBreakpoints.includes(instruction.line))
+      .map((instruction) => `${item.address}:${instruction.pc}`)),
+  [allProtos, sourceBreakpoints]);
+
+  const applyLayoutPreset = (preset: string) => {
+    setLayoutPreset(preset);
+    if (preset === "compiler") {
+      setColWeights([1.35, 1.35, 0.7]);
+      setRowWeights([1, 1]);
+    } else if (preset === "table") {
+      setColWeights([0.85, 0.95, 1.35]);
+      setRowWeights([1, 1]);
+    } else if (preset === "guided") {
+      setColWeights([0.85, 1.55, 0.95]);
+      setRowWeights([1, 1.15]);
+    } else if (preset === "gc") {
+      setColWeights([0.9, 1.1, 1.25]);
+      setRowWeights([0.55, 1.45]);
+    } else {
+      setColWeights([1, 1.28, 1.17]);
+      setRowWeights([1, 1]);
+    }
+  };
+  const startResize = (event: React.PointerEvent<HTMLDivElement>, kind: "col1" | "col2" | "row1") => {
+    event.preventDefault();
+    const grid = gridRef.current;
+    if (!grid) return;
+    const rect = grid.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startCols = [...colWeights];
+    const startRows = [...rowWeights];
+    const totalCol = startCols.reduce((sum, value) => sum + value, 0);
+    const totalRow = startRows.reduce((sum, value) => sum + value, 0);
+    const move = (moveEvent: PointerEvent) => {
+      setLayoutPreset("custom");
+      if (kind === "row1") {
+        const delta = (moveEvent.clientY - startY) / Math.max(1, rect.height) * totalRow;
+        const row0 = Math.min(totalRow * 0.78, Math.max(totalRow * 0.22, startRows[0] + delta));
+        setRowWeights([row0, totalRow - row0]);
+      } else {
+        const delta = (moveEvent.clientX - startX) / Math.max(1, rect.width) * totalCol;
+        const min = totalCol * 0.18;
+        if (kind === "col1") {
+          const col0 = Math.min(totalCol - min - startCols[2], Math.max(min, startCols[0] + delta));
+          const col1 = Math.max(min, startCols[0] + startCols[1] - col0);
+          setColWeights([col0, col1, startCols[2]]);
+        } else {
+          const col2 = Math.min(totalCol - min - startCols[0], Math.max(min, startCols[2] + delta));
+          const col1 = Math.max(min, startCols[1] + startCols[2] - col2);
+          setColWeights([startCols[0], col1, col2]);
+        }
+      }
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+  };
+  const navigateMemory = (target: { address: number; label: string; size: number }, record = true) => {
+    if (record && memoryTarget &&
+        (memoryTarget.address !== target.address || memoryTarget.label !== target.label))
+      setMemoryHistory((current) => [...current.slice(-19), memoryTarget]);
+    setMemoryTarget(target);
+  };
+  const navigateToSource = (file: string, line: number) => {
+    if (file !== sourceName || line !== jumpTarget?.line)
+      setSourceHistory((current) => [...current.slice(-19), {
+        file: sourceName,
+        line: sourceLine > 0 ? sourceLine : 1,
+        scrollTop: sourcePaneRef.current?.scrollTop,
+        expanded: [...expandedAnnotations],
+      }]);
+    setSourceName(file);
+    setJumpTarget({ file, line });
+  };
+  const jumpToSymbol = (name: string) => {
+    const sites = cSymbols[name];
+    if (!sites?.length) return;
+    setSymbolPreview(buildSymbolPreview(name, sites, sources));
+    setMacroTrail([]);
+    navigateToSource(sites[0].file, sites[0].line);
+    setSymbolQuery(name);
+  };
+  const inspectSymbol = (name: string, callLine?: string) => {
+    const sites = cSymbols[name];
+    if (!sites?.length) return;
+    const preview = buildSymbolPreview(name, sites, sources, 2, callLine);
+    setSymbolPreview(preview);
+    const expansion = preview?.kind === "macro" && callLine
+      ? buildMacroExpansion(name, sources, cSymbols, callLine)
+      : undefined;
+    setMacroTrail(expansion ? [expansion] : []);
+    setSymbolQuery(name);
+  };
+  const expandNestedMacro = (callText: string, name: string) => {
+    const next = buildMacroExpansion(name, sources, cSymbols, callText,
+      macroTrail.map((entry) => entry.name));
+    if (!next) return;
+    setMacroTrail((current) => [...current, next]);
+  };
+  const goBackInSource = () => {
+    const previous = sourceHistory.at(-1);
+    if (!previous) return;
+    setSourceHistory((current) => current.slice(0, -1));
+    if (previous.expanded) setExpandedAnnotations(previous.expanded);
+    if (previous.scrollTop !== undefined && sourcePaneRef.current) {
+      const targetTop = previous.scrollTop;
+      window.requestAnimationFrame(() => {
+        if (sourcePaneRef.current) sourcePaneRef.current.scrollTop = targetTop;
+      });
+    }
+    setSourceName(previous.file);
+    setJumpTarget({ file: previous.file, line: previous.line });
+  };
+  const setExperimentForChapter = (chapter: number, value: string | undefined) => {
+    if (chapter < 0) return;
+    setExperimentsByChapter((current) => {
+      const next = { ...current };
+      if (value === undefined) delete next[chapter];
+      else next[chapter] = value;
+      return next;
+    });
+  };
+  const archiveExperiment = (draft: string | undefined, next: string) => {
+    if (chapterIndex < 0 || !draft || draft === next) return;
+    setExperimentHistoryByChapter((current) => {
+      const filtered = (current[chapterIndex] ?? []).filter((entry) => entry !== draft);
+      return { ...current, [chapterIndex]: [...filtered, draft].slice(-10) };
+    });
+  };
+  const loadIntoRuntime = (nextCode: string) => {
+    setCode(nextCode);
+    setStep(0);
+    setMaxStep(0);
+    setTraceCursor(0);
+    setSnapshot(undefined);
+    setProto([]);
+    protoRef.current = [];
+    setSelectedPc(undefined);
+    setSelectedProtoAddress(undefined);
+    microTargetRef.current = 0;
+    setMicroTarget(0);
+    lessonContextRef.current = {};
+    setLessonPending(false);
+    pendingStopRef.current = undefined;
+    stopRequestRef.current++;
+    immediateLoadedCodeRef.current = workerRef.current ? nextCode : undefined;
+    workerRef.current?.postMessage({ type: "LOAD", code: nextCode });
+  };
+  const loadExample = (example: string) => {
+    loadIntoRuntime(example);
+    setExperimentActive(false);
+  };
+  const startExperiment = (example: string) => {
+    if (workspaceMode !== "guided" || chapterIndex < 0) return;
+    archiveExperiment(experimentCode, example);
+    setExperimentActive(true);
+    setExperimentForChapter(chapterIndex, example);
+    setLessonError(undefined);
+    loadIntoRuntime(example);
+    setMessage("Started a separate experiment draft; the lesson fixture is preserved");
+  };
+  const resumeExperiment = () => {
+    if (!experimentCode) return;
+    setExperimentActive(true);
+    setLessonError(undefined);
+    loadIntoRuntime(experimentCode);
+    setMessage("Resumed the saved experiment draft");
+  };
+  const restoreExperimentDraft = () => {
+    const draft = experimentDrafts.at(-1);
+    if (!draft) return;
+    if (chapterIndex < 0) return;
+    setExperimentHistoryByChapter((current) => ({ ...current, [chapterIndex]: (current[chapterIndex] ?? []).slice(0, -1) }));
+    if (experimentCode && experimentCode !== draft)
+      archiveExperiment(experimentCode, draft);
+    setExperimentActive(true);
+    setExperimentForChapter(chapterIndex, draft);
+    loadIntoRuntime(draft);
+    setMessage("Restored an earlier experiment draft");
+  };
+  const selectLessonStop = (index: number) => {
+    const stop = lessonStops[index];
+    if (!stop) return;
+    setLessonStopIndex(index);
+    setLessonError(undefined);
+    setWorkspaceMode("guided");
+    navigateToSource(stop.file, stop.line);
+    if (stop.action.kind === "read")
+      setCompletedStops((current) => current.includes(stop.id) ? current : [...current, stop.id]);
+  };
+  const openChapter = (index: number, _startLesson = index >= 0) => {
+    setChapterIndex(index);
+    setChapterExpanded(false);
+    setLessonError(undefined);
+    setWorkspaceMode("guided");
+    if (index >= 0) {
+      const stops = lessonStopsFor(index);
+      const firstStop = stops[0];
+      setLessonStopIndex(index === chapterIndex ? Math.min(lessonStopIndex, Math.max(0, stops.length - 1)) : 0);
+      setLessonPending(false);
+      pendingStopRef.current = undefined;
+      lessonContextRef.current = {};
+      setExperimentActive(false);
+      if (firstStop) {
+        if (firstStop.action.kind === "read")
+          setCompletedStops((current) => current.includes(firstStop.id) ? current : [...current, firstStop.id]);
+        setSourceName(firstStop.file);
+        setJumpTarget({ file: firstStop.file, line: firstStop.line });
+      } else {
+        setSourceName(chapters[index].files[0]);
+      }
+      setFollowExecution(false);
+      loadExample(index === 5 ? referenceLessonFixture : chapters[index].example);
+    } else {
+      setLessonStopIndex(0);
+      setSourceName("lvm.c");
+      setJumpTarget(undefined);
+    }
+  };
+  const changeChapter = (index: number) => openChapter(index, index === 5);
+  const runLessonAction = () => {
+    const stop = lessonStops[lessonStopIndex];
+    if (!stop || stop.action.kind === "read") return;
+    if (experimentActive) {
+      setLessonError("You are editing an experiment. Return to the lesson fixture before running verified stops.");
+      return;
+    }
+    if (!engineReady) {
+      setLessonError("The Lua runtime is not ready yet.");
+      return;
+    }
+    if (sharedLinkPreview) {
+      setLessonError("Compile shared content explicitly before running a lesson stop.");
+      return;
+    }
+    if (compileDiagnostic) {
+      setLessonError("Fix the compile error before running a verified lesson stop.");
+      return;
+    }
+    const requestId = ++stopRequestRef.current;
+    let spec: { kind: "reach-opcode"; opcode: number; protoAddress?: number; occurrence?: number } | { kind: "step-once"; fromStep?: number } | { kind: "complete" };
+    if (stop.action.kind === "reach-opcode") {
+      const targetName = stop.action.opcode;
+      const opcode = (opcodeData as Opcode[]).findIndex((item) => item.name === targetName);
+      if (opcode < 0) {
+        setLessonError(`Opcode ${stop.action.opcode} is not in the descriptor table.`);
+        return;
+      }
+      spec = {
+        kind: "reach-opcode",
+        opcode,
+        protoAddress: protoRef.current[0]?.address,
+        occurrence: 1,
+      };
+    } else if (stop.action.kind === "step-once") {
+      if (lessonContextRef.current.addStep === undefined) {
+        setLessonError("Run to ADD first so the lesson knows the verified boundary.");
+        return;
+      }
+      spec = { kind: "step-once", fromStep: lessonContextRef.current.addStep };
+    } else {
+      spec = { kind: "complete" };
+    }
+    pendingStopRef.current = { requestId, stop };
+    setLessonPending(true);
+    setLessonError(undefined);
+    workerRef.current?.postMessage({ type: "RUN_TO_STOP", requestId, stopId: stop.id, stop: spec, maxSteps: 20_000 });
+  };
+  const reverseLessonToAdd = () => {
+    const addStep = lessonContextRef.current.addStep;
+    if (addStep === undefined) {
+      setLessonError("Run to ADD first before reversing to its boundary.");
+      return;
+    }
+    setLessonError(undefined);
+    workerRef.current?.postMessage({ type: "SEEK", step: addStep });
+    setMessage(`Reversed to the ADD boundary at step ${addStep}`);
+  };
+  const returnToLesson = () => {
+    setExperimentActive(false);
+    setLessonError(undefined);
+    loadExample(activeChapterFixture ?? referenceLessonFixture);
+    setWorkspaceMode("guided");
+    setMessage("Returned to the lesson fixture · earlier verified evidence keeps its capture step; use Replay to verify again");
+  };
+  const restartChunk = () => {
+    setLessonError(undefined);
+    const chapterIds = new Set(lessonStops.map((stop) => stop.id));
+    setStopEvidence((current) => Object.fromEntries(
+      Object.entries(current).filter(([id]) => !chapterIds.has(id))));
+    loadIntoRuntime(code);
+    setMessage("Restarted the active run; drafts, notes and completed reading are preserved");
+  };
+  const togglePin = (name: string) => {
+    setPinned((current) => current.includes(name) ? current.filter((entry) => entry !== name) : [...current, name]);
+  };
+  const stepForward = (direction: 1 | -1 = 1) => {
+    if (compileDiagnostic) return;
+    workerRef.current?.postMessage({ type: "STEP", direction });
+  };
+  const stepMicro = (delta: 1 | -1 = 1) => {
+    if (compileDiagnostic) return;
+    const target = Math.max(0, microTargetRef.current + delta);
+    microTargetRef.current = target;
+    setMicroTarget(target);
+    workerRef.current?.postMessage({ type: "MICRO_SEEK", target });
+  };
+  const resolveIndex = (index: number) => {
+    setIndexInput(String(index));
+    workerRef.current?.postMessage({ type: "RESOLVE_INDEX", index });
+  };
+  const handleCodeChange = (value: string) => {
+    const inReferenceLesson = workspaceMode === "guided" && chapterIndex >= 0 && activeChapterFixture !== undefined &&
+      (code === activeChapterFixture || experimentActive);
+    if (inReferenceLesson) {
+      if (!experimentActive) archiveExperiment(experimentCode, value);
+      setExperimentActive(true);
+      setExperimentForChapter(chapterIndex, value);
+    }
+    setCode(value);
+    setStep(0);
+    setSnapshot(undefined);
+  };
+  const applyWorkspaceData = (data: WorkspaceData) => {
+    setWorkspaceMode(data.view);
+    setChapterIndex(data.chapterIndex);
+    setLessonStopIndex(data.lessonStop);
+    setSourceName(data.sourceFile);
+    setJumpTarget({ file: data.sourceFile, line: data.sourceLine });
+    setCode(data.code || (data.chapterIndex === 5 ? referenceLessonFixture : data.chapterIndex >= 0 ? chapters[data.chapterIndex]?.example ?? "" : ""));
+    setCompletedStops(data.completedStops);
+    setStopEvidence(data.stopEvidence);
+    setPredictions(data.predictions ?? {});
+    setCheckResponses(data.checkResponses);
+    setNotes(data.notes);
+    setBookmarks(data.bookmarks);
+    const experiments: Record<number, string> = {};
+    for (const [key, value] of Object.entries(data.experimentsByChapter)) experiments[Number(key)] = value;
+    const histories: Record<number, string[]> = {};
+    for (const [key, value] of Object.entries(data.experimentHistoryByChapter)) histories[Number(key)] = value;
+    setExperimentsByChapter(experiments);
+    setExperimentHistoryByChapter(histories);
+    setExperimentActive(data.activeExperimentChapter === data.chapterIndex &&
+      data.chapterIndex >= 0 && data.code === experiments[data.chapterIndex]);
+    setPinned(data.pins ?? ["lobject.h", "lstate.h"]);
+    setSourceBreakpoints(data.breakpoints ?? []);
+    setColWeights([...data.layout.colWeights]);
+    setRowWeights([...data.layout.rowWeights]);
+    setLayoutPreset(data.layout.preset);
+  };
+  const applyWorkspaceDataRef = useRef(applyWorkspaceData);
+  applyWorkspaceDataRef.current = applyWorkspaceData;
+  useEffect(() => {
+    const loaded = loadWorkspace();
+    if (loaded.restored) {
+      applyWorkspaceDataRef.current(loaded.data);
+      setMessage("Lua 5.5.1 runtime ready · local reading workspace restored");
+    }
+    if (loaded.error) setWorkspaceNotice(loaded.error);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadGenerated = async (name: string) => {
+      if (typeof DecompressionStream === "undefined")
+        throw new Error("This browser cannot decompress the bundled C sources; use a browser with DecompressionStream support.");
+      const response = await fetch(new URL(`${import.meta.env.BASE_URL}generated/${name}.gz`, window.location.href));
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const compressed = response.headers.get("content-encoding") !== "gzip";
+      return compressed
+        ? new Response(new Blob([await response.arrayBuffer()]).stream().pipeThrough(new DecompressionStream("gzip"))).json()
+        : response.json();
+    };
+    void (async () => {
+      try {
+        const sourceData = await loadGenerated("cSources.json") as Record<string, string>;
+        if (active) {
+          setSources(sourceData);
+          setCSymbols(buildSymbolIndex(sourceData));
+        }
+      } catch (error) {
+        if (active) setMessage(`C source bundle unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void decodeWorkbenchHash(window.location.hash).then((shared) => {
+      if (!active) return;
+      if (shared) {
+        sharedLinkActiveRef.current = true;
+        const chapter = shared.chapter >= 0 && shared.chapter < chapters.length ? shared.chapter : -1;
+        setSharedLinkPreview({ code: shared.code, chapter, step: shared.step });
+        setCode(shared.code);
+        setChapterIndex(chapter);
+        setWorkspaceMode(chapter >= 0 ? "guided" : "workbench");
+        if (chapter >= 0) {
+          const chapterData = chapters[chapter];
+          setLessonStopIndex(0);
+          setSourceName(chapterData.files[0]);
+          setJumpTarget({ file: chapterData.files[0], line: chapterData.links[0]?.line ?? 1 });
+        }
+        pendingSeekRef.current = shared.step;
+        setMessage("Shared example loaded in preview mode · run it explicitly; your saved workspace is untouched");
+      }
+      setLinkReady(true);
+      workspaceReadyRef.current = true;
+    }).catch((error: unknown) => {
+      if (!active) return;
+      setMessage(`Share link could not be decoded: ${error instanceof Error ? error.message : String(error)}`);
+      setLinkReady(true);
+      workspaceReadyRef.current = true;
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const worker = new Worker(new URL("../worker/luaWorker.ts", import.meta.url), { type: "module" });
+    workerRef.current = worker;
+    worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      const response = event.data;
+      if (response.workspaceId && response.workspaceId !== "local") return;
+      if (response.loadGeneration !== undefined) {
+        if (response.loadGeneration < workerLoadGenerationRef.current) return;
+        workerLoadGenerationRef.current = response.loadGeneration;
+      }
+      if (response.type === "READY") {
+        setAbi(response.abi);
+        setEngineReady(true);
+        setMessage(sharedLinkActiveRef.current
+          ? "Shared example loaded in preview mode · run it explicitly; your saved workspace is untouched"
+          : "Lua 5.5.1 runtime ready");
+      } else if (response.type === "STATE") {
+        setCompileDiagnostic(undefined);
+        if (response.status === 1 && response.snapshot.step === 0 && pendingSeekRef.current > 0) {
+          const target = pendingSeekRef.current;
+          pendingSeekRef.current = 0;
+          workerRef.current?.postMessage({ type: "SEEK", step: target });
+          return;
+        }
+        setSnapshot(response.snapshot);
+        setInspectedThread(undefined);
+        if (response.snapshot.event.valid) {
+          if (followExecutionRef.current && response.snapshot.event.proto)
+            setSelectedProtoAddress(response.snapshot.event.proto);
+          setSelectedPc(response.snapshot.event.pc);
+        }
+        setProto(response.proto);
+        protoRef.current = response.proto;
+        setAllocationLedger(response.blocks);
+        setBlocks(response.blocks.filter((block) => block.freed === 0));
+        setTraces((current) => {
+          const merged = mergeTraceWindow(
+            current,
+            response.traces,
+            response.traceEarliest ?? 0,
+            response.traceReset,
+          );
+          setTraceCursor((selected) => retainedTraceHook(selected, merged));
+          return merged;
+        });
+        if (response.consoleReset) {
+          setConsoleLines(response.consoleLines ?? []);
+        } else if (response.consoleLines?.length) {
+          setConsoleLines((current) => [...current, ...(response.consoleLines ?? [])].slice(-400));
+        }
+        if (response.consoleLines?.length) setConsoleOpen(true);
+        setGc(response.gc);
+        setGcListPage(response.gcList ?? undefined);
+        setTableInspector(response.tableInspector);
+        setStringInspector(response.stringInspector);
+        if (response.symbolic !== undefined) {
+          setSymbolicTrace(response.symbolic);
+          if (response.status === 2) {
+            setSelectedProtoAddress(response.symbolic.proto);
+            setSelectedPc(response.symbolic.lastPc);
+            setSymbolicReg(response.symbolic.reg);
+            setSourceName("ldebug.c");
+          }
+        }
+        setTraceCursor((current) => {
+          const traceTotal = response.traceTotal ?? response.traces.length;
+          if (response.microTarget !== undefined && response.microHit)
+            return latestTraceHook(traceTotal);
+          if (response.traceReset && response.traces.length)
+            return retainedTraceHook(current, response.traces);
+          return current;
+        });
+        microTargetRef.current = response.microTarget ?? 0;
+        setMicroTarget(microTargetRef.current);
+        setStep(response.snapshot.step);
+        setMaxStep((current) => Math.max(current, response.snapshot.step));
+        if (response.bytes) setHexBytes(response.bytes);
+        if (response.microTarget !== undefined) {
+          setRunning(false);
+          const trace = response.traces.at(-1);
+          setMessage(response.microTarget === 0
+            ? "Replayed to the VM instruction boundary"
+            : response.microIncomplete
+              ? "Micro replay stopped at the 100,000-instruction safety limit"
+              : response.microHit && trace
+              ? `C micro-step ${response.microTarget} · ${trace.file}:${trace.line} · ${trace.category}.${trace.name}`
+              : "No later C trace hook in this execution");
+        } else if (response.gcResult !== undefined) {
+          setTraceCursor(latestTraceHook(response.traceTotal ?? response.traces.length));
+          setMessage(response.gcResult < 0
+            ? "Garbage collector is stopped"
+            : `GC single-step${response.gcResult === 1 ? " · cycle complete" : ""}`);
+        } else if (response.status === 0) {
+          setRunning(false);
+          setMessage(response.snapshot.event.valid ? `Finished at PC ${response.snapshot.event.pc}` : "Chunk completed");
+        } else if (response.status === 1) {
+          if (response.breakpoint) {
+            setRunning(false);
+            setMessage(`Breakpoint at PC ${response.snapshot.event.pc}`);
+          } else {
+            setMessage(response.snapshot.event.valid
+              ? `PC ${response.snapshot.event.pc} · line ${response.snapshot.event.line} · instruction 0x${response.snapshot.event.word.toString(16).padStart(8, "0")}`
+              : `VM step ${response.snapshot.step}`);
+          }
+        } else {
+          setRunning(false);
+          setMessage(response.status === 2
+            ? `Lua runtime error · automatic symbolic trace at PC ${response.symbolic?.lastPc ?? "—"}, R${response.symbolic?.reg ?? "—"}`
+            : `Lua runtime returned status ${response.status}`);
+        }
+      } else if (response.type === "STOP_RESULT") {
+        const pending = pendingStopRef.current;
+        if (!pending || pending.requestId !== response.requestId || pending.stop.id !== response.stopId) return;
+        pendingStopRef.current = undefined;
+        setLessonPending(false);
+        const result = evaluateLessonEvidence(
+          pending.stop,
+          response.outcome,
+          response.snapshot,
+          response.proto,
+          opcodeData as Opcode[],
+          lessonContextRef.current,
+          protoRef.current[0]?.address,
+        );
+        if (result.ok) {
+          setStopEvidence((current) => ({ ...current, [pending.stop.id]: result.text }));
+          setCompletedStops((current) => current.includes(pending.stop.id) ? current : [...current, pending.stop.id]);
+          setLessonError(undefined);
+          setMessage(result.text);
+        } else {
+          setLessonError(result.error ?? "Evidence did not verify this stop.");
+        }
+      } else if (response.type === "MEMORY") {
+        setHexBytes(response.bytes);
+      } else if (response.type === "INSPECT") {
+        setTableInspector(response.tableInspector);
+        setStringInspector(response.stringInspector);
+      } else if (response.type === "GC_LIST") {
+        setGcListPage(response.gcList ?? undefined);
+      } else if (response.type === "SYMBOLIC") {
+        setSymbolicTrace(response.symbolic);
+      } else if (response.type === "INDEX") {
+        setIndexResult(response.result);
+      } else if (response.type === "THREADS") {
+        setThreads(response.threads);
+      } else if (response.type === "THREAD_SNAPSHOT") {
+        if (response.snapshot) {
+          setInspectedThread({ address: response.address, snapshot: response.snapshot });
+          setStackTab("stack");
+        } else if (response.error) {
+          setMessage(`Thread inspection failed: ${response.error}`);
+        }
+      } else if (response.type === "COMPILE_ERROR") {
+        setCompileDiagnostic(response.message);
+        setRunning(false);
+        setMessage(`Lua compile error · previous disassembly retained as stale — ${response.message}`);
+      } else if (response.type === "ERROR") {
+        setRunning(false);
+        setMessage(`Lua error: ${response.message}`);
+        setConsoleOpen(true);
+        setConsoleLines((current) => [...current, { seq: -1, step, stream: "error", text: response.message }].slice(-400));
+      } else {
+        setEngineReady(false);
+        setRunning(false);
+        setMessage(`WASM engine unavailable: ${response.message}`);
+      }
+    };
+    worker.postMessage({ type: "INIT" });
+    return () => {
+      worker.terminate();
+      workerRef.current = undefined;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!engineReady || !linkReady || sharedLinkPreview) return;
+    if (immediateLoadedCodeRef.current === code) {
+      immediateLoadedCodeRef.current = undefined;
+      return;
+    }
+    immediateLoadedCodeRef.current = undefined;
+    const timeout = window.setTimeout(() => {
+      setStep(0);
+      setMaxStep(0);
+      microTargetRef.current = 0;
+      setMicroTarget(0);
+      setSnapshot(undefined);
+      setSelectedBlock(undefined);
+      setMemoryTarget(undefined);
+      setMemoryHistory([]);
+      setHoveredField(undefined);
+      setTableInspector(undefined);
+      setStringInspector(undefined);
+      setSymbolicTrace(undefined);
+      setTraces([]);
+      setConsoleLines([]);
+      setConsoleOpen(false);
+      setTraceCursor(0);
+      setTableArrayOffset(0);
+      setTableNodeOffset(0);
+      setStringChainOffset(0);
+      setSymbolicReg(0);
+      setSelectedPc(undefined);
+      workerRef.current?.postMessage({ type: "LOAD", code });
+    }, 150);
+    return () => window.clearTimeout(timeout);
+  }, [code, engineReady, linkReady, sharedLinkPreview]);
+
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => workerRef.current?.postMessage({ type: "RUN_CHUNK", count: 100, breakpoints: [...breakpoints, ...breakpointTargets] }), 40);
+    return () => window.clearInterval(timer);
+  }, [running, breakpoints, breakpointTargets]);
+
+  useEffect(() => {
+    if (memoryTarget) {
+      workerRef.current?.postMessage({
+        type: "READ_MEMORY",
+        address: memoryTarget.address,
+        length: Math.min(1024, Math.max(256, memoryTarget.size)),
+      });
+    }
+  }, [memoryTarget?.address, memoryTarget?.size, snapshot?.step]);
+
+  useEffect(() => {
+    if (stackTab === "threads" && engineReady) {
+      workerRef.current?.postMessage({ type: "GET_THREADS" });
+    }
+  }, [stackTab, engineReady, snapshot?.step]);
+
+  useEffect(() => {
+    setTableArrayOffset(0);
+    setTableNodeOffset(0);
+    setStringChainOffset(0);
+    setHoveredField(undefined);
+  }, [memoryTarget?.address, memoryTarget?.label]);
+
+  useEffect(() => {
+    if (memoryTarget?.label === "table" || memoryTarget?.label === "string") {
+      workerRef.current?.postMessage({
+        type: "INSPECT",
+        address: memoryTarget.address,
+        kind: memoryTarget.label,
+        arrayOffset: tableArrayOffset,
+        nodeOffset: tableNodeOffset,
+        chainOffset: stringChainOffset,
+        pageSize: 24,
+      });
+    } else {
+      setTableInspector(undefined);
+      setStringInspector(undefined);
+      workerRef.current?.postMessage({ type: "INSPECT", kind: "none" });
+    }
+  }, [memoryTarget?.address, memoryTarget?.label, tableArrayOffset, tableNodeOffset, stringChainOffset]);
+
+  const selectHeapObject = (address: number, kind: "table" | "string") => {
+    const block = blocks.find((item) => item.address === address);
+    if (block) setSelectedBlock(block);
+    const fallbackSize = abi?.structs[kind === "table" ? "Table" : "TString"]?.size ?? 32;
+    navigateMemory({ address, label: kind, size: block?.size ?? fallbackSize });
+    setRamView("struct");
+  };
+
+  const decodedRows = useMemo(() => {
+    if (!activeProto) return [];
+    return activeProto.instructions.map((instruction) => {
+      const decoded = decodeInstruction(instruction.word, opcodeDescriptors);
+      return {
+        ...instruction,
+        decoded,
+        branchTarget: getBranchTarget(decoded, instruction.pc),
+        annotation: instructionAnnotation(decoded, activeProto, instruction.pc),
+      };
+    });
+  }, [activeProto, opcodeDescriptors]);
+  const selectedInstruction = activeProto?.instructions.find((instruction) => instruction.pc === activePc);
+  const selectedDecoded = selectedInstruction ? decodeInstruction(selectedInstruction.word, opcodeDescriptors) : undefined;
+  const selectedRegisterAccess = selectedDecoded ? registerAccess(selectedDecoded) : { reads: [], writes: [] };
+  const instructionExplanation = selectedDecoded ? describeInstruction(selectedDecoded) : undefined;
+  const selectedOpcodeLine = selectedDecoded
+    ? (opcodeLocations as Record<string, number>)[selectedDecoded.name]
+    : undefined;
+  const referenceLessonActive = chapterIndex >= 0 && lessonStops.length > 0;
+  const activeLessonStop = referenceLessonActive
+    ? lessonStops[Math.min(lessonStopIndex, lessonStops.length - 1)]
+    : undefined;
+  const sourceAnnotations: SourceAnnotation[] = useMemo(() => referenceLessonActive
+    ? lessonStops.map((stop) => ({
+      id: stop.id,
+      file: stop.file,
+      line: stop.line,
+      title: stop.title,
+      question: stop.question,
+      body: stop.body,
+      kind: "lesson" as const,
+    }))
+    : [], [referenceLessonActive, lessonStops]);
+  const chapterCheck = chapterIndex >= 0 ? chapterChecks[chapterIndex] : undefined;
+  const checkResponse = checkResponses[String(chapterIndex)] ?? { answer: "", citations: "", completed: false };
+  const updateCheckResponse = (next: CheckResponse) => {
+    if (chapterIndex < 0) return;
+    setCheckResponses((current) => ({ ...current, [String(chapterIndex)]: next }));
+  };
+  const addNote = (text: string, file: string, line: number) => {
+    const timestamp = new Date().toISOString();
+    setNotes((current) => [...current, {
+      id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      chapterIndex,
+      file,
+      line,
+      text,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      sourceRevision: "Lua 5.5.1",
+      excerpt: sources[file]?.split("\n")[line - 1],
+    }]);
+  };
+  const editNote = (id: string, text: string) => setNotes((current) => current.map((note) =>
+    note.id === id ? { ...note, text, updatedAt: new Date().toISOString() } : note));
+  const deleteNote = (id: string) => setNotes((current) => current.filter((note) => note.id !== id));
+  const openNote = (note: ReadingNote) => {
+    if (note.chapterIndex >= 0) setChapterIndex(note.chapterIndex);
+    setWorkspaceMode("guided");
+    navigateToSource(note.file, note.line);
+  };
+  const addBookmark = (file: string, line: number) => {
+    setBookmarks((current) => {
+      if (current.some((bookmark) => bookmark.file === file && bookmark.line === line)) return current;
+      return [...current, {
+        id: `bookmark-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        chapterIndex,
+        file,
+        line,
+        label: `${file}:${line}`,
+        sourceRevision: "Lua 5.5.1",
+        excerpt: sources[file]?.split("\n")[line - 1],
+      }];
+    });
+  };
+  const deleteBookmark = (id: string) => setBookmarks((current) => current.filter((bookmark) => bookmark.id !== id));
+  const openBookmark = (bookmark: Bookmark) => {
+    if (bookmark.chapterIndex >= 0) setChapterIndex(bookmark.chapterIndex);
+    setWorkspaceMode("guided");
+    navigateToSource(bookmark.file, bookmark.line);
+  };
+  const repairNoteAnchor = (id: string, file: string, line: number, excerpt: string) => {
+    setNotes((current) => current.map((note) => note.id === id
+      ? { ...note, file, line, excerpt, sourceRevision: "Lua 5.5.1", updatedAt: new Date().toISOString() }
+      : note));
+    setWorkspaceNotice(`Note re-anchored to ${file}:${line}`);
+  };
+  const repairBookmarkAnchor = (id: string, file: string, line: number, excerpt: string) => {
+    setBookmarks((current) => current.map((bookmark) => bookmark.id === id
+      ? { ...bookmark, file, line, label: `${file}:${line}`, excerpt, sourceRevision: "Lua 5.5.1" }
+      : bookmark));
+    setWorkspaceNotice(`Bookmark re-anchored to ${file}:${line}`);
+  };
+  const completion = snapshot && (snapshot.status === 0 || snapshot.status === 2)
+    ? snapshot.status === 2
+      ? {
+          kind: "error" as const,
+          text: String([...snapshot.stack].reverse().find((slot) =>
+            typeof slot.value === "string" && /attempt to|error|expected|nil|number|table/i.test(slot.value))?.value ?? "Lua runtime error"),
+        }
+      : {
+          kind: "return" as const,
+          text: (() => {
+            const result = snapshot.result;
+            if (!result || result.count < 0 || result.startSlot < 0) return "(result interval unavailable)";
+            const values = snapshot.stack
+              .filter((slot) => slot.slot >= result.startSlot && slot.slot < result.startSlot + result.count)
+              .map((slot) => `${String(slot.value)} [${slot.tag}]`);
+            return values.length ? `${result.count} returned: ${values.join(", ")}` : `${result.count} returned`;
+          })(),
+        }
+    : undefined;
+  useEffect(() => {
+    if (completion) setConsoleOpen(true);
+  }, [completion?.kind, completion?.text]);
+  const currentOpcodeName = selectedDecoded?.name;
+  const activeTraceIndex = Math.max(0, traces.findIndex((trace) => trace.hook === traceCursor));
+  const activeTrace = traces[activeTraceIndex];
+  const concepts = useMemo(
+    () => buildInstructionConcepts({
+      decoded: selectedDecoded,
+      explanation: instructionExplanation,
+      opcodeLine: selectedOpcodeLine,
+      symbols: cSymbols,
+      activeTrace,
+    }),
+    [selectedDecoded, instructionExplanation, selectedOpcodeLine, cSymbols, activeTrace],
+  );
+  const activeConcept = Math.min(conceptIndex, Math.max(0, concepts.length - 1));
+  useEffect(() => {
+    setConceptIndex(0);
+  }, [activePc, activeProto?.address]);
+  useEffect(() => {
+    if (conceptIndex >= concepts.length && concepts.length) setConceptIndex(0);
+  }, [concepts.length, conceptIndex]);
+  const selectConcept = (index: number) => {
+    const concept = concepts[index];
+    if (!concept) return;
+    setConceptIndex(index);
+    navigateToSource(concept.file, concept.line);
+  };
+  const viewSnapshot = inspectedThread?.snapshot ?? snapshot;
+  const sortedBlocks = useMemo(() => [...blocks].sort((left, right) => left.address - right.address), [blocks]);
+  const gcObjectByAddress = useMemo(() => {
+    const result = new Map<number, LuaGcObject>();
+    if (gc) Object.values(gc.lists).forEach((list) => list.objects.forEach((object) => result.set(object.address, object)));
+    return result;
+  }, [gc]);
+  const diffBytesByAddress = useMemo(() => {
+    const result = new Map<number, { old: number; new: number; sinceHook: number }>();
+    for (const diff of activeTrace?.diffs ?? []) {
+      for (let index = 0; index < diff.length; index++) {
+        result.set(diff.address + index, {
+          old: Number.parseInt(diff.oldHex.slice(index * 2, index * 2 + 2), 16),
+          new: Number.parseInt(diff.newHex.slice(index * 2, index * 2 + 2), 16),
+          sinceHook: diff.sinceHook,
+        });
+      }
+    }
+    return result;
+  }, [activeTrace]);
+  const recentTraceIndices = new Set([
+    ...traces.map((_, index) => index).slice(-8),
+    ...traces
+      .map((trace, index) => (trace.diffs?.length ?? 0) > 0 ? index : -1)
+      .filter((index) => index >= 0)
+      .slice(-4),
+    ...(traces.length ? [activeTraceIndex] : []),
+  ]);
+  const recentTraceEvents = Array.from(recentTraceIndices)
+    .sort((left, right) => left - right)
+    .map((index) => ({ trace: traces[index], index }));
+  const expdescTraces = useMemo(() => traces
+    .map((trace, index) => ({ trace, index }))
+    .filter(({ trace }) => trace.expdesc !== undefined), [traces]);
+  const compilerTokens = useMemo(() => traces.filter((trace) =>
+    trace.category === "compiler" && trace.name === "token"), [traces]);
+  const opcodeSourceLine = currentOpcodeName && sourceName === "lvm.c"
+    ? (opcodeLocations as Record<string, number>)[currentOpcodeName] ?? -1
+    : -1;
+  const sourceLine = workspaceMode === "guided" && opcodeSourceLine > 0
+    ? opcodeSourceLine
+    : activeTrace?.file === sourceName
+      ? activeTrace.line
+      : opcodeSourceLine;
+  const onSourceFileChange = (name: string) => setSourceName(name);
+  const currentWorkspaceData = (): WorkspaceData => ({
+    version: 2,
+    view: workspaceMode,
+    chapterIndex,
+    lessonStop: lessonStopIndex,
+    sourceFile: sourceName,
+    sourceLine: jumpTarget?.file === sourceName ? jumpTarget.line : sourceLine > 0 ? sourceLine : 1,
+    code,
+    experimentsByChapter: Object.fromEntries(Object.entries(experimentsByChapter).map(([key, value]) => [String(key), value])),
+    experimentHistoryByChapter: Object.fromEntries(Object.entries(experimentHistoryByChapter)
+      .filter(([, entries]) => entries.length).map(([key, value]) => [String(key), value])),
+    ...(experimentActive && chapterIndex >= 0 ? { activeExperimentChapter: chapterIndex } : {}),
+    completedStops,
+    stopEvidence,
+    predictions,
+    checkResponses,
+    notes,
+    bookmarks,
+    layout: { preset: layoutPreset as WorkspaceData["layout"]["preset"], colWeights: [colWeights[0], colWeights[1], colWeights[2]], rowWeights: [rowWeights[0], rowWeights[1]] },
+    pins: pinned,
+    breakpoints: sourceBreakpoints,
+    updatedAt: new Date().toISOString(),
+  });
+  const exportLocalWorkspace = () => {
+    const blob = new Blob([exportWorkspace(currentWorkspaceData())], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "lua-internals-workspace.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+    setMessage("Workspace exported");
+  };
+  const importLocalWorkspace = async (file: File) => {
+    const plan = planWorkspaceImport(currentWorkspaceData(), await file.text());
+    if (!plan.data) {
+      setWorkspaceNotice(plan.error ?? "Workspace import failed.");
+      return;
+    }
+    setImportPreview(plan);
+  };
+  const confirmImport = () => {
+    if (!importPreview?.data) return;
+    applyWorkspaceData(importPreview.data);
+    setImportPreview(undefined);
+    setWorkspaceNotice("Workspace imported · restored text has not executed");
+  };
+  const clearLocalWorkspace = () => {
+    if (!window.confirm("Clear the saved local workspace? Notes, drafts and progress will be removed.")) return;
+    const cleared = clearWorkspace();
+    if (!cleared.ok) {
+      setWorkspaceNotice(`Local workspace could not be cleared: ${cleared.error}`);
+      return;
+    }
+    setNotes([]);
+    setCheckResponses({});
+    setCompletedStops([]);
+    setStopEvidence({});
+    setPredictions({});
+    setBookmarks([]);
+    setExperimentsByChapter({});
+    setExperimentHistoryByChapter({});
+    setExperimentActive(false);
+    setImportPreview(undefined);
+    setLessonError(undefined);
+    setLessonStopIndex(0);
+    setChapterIndex(-1);
+    setSourceName("lvm.c");
+    setJumpTarget(undefined);
+    setCode(demo);
+    setWorkspaceMode("map");
+    setPinned(["lobject.h", "lstate.h"]);
+    setSourceBreakpoints([]);
+    setCompileDiagnostic(undefined);
+    setColWeights([1, 1.28, 1.17]);
+    setRowWeights([1, 1]);
+    setLayoutPreset("default");
+    setWorkspaceNotice("Local workspace cleared");
+  };
+  const shareWorkbench = async () => {
+    try {
+      const hash = await encodeWorkbenchHash({ code, chapter: chapterIndex, step });
+      const url = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+      setSharePreview({ url, code, chapter: chapterIndex, step });
+    } catch (error) {
+      setWorkspaceNotice(`Could not prepare share link: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const copyShareLink = async () => {
+    if (!sharePreview) return;
+    window.history.replaceState(null, "", sharePreview.url);
+    setSharePreview(undefined);
+    try {
+      await navigator.clipboard.writeText(sharePreview.url);
+      setMessage("Share link copied to clipboard · code, chapter and step only");
+    } catch {
+      setMessage("Share link in the address bar · copy it before leaving");
+    }
+  };
+
+  const activateSharedLink = () => {
+    if (!sharedLinkPreview) return;
+    const preview = sharedLinkPreview;
+    pendingSeekRef.current = preview.step;
+    setSharedLinkPreview(undefined);
+    setMessage(preview.step > 0 ? `Replaying shared example to step ${preview.step}…` : "Compiled shared example; run it explicitly");
+    loadIntoRuntime(preview.code);
+  };
+  const leaveSharedLink = () => {
+    sharedLinkActiveRef.current = false;
+    setSharedLinkPreview(undefined);
+    pendingSeekRef.current = 0;
+    if (window.location.hash)
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    const loaded = loadWorkspace();
+    if (loaded.restored) {
+      applyWorkspaceDataRef.current(loaded.data);
+      setMessage("Lua 5.5.1 runtime ready · returned to your saved local workspace");
+      setWorkspaceMode(loaded.data.view);
+    } else {
+      setWorkspaceMode("map");
+      setChapterIndex(-1);
+      setSourceName("lvm.c");
+      setJumpTarget(undefined);
+      setCode(demo);
+      immediateLoadedCodeRef.current = demo;
+      setMessage("Lua 5.5.1 runtime ready · shared preview closed");
+    }
+  };
+
+  useEffect(() => {
+    if (!followExecution) return;
+    if (workspaceMode === "guided") {
+      if (selectedDecoded && sourceName !== "lvm.c") setSourceName("lvm.c");
+      return;
+    }
+    if (activeTrace?.file) setSourceName(activeTrace.file);
+  }, [activeTrace?.file, activeTrace?.line, followExecution, workspaceMode, selectedDecoded?.name, activePc]);
+
+  const jumpLine = jumpTarget?.file === sourceName ? jumpTarget.line : undefined;
+  useEffect(() => {
+    if (!activeLessonStop || workspaceMode !== "guided") return;
+    setExpandedAnnotations((current) => current.includes(activeLessonStop.id) ? current : [...current, activeLessonStop.id]);
+  }, [activeLessonStop?.id, workspaceMode]);
+  useEffect(() => {
+    if (!workspaceReadyRef.current || sharedLinkActiveRef.current) return;
+    const timeout = window.setTimeout(() => {
+      const result = saveWorkspace(currentWorkspaceData());
+      if (!result.ok) setWorkspaceNotice(`Local workspace not saved: ${result.error}`);
+    }, 300);
+    return () => window.clearTimeout(timeout);
+  }, [
+    workspaceMode, chapterIndex, lessonStopIndex, sourceName, jumpTarget?.file,
+    jumpTarget?.line, sourceLine, code, experimentsByChapter, experimentHistoryByChapter,
+    experimentActive, completedStops, stopEvidence, predictions, checkResponses, notes, bookmarks,
+    layoutPreset, colWeights, rowWeights, pinned, sourceBreakpoints,
+  ]);
+  useEffect(() => {
+    if (!consoleOpen) return;
+    const body = consoleRef.current;
+    if (body) body.scrollTop = body.scrollHeight;
+  }, [consoleLines, consoleOpen]);
+
+  useEffect(() => {
+    const pane = sourcePaneRef.current;
+    if (preserveSourceScroll.current) {
+      preserveSourceScroll.current = false;
+      if (pane) pane.scrollTop = sourceScrollOffsets.current.get(sourceName) ?? 0;
+      return;
+    }
+    const line = pane?.querySelector(".source-jump-line") ?? pane?.querySelector(".source-active-line");
+    if (!pane || !line) return;
+    const offset = line.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientHeight / 2;
+    pane.scrollTop += offset;
+  }, [sourceName, sourceLine, jumpLine]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("textarea, input, select, [contenteditable=true]")) return;
+      if (event.code === "Space") {
+        if (target?.closest("button, a, [role=button], [role=tab]")) return;
+        event.preventDefault();
+        setRunning((value) => !value);
+      } else if (event.code === "F10" || event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        stepForward();
+      } else if (event.code === "F11" || event.key.toLowerCase() === "m") {
+        event.preventDefault();
+        stepMicro(1);
+      } else if (event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        if (event.shiftKey) stepForward(-1);
+        else stepMicro(-1);
+      } else if (event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        workerRef.current?.postMessage({ type: "NEXT_LINE" });
+      } else if (event.key.toLowerCase() === "g") {
+        event.preventDefault();
+        workerRef.current?.postMessage({ type: "GC_STEP" });
+      } else if (event.key === "[") {
+        togglePin("lobject.h");
+      } else if (event.key === "]") {
+        togglePin("lstate.h");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [microTarget]);
+
+  return (
+    <main className="app-shell">
+      <header className="toolbar">
+        <div className="brand"><span className="brand-mark">L</span><strong>Lua Internals Lab</strong><span className="version">5.5.1</span></div>
+        <label className="select-label workspace-select">Workspace
+          <select value={chapterIndex} disabled={Boolean(sharedLinkPreview)} onChange={(event) => changeChapter(Number(event.target.value))}>
+            <option value={-1}>Sandbox</option>
+            {chapters.map((item, index) => <option key={item.title} value={index}>Chapter {String(index + 1).padStart(2, "0")} · {item.title}</option>)}
+          </select>
+        </label>
+        <div className="mode-switch" role="tablist" aria-label="Workspace view">
+          <button role="tab" aria-selected={workspaceMode === "map"} className={workspaceMode === "map" ? "selected-tab" : ""} onClick={() => setWorkspaceMode("map")}>Map</button>
+          <button role="tab" aria-selected={workspaceMode === "guided"} className={workspaceMode === "guided" ? "selected-tab" : ""} onClick={() => setWorkspaceMode("guided")}>Guided source</button>
+          <button role="tab" aria-selected={workspaceMode === "workbench"} className={workspaceMode === "workbench" ? "selected-tab" : ""} onClick={() => setWorkspaceMode("workbench")}>Full workbench</button>
+        </div>
+        <div className="toolbar-controls execution-controls">
+          <button onClick={restartChunk} disabled={Boolean(sharedLinkPreview)} title="Compile and reset the chunk">⟲ Restart</button>
+          <button onClick={() => stepForward(-1)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || step === 0} title="Replay to the previous VM instruction">◀ Opcode</button>
+          <button onClick={() => stepForward()} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || !activeProto || snapshot?.status === 0} title="Step one Lua VM instruction">Opcode ▶</button>
+          <button onClick={() => workerRef.current?.postMessage({ type: "NEXT_LINE" })} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || !activeProto || snapshot?.status === 0} title="Run until the Lua source line changes">Lua line</button>
+          {workspaceMode === "guided" && <button onClick={() => selectConcept(activeConcept + 1)} disabled={activeConcept >= concepts.length - 1} title="Move through the C implementation concepts for this instruction">Next concept →</button>}
+          {workspaceMode === "workbench" && <button onClick={() => stepMicro(-1)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || microTarget === 0} title="Replay to the previous C trace hook">◀ C hook</button>}
+          <button onClick={() => stepMicro(1)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} title="Replay to the next C trace hook">C hook ▶{microTarget ? ` (${microTarget})` : ""}</button>
+          {workspaceMode === "workbench" && <button onClick={() => workerRef.current?.postMessage({ type: "GC_STEP" })} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} title="Perform one incremental Lua garbage-collector step">GC Step</button>}
+          <button onClick={() => setRunning(!running)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} className="primary-button">{running ? "Pause" : "Run"}</button>
+        </div>
+        <div className="toolbar-right">
+          {workspaceMode === "workbench" && <select className="layout-preset" aria-label="Layout preset" value={layoutPreset} onChange={(event) => applyLayoutPreset(event.target.value)}>
+            <option value="default">Layout: Default</option>
+            <option value="compiler">Layout: Compiler</option>
+            <option value="table">Layout: Table &amp; RAM</option>
+            <option value="guided">Layout: Guided Reading</option>
+            <option value="gc">Layout: GC Focus</option>
+            {layoutPreset === "custom" && <option value="custom">Layout: Custom</option>}
+          </select>}
+          <button onClick={() => void shareWorkbench()} title="Copy a share link with source, chapter, and VM step">Share</button>
+        </div>
+      </header>
+
+      <div className="timeline">
+        <span className="timeline-label">EXECUTION</span><span className="timeline-current">Step {String(step).padStart(5, "0")}</span>
+        <input aria-label="Execution timeline" type="range" min="0" max={Math.max(maxStep, step, 100)} value={step} disabled={Boolean(sharedLinkPreview)} onChange={(event) => workerRef.current?.postMessage({ type: "SEEK", step: Number(event.target.value) })} />
+        <span className="timeline-event">{message}</span>
+      </div>
+
+      {workspaceNotice && <div className="workspace-notice" role="status">{workspaceNotice}<button onClick={() => setWorkspaceNotice(undefined)}>Dismiss</button></div>}
+      {sharedLinkPreview && <div className="shared-link-banner" role="status">
+        <strong>Shared example · preview only</strong>
+        <span>Code, {sharedLinkPreview.chapter >= 0 ? `Chapter ${String(sharedLinkPreview.chapter + 1).padStart(2, "0")}` : "Sandbox"}, and VM step {sharedLinkPreview.step}. Nothing has run and your saved workspace has not been overwritten. Local notes, answers and drafts are absent.</span>
+        <button onClick={leaveSharedLink}>Keep my local workspace</button>
+        <button className="primary-button" onClick={activateSharedLink}>Compile and run shared code</button>
+      </div>}
+      {experimentActive && <div className="experiment-banner" role="status">
+        <strong>Experiment draft</strong>
+        <span>{chapter ? `Separate from Chapter ${String(chapterIndex + 1).padStart(2, "0")} · ${chapter.title}.` : "Separate from the lesson fixture."} The lesson fixture and its verified evidence are preserved; run controls are limited to the experiment until you return.</span>
+        {experimentDrafts.length > 0 && <button onClick={restoreExperimentDraft}>Restore earlier draft ({experimentDrafts.length})</button>}
+        {chapterIndex >= 0 && <button onClick={returnToLesson}>Return to lesson</button>}
+      </div>}
+      {!experimentActive && experimentCode && workspaceMode === "guided" && chapterIndex >= 0 && <div className="experiment-banner experiment-paused" role="status">
+        <strong>Saved experiment draft</strong>
+        <span>Your earlier edit is preserved separately and is not overwritten by the lesson fixture.</span>
+        {experimentDrafts.length > 0 && <button onClick={restoreExperimentDraft}>Restore earlier draft ({experimentDrafts.length})</button>}
+        <button onClick={resumeExperiment}>Resume draft</button>
+      </div>}
+
+      {workspaceMode === "map" ? (
+        <MapPane
+          chapters={chapters}
+          completedChecks={Object.entries(checkResponses).filter(([, response]) => response.completed).map(([index]) => Number(index))}
+          onOpenChapter={(index, lesson) => openChapter(index, Boolean(lesson))}
+          onOpenFile={(file) => {
+            setSourceName(file);
+            setJumpTarget({ file, line: 1 });
+            setWorkspaceMode("guided");
+          }}
+          hasResume={chapterIndex >= 0 || notes.length > 0}
+          onResume={() => setWorkspaceMode(chapterIndex >= 0 ? "guided" : "workbench")}
+          onExport={exportLocalWorkspace}
+          onImport={(file) => void importLocalWorkspace(file)}
+          onClear={clearLocalWorkspace}
+          traceEvidence={chapterIndex === 5 && code === referenceLessonFixture ? [
+            { label: "llex.c token → lparser.c OPR_ADD", file: "llex.c", line: 577, observed: false },
+            { label: "lcode.c emits ADD + MMBIN", file: "lcode.c", line: 1515, observed: false },
+            { label: "lvm.c fetches and dispatches OP_ADD", file: "lvm.c", line: 1512, observed: completedStops.includes("run-to-add") && Boolean(stopEvidence["run-to-add"]) },
+            { label: "lobject.h TValue write → lstate.c stack slot", file: "lobject.h", line: 67, observed: completedStops.includes("step-add") && Boolean(stopEvidence["step-add"]) },
+          ] : undefined}
+        />
+      ) : workspaceMode === "guided" ? (
+        <section className="study-grid">
+          <section className="pane editor-pane study-program">
+            <EditorPane
+              code={code}
+              breakpoints={sourceBreakpoints}
+              onToggleBreakpoint={(line) => setSourceBreakpoints((current) =>
+                current.includes(line) ? current.filter((item) => item !== line) : [...current, line])}
+              onCodeChange={handleCodeChange}
+              activeLine={snapshot?.event.valid ? snapshot.event.line : undefined}
+              errorLine={compileErrorLine}
+              compileDiagnostic={compileDiagnostic}
+              onHoverLine={setHoveredSourceLine}
+              onRunShortcut={() => setRunning((value) => !value)}
+              lines={consoleLines}
+              consoleOpen={consoleOpen}
+              onToggleConsole={() => setConsoleOpen((value) => !value)}
+              onClearConsole={() => setConsoleLines([])}
+              consoleRef={consoleRef}
+              completion={completion}
+            />
+            <BytecodePane
+              rows={decodedRows}
+              activePc={activePc}
+              activeProto={activeProto}
+              allProtos={allProtos}
+              onSelectPc={setSelectedPc}
+              onSelectProto={setSelectedProtoAddress}
+              highlightedLine={hoveredSourceLine}
+              stale={Boolean(compileDiagnostic) && decodedRows.length > 0}
+            />
+          </section>
+          <div className="study-center">
+            <SourcePane
+              chapter={undefined}
+              chapterIndex={chapterIndex}
+              chapterExpanded={false}
+              onToggleChapter={() => {}}
+              onCloseChapter={() => {}}
+              onChapterNav={changeChapter}
+              followExecution={followExecution}
+              onToggleFollow={() => setFollowExecution((value) => !value)}
+              sourceNames={sourceNames}
+              sourceName={sourceName}
+              onSourceChange={(name) => {
+                if (name !== sourceName) preserveSourceScroll.current = true;
+                setSourceName(name);
+              }}
+              pinned={pinned}
+              symbolQuery={symbolQuery}
+              onSymbolQueryChange={setSymbolQuery}
+              symbolMatches={symbolMatches}
+              onJumpSymbol={jumpToSymbol}
+              sourcePaneRef={sourcePaneRef}
+              onScroll={() => {
+                if (sourcePaneRef.current)
+                  sourceScrollOffsets.current.set(sourceName, sourcePaneRef.current.scrollTop);
+              }}
+              lines={lines}
+              sourceLine={sourceLine}
+              jumpLine={jumpLine}
+              onJumpLink={(file, line) => navigateToSource(file, line)}
+              onFileClick={setSourceName}
+              onLoadLab={(file, example) => { setSourceName(file); loadExample(example); }}
+              onSourceWord={(word) => { if (cSymbols[word]) jumpToSymbol(word); }}
+              symbols={cSymbols}
+              symbolPreview={symbolPreview}
+              onSymbolClick={inspectSymbol}
+              onOpenDefinition={(file, line) => navigateToSource(file, line)}
+              onClosePreview={() => { setSymbolPreview(undefined); setMacroTrail([]); }}
+              macroTrail={macroTrail}
+              onExpandNestedMacro={expandNestedMacro}
+              onBack={goBackInSource}
+              canGoBack={sourceHistory.length > 0}
+              activeSymbol={symbolPreview?.name}
+              annotations={sourceAnnotations}
+              expandedAnnotations={expandedAnnotations}
+              onToggleAnnotation={(id) => setExpandedAnnotations((current) =>
+                current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
+            />
+            <GuidePane
+              chapter={chapter}
+              chapterIndex={chapterIndex}
+              sourceName={sourceName}
+              sourceLine={jumpLine ?? sourceLine}
+              activeProto={activeProto}
+              activePc={activePc}
+              snapshot={snapshot}
+              explanation={instructionExplanation}
+              activeTrace={activeTrace}
+              concepts={concepts}
+              activeConcept={activeConcept}
+              onJumpLink={(file, line) => navigateToSource(file, line)}
+              onLoadLab={loadExample}
+              onOpenChapters={() => changeChapter(chapterIndex >= 0 && chapterIndex < chapters.length - 1 ? chapterIndex + 1 : 0)}
+              onSelectConcept={selectConcept}
+              lesson={referenceLessonActive ? {
+                stops: lessonStops,
+                index: Math.min(lessonStopIndex, lessonStops.length - 1),
+                completed: completedStops,
+                evidence: stopEvidence,
+                pending: lessonPending,
+                error: lessonError,
+                canReverse: lessonContextRef.current.addStep !== undefined && completedStops.includes("complete-return"),
+                onSelectStop: selectLessonStop,
+                onRunAction: runLessonAction,
+                onReverse: reverseLessonToAdd,
+                prediction: predictions[activeLessonStop?.id ?? ""] ?? "",
+                onPrediction: (value: string) => {
+                  const id = lessonStops[Math.min(lessonStopIndex, lessonStops.length - 1)]?.id;
+                  if (!id) return;
+                  setPredictions((current) => ({ ...current, [id]: value }));
+                },
+              } : undefined}
+              check={chapterCheck}
+              checkResponse={checkResponse}
+              onCheckResponse={updateCheckResponse}
+              onRunCheckExample={startExperiment}
+              notes={notes}
+              bookmarks={bookmarks}
+              onAddNote={addNote}
+              onEditNote={editNote}
+              onDeleteNote={deleteNote}
+              onOpenNote={openNote}
+              onAddBookmark={addBookmark}
+              onDeleteBookmark={deleteBookmark}
+              onOpenBookmark={openBookmark}
+              sourceLineAt={(file, line) => sources[file]?.split("\n")[line - 1]}
+              onRepairNote={repairNoteAnchor}
+              onRepairBookmark={repairBookmarkAnchor}
+            />
+          </div>
+          <MachinePane
+            snapshot={snapshot}
+            activeProto={activeProto}
+            activePc={activePc}
+            decoded={selectedDecoded}
+            explanation={instructionExplanation}
+            activeTrace={activeTrace}
+            opcodeLine={selectedOpcodeLine}
+            allProtos={allProtos}
+            hoveredRegister={hoveredRegister}
+            onHoverRegister={setHoveredRegister}
+            onInspectSlot={(slot) => {
+              setMemoryTarget({
+                address: slot.address,
+                label: "StackValue / TValue",
+                size: abi?.structs.StackValue?.size ?? 16,
+              });
+              setRamView("struct");
+              setWorkspaceMode("workbench");
+            }}
+            onOpenImplementation={() => {
+              const line = selectedOpcodeLine ?? (activeTrace?.file === "lvm.c" ? activeTrace.line : 1);
+              navigateToSource("lvm.c", line);
+            }}
+          />
+        </section>
+      ) : (
+      <section
+        className="workbench-grid"
+        ref={gridRef}
+        style={{
+          gridTemplateColumns: `${colWeights[0]}fr 5px ${colWeights[1]}fr 5px ${colWeights[2]}fr`,
+          gridTemplateRows: `${rowWeights[0]}fr 5px ${rowWeights[1]}fr`,
+          gridTemplateAreas: '"editor v1a disasm v2 stack" "h h h h h" "ram v1b source source source"',
+        }}
+      >
+        <div className="grid-splitter vertical" style={{ gridArea: "v1a" }} role="separator" aria-orientation="vertical" onPointerDown={(event) => startResize(event, "col1")} />
+        <div className="grid-splitter vertical" style={{ gridArea: "v1b" }} role="separator" aria-orientation="vertical" onPointerDown={(event) => startResize(event, "col1")} />
+        <div className="grid-splitter vertical" style={{ gridArea: "v2" }} role="separator" aria-orientation="vertical" onPointerDown={(event) => startResize(event, "col2")} />
+        <div className="grid-splitter horizontal" style={{ gridArea: "h" }} role="separator" aria-orientation="horizontal" onPointerDown={(event) => startResize(event, "row1")} />
+        <section className="pane editor-pane">
+          <EditorPane
+            code={code}
+            breakpoints={sourceBreakpoints}
+            onToggleBreakpoint={(line) => setSourceBreakpoints((current) =>
+              current.includes(line) ? current.filter((item) => item !== line) : [...current, line])}
+            onCodeChange={handleCodeChange}
+            activeLine={snapshot?.event.valid ? snapshot.event.line : undefined}
+            errorLine={compileErrorLine}
+            compileDiagnostic={compileDiagnostic}
+            onHoverLine={setHoveredSourceLine}
+            onRunShortcut={() => setRunning((value) => !value)}
+            lines={consoleLines}
+            consoleOpen={consoleOpen}
+            onToggleConsole={() => setConsoleOpen((value) => !value)}
+            onClearConsole={() => setConsoleLines([])}
+            consoleRef={consoleRef}
+            completion={completion}
+          />
+          <section className="compiler-timeline">
+            <div className="compiler-heading">
+              <strong>llex.c · lcode.c · expdesc</strong>
+              <span>{compilerTokens.length} tokens · {expdescTraces.length} expression snapshots</span>
+            </div>
+            {compilerTokens.length > 0 && <div className="token-strip" aria-label="Compiler token stream">
+              {compilerTokens.slice(0, 80).map((token, index) => <button
+                key={`${token.line}-${token.arg0}-${index}`}
+                title={`llex.c:${token.line} · token ${token.arg0}`}
+                onClick={() => {
+                  setTraceCursor(token.hook);
+                }}
+              >{token.text ?? token.arg0}</button>)}
+              {compilerTokens.length > 80 && <span>+{compilerTokens.length - 80}</span>}
+            </div>}
+            {expdescTraces.length > 0
+              ? <div className="expdesc-list">
+                {expdescTraces.slice(-40).map(({ trace, index }) => {
+                  const exp = trace.expdesc!;
+                  return <button className={`expdesc-row ${trace.hook === traceCursor ? "expdesc-selected" : ""}`} key={`${trace.hook}-${index}`} onClick={() => setTraceCursor(trace.hook)}>
+                    <span>{String(index).padStart(4, "0")} · {trace.file}:{trace.line}</span>
+                    <strong>{expKinds[exp.kind] ?? `kind ${exp.kind}`}</strong>
+                    <span>pc {exp.pc} · R{exp.freereg} · locals {exp.nactvar} · K{exp.nk}</span>
+                    <span>{exp.info >= 0 ? `info ${exp.info}` : "payload"} · t:{exp.t} f:{exp.f} · blocks {exp.blockCount}</span>
+                  </button>;
+                })}
+              </div>
+              : <div className="compiler-empty">Compile the chunk to capture parser expression states.</div>}
+            {activeTrace?.expdesc && <div className="expdesc-detail">
+              <strong>{expKinds[activeTrace.expdesc.kind] ?? `kind ${activeTrace.expdesc.kind}`}</strong>
+              <span>FuncState depth {activeTrace.expdesc.functionDepth} · pc {activeTrace.expdesc.pc} · freereg {activeTrace.expdesc.freereg} · nactvar {activeTrace.expdesc.nactvar} · nk {activeTrace.expdesc.nk}</span>
+              <span>union: info {activeTrace.expdesc.info} · reg {activeTrace.expdesc.regIndex} · var {activeTrace.expdesc.varIndex} · table R{activeTrace.expdesc.tableReg} · index {activeTrace.expdesc.index}</span>
+              <span>patch lists: true={activeTrace.expdesc.t}, false={activeTrace.expdesc.f}</span>
+              <span className="expdesc-block-chain">BlockCnt chain:
+                {activeTrace.expdesc.blocks.length
+                  ? activeTrace.expdesc.blocks.map((block, index) => <button key={block.address} title={`BlockCnt ${index} · first label ${block.firstLabel} · first goto ${block.firstGoto}`}
+                    onClick={() => setMemoryTarget({ address: block.address, label: "BlockCnt", size: 20 })}>
+                    {index ? " → " : " "}@0x{block.address.toString(16)}(act={block.nactvar}, labels={block.firstLabel}, gotos={block.firstGoto}, loop={block.loopState}, up={block.hasUpvalue ? 1 : 0}, tbc={block.insideTbc ? 1 : 0})
+                  </button>)
+                  : " none"}
+              </span>
+              {activeTrace.expdesc.kind === 6 && <span>integer {activeTrace.expdesc.integer}</span>}
+              {activeTrace.expdesc.kind === 5 && <span>number {String(activeTrace.expdesc.number)}</span>}
+              {activeTrace.expdesc.kind === 7 && <span>string {JSON.stringify(activeTrace.expdesc.stringValue)} · @0x{activeTrace.expdesc.stringAddress.toString(16)}</span>}
+            </div>}
+          </section>
+          <div className="pane-footer"><span>Tab indent</span><span>⌘/Ctrl+Enter run</span><span>Lua 5.5</span><span>{code.split("\n").length} lines</span></div>
+        </section>
+
+        <section className="pane disasm-pane">
+          <PaneHeader title="Prototype & Disassembly" subtitle="BYTECODE · PROTO TREE" actions={allProtos.length > 1 ? <select aria-label="Select function prototype" value={activeProto?.address ?? ""} onChange={(event) => setSelectedProtoAddress(Number(event.target.value))}>{allProtos.map((item, index) => <option value={item.address} key={item.address}>{`${"· ".repeat(item.depth)}${item.name || `Proto ${index}`}`}</option>)}</select> : undefined} />
+          {decodedRows.length ? <div className="disassembly-table">
+            {compileDiagnostic && <div className="disassembly-stale" role="status">Stale disassembly · retained from the last valid compile until the current error is fixed.</div>}
+            <div className="proto-summary">
+              <span>{activeProto?.name}</span><span>{activeProto?.instructions.length} instructions</span><span>{activeProto?.maxStack} registers</span><span>{activeProto?.numParams} parameters</span>
+            </div>
+            <div className="disassembly-heading"><span>BP</span><span>PC</span><span>LINE</span><span>WORD</span><span>INSTRUCTION</span></div>
+            <div className="disassembly-flow" style={{ height: `${decodedRows.length * 23}px` }}>
+              <svg className="jump-arcs" aria-label="Control-flow jump arcs" viewBox={`0 0 28 ${Math.max(1, decodedRows.length * 23)}`} preserveAspectRatio="none">
+                <defs><marker id="jump-arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5" fill="none" stroke="currentColor" /></marker></defs>
+                {decodedRows.map((row, index) => {
+                  if (row.branchTarget === undefined) return null;
+                  const targetIndex = decodedRows.findIndex((candidate) => candidate.pc === row.branchTarget);
+                  if (targetIndex < 0) return null;
+                  const y1 = index * 23 + 11;
+                  const y2 = targetIndex * 23 + 11;
+                  const bend = Math.max(8, Math.min(26, Math.abs(y2 - y1) / 3));
+                  const direction = y2 >= y1 ? 1 : -1;
+                  return <path key={`${row.pc}-${row.branchTarget}`}
+                    className={`jump-arc ${row.pc === activePc ? "jump-arc-active" : ""}`}
+                    d={`M 2 ${y1} C ${2 + bend} ${y1}, ${2 + bend} ${y2}, 2 ${y2}`}
+                    markerEnd="url(#jump-arrow)"
+                    aria-label={`Jump from PC ${row.pc} to PC ${row.branchTarget}`}
+                    data-direction={direction}
+                  />;
+                })}
+              </svg>
+            {decodedRows.map((row) => {
+              const bpKey = `${activeProto?.address}:${row.pc}`;
+              const hasBreakpoint = breakpoints.includes(bpKey);
+              return <div key={row.pc} className={`disassembly-row ${row.pc === activePc ? "active-instruction" : ""} ${hoveredSourceLine !== null && row.line === hoveredSourceLine ? "disassembly-source-hover" : ""}`}>
+              <button className={`breakpoint-cell ${hasBreakpoint ? "breakpoint-on" : ""}`} title={`Toggle breakpoint at PC ${row.pc}`} onClick={(event) => { event.stopPropagation(); setBreakpoints((current) => current.includes(bpKey) ? current.filter((key) => key !== bpKey) : [...current, bpKey]); }}>{hasBreakpoint ? "●" : "·"}</button>
+              <button className="disassembly-select" onClick={() => { setSelectedPc(row.pc); onSourceFileChange("lvm.c"); }}>
+                <span>{String(row.pc).padStart(3, "0")}</span><span>{row.line || "—"}</span><span>{row.word.toString(16).padStart(8, "0")}</span><span>{row.decoded.name} {row.decoded.fields.filter((field) => field.name !== "Op").map((field) => field.signed ?? field.value).join(" ")}{row.branchTarget !== undefined ? <em className="branch-target"> → PC {row.branchTarget}</em> : null}{row.annotation ? <em className="instruction-annotation">{row.annotation}</em> : null}</span>
+              </button>
+            </div>;
+            })}
+            </div>
+            <details className="proto-metadata">
+              <summary>Prototype data · {activeProto?.constants.length ?? 0} constants · {activeProto?.upvalues.length ?? 0} upvalues · {activeProto?.locals.length ?? 0} locals</summary>
+              <div className="proto-metadata-grid">
+                <section><strong>Constants</strong>{activeProto?.constants.map((constant, index) => <div key={index}><span>K[{index}]</span><code>{constant.tag}</code><span>{String(constant.value)}</span></div>)}</section>
+                <section><strong>Upvalues</strong>{activeProto?.upvalues.map((upvalue, index) => <div key={index}><span>U[{index}]</span><code>{upvalue.name || "—"}</code><span>{upvalue.instack ? "stack" : "outer"}[{upvalue.index}] · kind {upvalue.kind}</span></div>)}</section>
+                <section><strong>Locals</strong>{activeProto?.locals.map((local, index) => <div key={index}><span>{local.name}</span><code>PC {local.startPc}–{local.endPc}</code></div>)}</section>
+              </div>
+            </details>
+            <section className="symbolic-panel">
+              <div className="symbolic-controls">
+                <strong>ldebug.c · symbolic register names</strong>
+                <label>R
+                  <select aria-label="Symbolic register" value={symbolicReg} onChange={(event) => setSymbolicReg(Number(event.target.value))}>
+                    {Array.from({ length: activeProto?.maxStack ?? 0 }, (_, index) => <option value={index} key={index}>{index}</option>)}
+                  </select>
+                </label>
+                <button disabled={!activeProto?.instructions.length} onClick={() => {
+                  if (!activeProto) return;
+                  const lastPc = Math.max(0, Math.min(
+                    activePc >= 0 ? activePc : activeProto.instructions.length - 1,
+                    activeProto.instructions.length - 1,
+                  ));
+                  workerRef.current?.postMessage({
+                    type: "SYMBOLIC_EXEC",
+                    protoAddress: activeProto.address,
+                    lastPc,
+                    reg: symbolicReg,
+                  });
+                }}>Trace names</button>
+                <span>through PC {activePc >= 0 ? activePc : (activeProto?.instructions.length ?? 1) - 1}</span>
+              </div>
+              {symbolicTrace?.proto === activeProto?.address && <div className="symbolic-results">
+                {symbolicTrace.error
+                  ? <div className="inspector-truncated">{symbolicTrace.error}</div>
+                  : <>
+                    {symbolicTrace.timeline.map((entry) => {
+                      const decoded = decodeInstruction(entry.word, opcodeDescriptors);
+                      return <button className="symbolic-row" key={entry.pc} onClick={() => setSelectedPc(entry.pc)}>
+                        <code>PC {String(entry.pc).padStart(3, "0")}</code>
+                        <span>{decoded.name}</span>
+                        <span>set by {entry.setPc < 0 ? "—" : `PC ${entry.setPc}`}</span>
+                        <strong>{entry.kind}: {entry.name}</strong>
+                      </button>;
+                    })}
+                    {symbolicTrace.truncated && <div className="inspector-truncated">Showing the first {symbolicTrace.shown} symbolic steps.</div>}
+                  </>}
+              </div>}
+            </section>
+          </div> : <div className="empty-engine">
+            <div className="engine-icon">VM</div>
+            <strong>{engineReady ? "Compile and run the chunk" : "Awaiting Lua runtime"}</strong>
+            <p>{engineReady ? "The embedded Lua 5.5.1 compiler will produce real Proto bytecode here." : "Bytecode and execution state will appear here when the WebAssembly engine is built."}</p>
+            <div className="empty-meta">Source: <code>lopcodes.h</code> · <code>lvm.c</code></div>
+          </div>}
+          {traces.length > 0 && <div className="trace-strip">
+            <div className="section-label">C MICRO-TRACE <span>{traces.length} retained · hooks {traces[0]?.hook ?? traceEarliest}..{traces.at(-1)?.hook ?? "—"} · selected {activeTrace?.hook} · {activeTraceIndex + 1} / {traces.length}</span></div>
+            <div className="trace-event-list">
+              {recentTraceEvents.map(({ trace, index }) => <button
+                className={trace.hook === traceCursor ? "trace-event-selected" : ""}
+                key={`${trace.hook}-${index}`}
+                title={`${trace.file}:${trace.line} · hook ${trace.hook}`}
+                onClick={() => setTraceCursor(trace.hook)}
+              >{trace.category}.{trace.name}{trace.diffs?.length ? ` · Δ${trace.diffs.length}` : ""}</button>)}
+            </div>
+            <div className="trace-detail">
+              <button className="trace-step-button" disabled={activeTraceIndex <= 0} onClick={() => setTraceCursor(traces[activeTraceIndex - 1]?.hook ?? traceCursor)}>◀ prev</button>
+              <button className="trace-step-button" disabled={activeTraceIndex >= traces.length - 1} onClick={() => setTraceCursor(traces[activeTraceIndex + 1]?.hook ?? traceCursor)}>next ▶</button>
+              <strong>{activeTrace?.category}.{activeTrace?.name}</strong>
+              <span>hook {activeTrace?.hook} · {activeTrace?.file}:{activeTrace?.line}</span>
+              <code>arg0={activeTrace?.arg0} · arg1={activeTrace?.arg1}</code>
+            </div>
+            {activeTrace?.diffs?.length
+              ? <div className="trace-diffs">
+                <strong>Observed byte changes <small>(since the prior captured hook across active stack and tracked heap allocations)</small></strong>
+                {activeTrace.diffs.map((diff, index) => <button key={`${diff.address}-${index}`}
+                  title={`Changed ${diff.length} bytes since hook ${diff.sinceHook}`}
+                  onClick={() => {
+                    navigateMemory({
+                      address: diff.address,
+                      label: "hook byte diff",
+                      size: diff.length,
+                    });
+                    setRamView("hex");
+                  }}>
+                  <code>{diff.region} · @0x{diff.address.toString(16).padStart(8, "0")} · hook {diff.sinceHook} → {activeTrace.hook}</code>
+                  <span><del>{diff.oldHex}</del><b>→</b><ins>{diff.newHex}</ins></span>
+                </button>)}
+                {activeTrace.diffTruncated && <small>Additional changed ranges were omitted.</small>}
+              </div>
+              : <div className="trace-diff-empty">No tracked heap or active-stack byte changes were observed since the prior hook.</div>}
+          </div>}
+          <div className="bitfield-placeholder">
+            <div className="section-label">INSTRUCTION WORD <span>32 BITS · {selectedDecoded?.format ?? "—"}</span></div>
+            {selectedDecoded ? <>
+              {(() => {
+                const fields = withFieldRanges(selectedDecoded);
+                return <>
+                  <div className="bit-ribbon segmented" title={`0x${selectedDecoded.word.toString(16).padStart(8, "0")}`}>
+                    {fields.map((field) => <div className={`bit-group bit-group-${field.index}`} style={{ flexGrow: field.width, flexBasis: 0 }} key={field.name} title={`${field.name}[${field.high}:${field.shift}] = ${field.signed ?? field.value}`}>
+                      <span className="bit-group-name">{field.name}</span>
+                      <div className="bit-group-bits">
+                        {Array.from({ length: field.width }, (_, index) => {
+                          const bit = field.width - 1 - index;
+                          const absolute = field.shift + bit;
+                          const set = ((selectedDecoded.word >>> absolute) & 1) === 1;
+                          return <span key={bit} className={set ? "bit-set" : ""} title={`bit ${absolute} · ${field.name}`}>{(selectedDecoded.word >>> absolute) & 1}</span>;
+                        })}
+                      </div>
+                    </div>)}
+                  </div>
+                  <div className="bitfield-legend">{fields.map((field) => <span className={`bit-legend bit-group-${field.index}`} key={field.name}>{field.name}[{field.high}:{field.shift}]: {field.signed ?? field.value}</span>)}</div>
+                </>;
+              })()}
+            </> : <>
+              <div className="bit-ribbon">{Array.from({ length: 32 }, (_, index) => <span key={index}>·</span>)}</div>
+              <div className="bitfield-legend"><span>No instruction selected</span></div>
+            </>}
+          </div>
+        </section>
+
+        <section className="pane stack-pane">
+          <PaneHeader title="VM Registers & Stack" subtitle="L->STACK · CALLINFO" />
+          <div className="stack-tabs">
+            <button className={stackTab === "stack" ? "selected-tab" : ""} onClick={() => setStackTab("stack")}>Unified stack</button>
+            <button className={stackTab === "capi" ? "selected-tab" : ""} onClick={() => setStackTab("capi")}>C-API index</button>
+            <button className={stackTab === "threads" ? "selected-tab" : ""} onClick={() => setStackTab("threads")}>Coroutines</button>
+          </div>
+          {stackTab === "stack" && <>
+            {inspectedThread && <div className="stack-view-bar">
+              <span>Viewing coroutine @0x{inspectedThread.address.toString(16).padStart(8, "0")}</span>
+              <button onClick={() => setInspectedThread(undefined)}>Return to active thread</button>
+            </div>}
+            <div className="stack-table">
+              <div className="table-heading"><span>SLOT</span><span>FRAME / REG</span><span>TAG</span><span>VALUE</span></div>
+              {viewSnapshot?.stack.length ? viewSnapshot.stack.map((slot) => {
+                const openUpvalues = viewSnapshot.openUpvalues.filter((upvalue) => upvalue.slot === slot.slot);
+                const tbc = viewSnapshot.tbc.find((entry) => entry.slot === slot.slot);
+                const callInfo = [...viewSnapshot.callInfos].reverse().find((frame) =>
+                  frame.funcSlot === slot.slot ||
+                  (slot.slot >= frame.baseSlot && slot.slot < frame.topSlot));
+                const slotLabel = callInfo
+                  ? slot.slot === callInfo.funcSlot
+                    ? `func @0x${callInfo.address.toString(16).slice(-5)}`
+                    : `R[${slot.slot - callInfo.baseSlot}]`
+                  : `stack / ${slot.slot}`;
+                const frameProto = callInfo ? protoByAddress.get(callInfo.proto) : undefined;
+                const localName = callInfo && frameProto && slot.slot >= callInfo.baseSlot
+                  ? liveLocalName(frameProto, callInfo.pc, slot.slot - callInfo.baseSlot)
+                  : undefined;
+                const register = callInfo && slot.slot >= callInfo.baseSlot ? slot.slot - callInfo.baseSlot : -1;
+                const isCurrentFrame = callInfo?.current && callInfo.proto === activeProto?.address;
+                const registerAccessClass = isCurrentFrame && register >= 0
+                  ? selectedRegisterAccess.writes.includes(register)
+                    ? " register-write"
+                    : selectedRegisterAccess.reads.includes(register) ? " register-read" : ""
+                  : "";
+                return <div className={`stack-row ${slot.address === selectedBlock?.address ? "stack-selected" : ""} ${callInfo?.funcSlot === slot.slot ? "stack-frame-start" : ""}${registerAccessClass}`} key={slot.slot}>
+                <span>{String(slot.slot).padStart(3, "0")}</span><span className="stack-location">
+                  {slotLabel}{localName ? ` · ${localName}` : ""}
+                  {(openUpvalues.length > 0 || tbc) && <small className="stack-wires">
+                    {openUpvalues.map((upvalue) => <button key={upvalue.address} title={`Open UpVal @0x${upvalue.address.toString(16)} points to stack slot ${slot.slot}`} onClick={() => {
+                      const block = blocks.find((item) => item.address === upvalue.address);
+                      if (block) setSelectedBlock(block);
+                      setMemoryTarget({ address: upvalue.address, label: "upvalue", size: block?.size ?? abi?.structs.UpVal?.size ?? 32 });
+                    }}>UpVal @0x{upvalue.address.toString(16).slice(-5)}</button>)}
+                    {tbc && <button className="tbc-wire" title={`To-be-closed stack link delta ${tbc.delta}`} onClick={() => {
+                      setMemoryTarget({ address: tbc.address, label: "StackValue / TValue", size: abi?.structs.StackValue?.size ?? 16 });
+                    }}>{tbc.dummy ? "TBC dummy" : `TBC Δ${tbc.delta}`}</button>}
+                  </small>}
+                </span><span>{slot.tag}</span><button className="value-link" onClick={() => {
+                  const pointer = typeof slot.value === "string" && slot.value.startsWith("@0x")
+                    ? Number.parseInt(slot.value.slice(3), 16)
+                    : undefined;
+                  const block = pointer === undefined ? undefined : blocks.find((item) => item.address === pointer);
+                  if (block) {
+                    setSelectedBlock(block);
+                    navigateMemory({ address: block.address, label: allocationKind(block.tag, block.size, abi)[0], size: block.size });
+                  } else {
+                    setSelectedBlock(undefined);
+                    navigateMemory({ address: slot.address, label: "StackValue / TValue", size: 16 });
+                  }
+                  setRamView("struct");
+                }}>{typeof slot.value === "string" && slot.value.startsWith("@0x") ? slot.value : String(slot.value)}</button>
+              </div>;
+              }) : Array.from({ length: 10 }, (_, index) => <div className="stack-row stack-unused" key={index}>
+                <span>{String(index).padStart(3, "0")}</span><span>—</span><span>—</span><span>—</span>
+              </div>)}
+            </div>
+            <div className="stack-marker">
+              <span>L-&gt;top · {viewSnapshot ? `${viewSnapshot.stack.length} slots · ${viewSnapshot.frames} frames` : "Not running"}</span>
+              <span>{viewSnapshot ? `${viewSnapshot.openUpvalues.length} open UpVal · ${viewSnapshot.tbc.filter((entry) => !entry.dummy).length} TBC` : ""}</span>
+            </div>
+          </>}
+          {stackTab === "capi" && <div className="capi-panel">
+            <div className="capi-controls">
+              <label>index <input aria-label="Stack index" value={indexInput} onChange={(event) => setIndexInput(event.target.value)} onKeyDown={(event) => {
+                if (event.key === "Enter") resolveIndex(Number(indexInput));
+              }} /></label>
+              <button onClick={() => resolveIndex(Number(indexInput))}>Resolve</button>
+            </div>
+            <div className="capi-quick">
+              <button onClick={() => resolveIndex(1)}>1</button>
+              <button onClick={() => resolveIndex(-1)}>-1</button>
+              <button onClick={() => resolveIndex(LUA_REGISTRYINDEX)}>LUA_REGISTRYINDEX</button>
+              <button onClick={() => resolveIndex(LUA_UPVALUE1)}>lua_upvalueindex(1)</button>
+            </div>
+            {indexResult ? <div className="capi-result">
+              {indexResult.error
+                ? <span className="inspector-truncated">{indexResult.error}</span>
+                : <>
+                  <strong>index {indexResult.index} → @0x{(indexResult.address ?? 0).toString(16).padStart(8, "0")}{indexResult.syntheticNil ? " · synthetic nil" : ""}</strong>
+                  {indexResult.value && <InspectorValue value={indexResult.value} blocks={blocks} onSelect={selectHeapObject} />}
+                </>}
+            </div> : <div className="capi-hint">Resolve live indices against lapi.c index2value(). Positive, negative, registry, and closure-upvalue pseudo-indices use the real active CallInfo frame.</div>}
+          </div>}
+          {stackTab === "threads" && <div className="threads-panel">
+            {threads.length ? threads.map((thread) => <div className="thread-row" key={thread.address}>
+              <span className="thread-address">@0x{thread.address.toString(16).padStart(8, "0")}</span>
+              <strong>{thread.isMain ? "main thread" : "coroutine"}{thread.isActive ? " · active" : ""}</strong>
+              <span>{thread.statusName} · {thread.stackSlots}/{thread.stackCapacity} slots · {thread.frameCount} frames</span>
+              <button onClick={() => workerRef.current?.postMessage({ type: "INSPECT_THREAD", address: thread.address })}>Inspect stack</button>
+            </div>) : <div className="capi-hint">Run a chunk to enumerate lua_State threads from G(L)-&gt;allgc.</div>}
+          </div>}
+        </section>
+
+        <section className="pane ram-pane">
+          <PaneHeader title="RAM Map & Struct Inspector" subtitle="WASM LINEAR MEMORY" />
+          <div className="ram-controls">
+            <button className={ramView === "map" ? "selected-tab" : ""} onClick={() => setRamView("map")}>Heap map</button>
+            <button className={ramView === "hex" ? "selected-tab" : ""} onClick={() => setRamView("hex")}>Hex</button>
+            <button className={ramView === "struct" ? "selected-tab" : ""} onClick={() => setRamView("struct")}>Struct</button>
+            <button disabled={memoryHistory.length === 0} title="Return to the previously inspected pointer" onClick={() => {
+              const previous = memoryHistory.at(-1);
+              if (!previous) return;
+              setMemoryHistory((current) => current.slice(0, -1));
+              setMemoryTarget(previous);
+            }}>← Back</button>
+            <span>{blocks.length} live blocks</span>
+          </div>
+          {ramView === "map" && <>
+            <div className="ram-mode-strip">
+              <button className={heapPalette === "type" ? "selected-tab" : ""} onClick={() => setHeapPalette("type")}>By type</button>
+              <button className={heapPalette === "gc" ? "selected-tab" : ""} onClick={() => setHeapPalette("gc")}>By GC</button>
+              {selectedBlock
+                ? <>
+                  <button onClick={() => setRamView("hex")}>Hex selected</button>
+                  <button onClick={() => setRamView("struct")}>Struct selected</button>
+                </>
+                : <span>select a tile to inspect</span>}
+            </div>
+            {gc && <details className="gc-inspector" open>
+              <summary>GC · {gc.stateName} · {gc.kindName} · {formatBytes(gc.totalBytes)} · debt {gc.debt}</summary>
+              <div className="gc-state-strip" aria-label="Garbage collector state machine">
+                {["propagate", "enter-atomic", "atomic", "sweep-allgc", "sweep-finalizable", "sweep-finalizers", "sweep-end", "call-finalizers", "pause"].map((state, index) =>
+                  <span key={state} className={gc.state === index ? "gc-state-active" : ""}>{state}</span>)}
+              </div>
+              <div className="gc-summary">
+                <span>marked {gc.marked}</span><span>white 0x{gc.currentwhite.toString(16)}</span>
+                <span>sweep cursor @0x{gc.sweepCursor.toString(16).padStart(8, "0")}</span>
+                <span>mode {gc.kindName}</span>
+              </div>
+              <div className="gc-lists">
+                {Object.entries(gc.lists).map(([name, list]) => <section key={name}>
+                  <strong>{name} <small>{list.count}</small></strong>
+                  {(() => {
+                    const page = gcListPage?.name === name ? gcListPage : undefined;
+                    const objects = page?.objects ?? list.objects;
+                    const hasPrevious = page?.hasPrevious ?? false;
+                    const hasNext = page?.hasNext ?? list.truncated;
+                    const offset = page?.offset ?? 0;
+                    return <>
+                  <div>{objects.length ? objects.map((object) => <GcObjectLink
+                    key={object.address}
+                    object={object}
+                    blocks={blocks}
+                    abi={abi}
+                    onSelect={(block, kind, size) => {
+                      if (block) setSelectedBlock(block);
+                      navigateMemory({ address: object.address, label: kind, size });
+                      setRamView("struct");
+                    }}
+                  />) : <span className="gc-empty">empty</span>}</div>
+                  {(hasPrevious || hasNext) && <div className="gc-page-controls">
+                    <span>{page ? `objects ${offset + 1}–${offset + page.shown}` : `first ${list.objects.length}`}</span>
+                    {hasPrevious && <button onClick={() => workerRef.current?.postMessage({
+                      type: "INSPECT_GC_LIST", name, offset: Math.max(0, offset - 32),
+                    })}>Previous 32</button>}
+                    {hasNext && <button onClick={() => workerRef.current?.postMessage({
+                      type: "INSPECT_GC_LIST", name, offset: page ? offset + page.shown : list.objects.length,
+                    })}>Next 32</button>}
+                  </div>}
+                  </>;
+                  })()}
+                </section>)}
+              </div>
+              <div className="gc-event-strip">
+                <strong>Recent collector hooks</strong>
+                {traces.filter((trace) => trace.category === "gc").slice(-8).reverse().map((trace, index) =>
+                  <button key={`${trace.step}-${trace.name}-${index}`} title={`${trace.file}:${trace.line} · ${trace.arg0}, ${trace.arg1}`}
+                    onClick={() => { setTraceCursor(trace.hook); setSourceName(trace.file); }}>
+                    {trace.name} · {trace.arg0} → {trace.arg1}
+                  </button>)}
+              </div>
+            </details>}
+            <div className="ram-map" aria-label="Heap allocation map">
+              <div className="ram-address">{selectedBlock ? `0x${selectedBlock.address.toString(16).padStart(8, "0")}` : "WASM ADDRESS SPACE"}</div>
+              {!allocationLedger.length && <div className="ram-empty">No Lua allocations recorded</div>}
+              <HeapCanvas
+                blocks={allocationLedger}
+                palette={heapPalette}
+                abi={abi}
+                gcObjects={gcObjectByAddress}
+                selected={selectedBlock}
+                activeTrace={activeTrace}
+                currentStep={step}
+                onSelect={(block) => {
+                  setSelectedBlock(block);
+                  const [kind] = allocationKind(block.tag, block.size, abi);
+                  if (block.freed !== 0) {
+                    setMessage(`Historical allocation @0x${block.address.toString(16)} was freed at step ${block.freed}; its current bytes may belong to another live block`);
+                  }
+                  navigateMemory({ address: block.address, label: kind, size: block.size });
+                }}
+              />
+            </div>
+            <div className="ram-legend"><span><i className="legend-string" />String / table</span><span><i className="legend-table" />VM objects</span><span><i className="legend-proto" />Auxiliary blocks</span><span><i className="legend-stack" />Stack</span></div>
+          </>}
+          {ramView === "hex" && <div className="hex-view full">
+            {memoryTarget ? <>
+              <div className="hex-heading">ADDRESS&nbsp;&nbsp;&nbsp; BYTES&nbsp;&nbsp;&nbsp; ASCII</div>
+              <div className="hex-meta">{memoryTarget.label} · @0x{memoryTarget.address.toString(16).padStart(8, "0")} · {memoryTarget.size} bytes · showing {hexBytes.length} bytes · ABI pointer width {abi?.ptrSize ?? "?"}</div>
+              <div className="hex-dump">
+                {Array.from({ length: Math.ceil(hexBytes.length / 16) }, (_, row) => {
+                  const rowAddress = memoryTarget.address + row * 16;
+                  const rowBytes = hexBytes.slice(row * 16, row * 16 + 16);
+                  return <div className="hex-row" key={rowAddress}>
+                    <span className="hex-address">{rowAddress.toString(16).padStart(8, "0")}</span>
+                    <code className="hex-bytes">{rowBytes.map((byte, column) => {
+                      const address = rowAddress + column;
+                      const diff = diffBytesByAddress.get(address);
+                      const fieldByte = hoveredField &&
+                        address >= memoryTarget.address + hoveredField.offset &&
+                        address < memoryTarget.address + hoveredField.offset + hoveredField.width;
+                      return <b key={column} className={`${diff ? "hex-diff-byte" : ""} ${fieldByte ? "hex-field-byte" : ""}`} title={fieldByte ? `${hoveredField.label} · ${byte.toString(16).padStart(2, "0")}` : diff ? `changed since hook ${diff.sinceHook}: 0x${diff.old.toString(16).padStart(2, "0")} → 0x${byte.toString(16).padStart(2, "0")}` : `0x${byte.toString(16).padStart(2, "0")}`}>{byte.toString(16).padStart(2, "0")}</b>;
+                    })}</code>
+                    <span className="hex-ascii">{rowBytes.map((byte) => byte >= 32 && byte < 127 ? String.fromCharCode(byte) : ".").join("")}</span>
+                  </div>;
+                })}
+              </div>
+            </> : <div className="inspector-truncated">Select a heap block, stack slot, or trace diff to inspect WASM memory.</div>}
+          </div>}
+          {ramView === "struct" && <div className="hex-view full struct-pane">
+            {memoryTarget ? <>
+              <div className="hex-meta">{memoryTarget.label} · @0x{memoryTarget.address.toString(16).padStart(8, "0")} · {memoryTarget.size} bytes · ABI pointer width {abi?.ptrSize ?? "?"}</div>
+              {memoryTarget.label === "StackValue / TValue" && abi && hexBytes.length >= (abi.structs.TValue?.size ?? 0) && <TValueReadout bytes={hexBytes} abi={abi} />}
+              {memoryTarget.label === "table" && abi && selectedBlock && <TableReadout bytes={hexBytes} abi={abi} />}
+              {memoryTarget.label === "node" && abi && <NodeReadout bytes={hexBytes} abi={abi} />}
+              {memoryTarget.label === "table" && tableInspector && <TableInspector
+                data={tableInspector}
+                blocks={blocks}
+                onSelect={selectHeapObject}
+                traces={traces}
+                nodeSize={abi?.structs.Node?.size ?? 0}
+                arrayOffset={tableArrayOffset}
+                nodeOffset={tableNodeOffset}
+                onArrayOffset={setTableArrayOffset}
+                onNodeOffset={setTableNodeOffset}
+              />}
+              {memoryTarget.label === "string" && stringInspector && <StringInspector
+                data={stringInspector}
+                blocks={blocks}
+                onSelect={selectHeapObject}
+                chainOffset={stringChainOffset}
+                onChainOffset={setStringChainOffset}
+              />}
+              {hoveredField && <div className="hover-hex">
+                <strong>{hoveredField.label} · +{hoveredField.offset.toString(16).padStart(2, "0")} · {hoveredField.width} bytes</strong>
+                <code>{hexBytes.slice(hoveredField.offset, hoveredField.offset + hoveredField.width).map((byte) => byte.toString(16).padStart(2, "0")).join(" ")}</code>
+              </div>}
+              {memoryTarget.label !== "StackValue / TValue" && abi && <AllocationStructReadout
+                label={memoryTarget.label}
+                bytes={hexBytes}
+                abi={abi}
+                blocks={blocks}
+                onHoverField={setHoveredField}
+                onPointer={(address, field) => {
+                  const block = blocks.find((item) => address >= item.address && address < item.address + item.size);
+                  if (!block) return;
+                  const fieldName = field.split(".").at(-1);
+                  const [blockKind] = allocationKind(block.tag, block.size, abi);
+                  const kind = fieldName === "node" ? "node" : blockKind;
+                  setSelectedBlock(block);
+                  navigateMemory({ address: block.address, label: kind, size: block.size });
+                }}
+              />}
+            </> : <div className="inspector-truncated">Select a heap block or pointer to decode C struct fields.</div>}
+          </div>}
+        </section>
+
+        <SourcePane
+          chapter={chapter}
+          chapterIndex={chapterIndex}
+          chapterExpanded={chapterExpanded}
+          onToggleChapter={() => setChapterExpanded((value) => !value)}
+          onCloseChapter={() => setChapterIndex(-1)}
+          onChapterNav={changeChapter}
+          followExecution={followExecution}
+          onToggleFollow={() => setFollowExecution((value) => !value)}
+          sourceNames={sourceNames}
+          sourceName={sourceName}
+          onSourceChange={(name) => {
+            if (name !== sourceName) preserveSourceScroll.current = true;
+            setSourceName(name);
+          }}
+          pinned={pinned}
+          symbolQuery={symbolQuery}
+          onSymbolQueryChange={setSymbolQuery}
+          symbolMatches={symbolMatches}
+          onJumpSymbol={jumpToSymbol}
+          sourcePaneRef={sourcePaneRef}
+          onScroll={() => {
+            if (sourcePaneRef.current)
+              sourceScrollOffsets.current.set(sourceName, sourcePaneRef.current.scrollTop);
+          }}
+          lines={lines}
+          sourceLine={sourceLine}
+          jumpLine={jumpLine}
+          onJumpLink={(file, line) => { setSourceName(file); setJumpTarget({ file, line }); }}
+          onFileClick={setSourceName}
+          onLoadLab={(file, example) => { setSourceName(file); setCode(example); setStep(0); }}
+          onSourceWord={(word) => { if (cSymbols[word]) jumpToSymbol(word); }}
+          symbols={cSymbols}
+          symbolPreview={symbolPreview}
+          onSymbolClick={inspectSymbol}
+          onOpenDefinition={(file, line) => navigateToSource(file, line)}
+          onClosePreview={() => { setSymbolPreview(undefined); setMacroTrail([]); }}
+          macroTrail={macroTrail}
+          onExpandNestedMacro={expandNestedMacro}
+          onBack={goBackInSource}
+          canGoBack={sourceHistory.length > 0}
+          activeSymbol={symbolPreview?.name}
+          annotations={sourceAnnotations}
+          expandedAnnotations={expandedAnnotations}
+          onToggleAnnotation={(id) => setExpandedAnnotations((current) =>
+            current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
+        />
+      </section>
+      )}
+
+      {importPreview?.data && <div className="modal-backdrop" role="presentation" onClick={(event) => {
+        if (event.target === event.currentTarget) setImportPreview(undefined);
+      }}>
+        <section className="share-dialog" role="dialog" aria-modal="true" aria-labelledby="import-preview-title">
+          <div className="share-dialog-head">
+            <div>
+              <span>VALIDATED IMPORT · VERSION {importPreview.data.version}</span>
+              <h2 id="import-preview-title">Import preview</h2>
+            </div>
+            <button onClick={() => setImportPreview(undefined)} aria-label="Close import preview">×</button>
+          </div>
+          <p className="share-scope">Review what will replace your local workspace. Nothing has run and the incoming text will not execute on import. Cancel preserves all existing work.</p>
+          <dl className="share-summary">
+            <div><dt>Notes</dt><dd>{importPreview.data.notes.length} incoming</dd></div>
+            <div><dt>Bookmarks</dt><dd>{importPreview.data.bookmarks.length} incoming</dd></div>
+            <div><dt>Check responses</dt><dd>{Object.keys(importPreview.data.checkResponses).length} chapters</dd></div>
+            <div><dt>Draft chapters</dt><dd>{Object.keys(importPreview.data.experimentsByChapter).length} with experiments</dd></div>
+          </dl>
+          <div className="import-preview-body">
+            {importPreview.conflicts?.length ? <>
+              <strong>Will replace</strong>
+              <ul>{importPreview.conflicts.map((conflict, index) => <li key={`${conflict.kind}-${index}`}>{conflict.message}</li>)}</ul>
+            </> : <p>No existing notes, drafts or answers conflict with this import.</p>}
+            {importPreview.summary?.length ? <><strong>Incoming</strong><ul>{importPreview.summary.map((entry) => <li key={entry}>{entry}</li>)}</ul></> : null}
+          </div>
+          <div className="share-actions">
+            <button onClick={() => setImportPreview(undefined)}>Cancel</button>
+            <button className="primary-button" onClick={confirmImport}>Apply imported workspace</button>
+          </div>
+        </section>
+      </div>}
+      {sharePreview && <div className="modal-backdrop" role="presentation" onClick={(event) => {
+        if (event.target === event.currentTarget) setSharePreview(undefined);
+      }}>
+        <section className="share-dialog" role="dialog" aria-modal="true" aria-labelledby="share-preview-title">
+          <div className="share-dialog-head">
+            <div>
+              <span>PRIVACY PREVIEW</span>
+              <h2 id="share-preview-title">Share preview</h2>
+            </div>
+            <button onClick={() => setSharePreview(undefined)} aria-label="Close share preview">×</button>
+          </div>
+          <p className="share-scope">Only the Lua code, chapter and VM step are included. Notes, answers, bookmarks and unrelated drafts are excluded.</p>
+          <dl className="share-summary">
+            <div><dt>Chapter</dt><dd>{sharePreview.chapter >= 0 ? `${String(sharePreview.chapter + 1).padStart(2, "0")} · ${chapters[sharePreview.chapter]?.title}` : "Sandbox"}</dd></div>
+            <div><dt>VM step</dt><dd>{sharePreview.step}</dd></div>
+            <div><dt>Local notes</dt><dd>Not included</dd></div>
+            <div><dt>Reading-check answers</dt><dd>Not included</dd></div>
+          </dl>
+          <div className="share-code-preview"><span>CODE TO SHARE</span><pre>{sharePreview.code}</pre></div>
+          <div className="share-actions">
+            <button onClick={() => setSharePreview(undefined)}>Cancel</button>
+            <button className="primary-button" onClick={() => void copyShareLink()}>Copy link</button>
+          </div>
+        </section>
+      </div>}
+
+      <footer className="status-bar">
+        <span className={`status-dot ${engineReady ? "status-ready" : ""}`} /> {message}
+        <span className="status-right">{engineReady ? `${activeProto?.instructions.length ?? 0} instructions · ${blocks.length} live blocks` : "No VM"} · source bundle {Object.keys(sources).length} files</span>
+      </footer>
+    </main>
+  );
+}
+
+export default App;

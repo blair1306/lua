@@ -1,0 +1,43 @@
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { defineConfig, type Plugin } from "vite";
+import react from "@vitejs/plugin-react";
+
+function offlineServiceWorker(): Plugin {
+  return {
+    name: "offline-service-worker",
+    apply: "build",
+    closeBundle() {
+      const dist = resolve(process.cwd(), "dist");
+      const files: string[] = [];
+      const walk = (directory: string) => {
+        for (const entry of readdirSync(directory)) {
+          const full = join(directory, entry);
+          if (statSync(full).isDirectory()) walk(full);
+          else if (entry !== "sw.js") files.push(relative(dist, full).replaceAll("\\", "/"));
+        }
+      };
+      walk(dist);
+      files.sort();
+      const hash = createHash("sha256");
+      for (const file of files) {
+        hash.update(file);
+        hash.update(readFileSync(join(dist, file)));
+      }
+      const digest = hash.digest("hex").slice(0, 12);
+      const assets = ["./", ...files.map((file) => `./${file}`)];
+      const template = readFileSync(resolve(process.cwd(), "public", "sw.js"), "utf8");
+      const worker = template
+        .replace("__HASH__", digest)
+        .replace("__ASSETS__", JSON.stringify(assets));
+      writeFileSync(join(dist, "sw.js"), worker);
+    },
+  };
+}
+
+export default defineConfig({
+  plugins: [react(), offlineServiceWorker()],
+  worker: { format: "es" },
+  build: { target: "es2022" },
+});

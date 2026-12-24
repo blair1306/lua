@@ -1,0 +1,411 @@
+import { readFile } from "node:fs/promises";
+import { expect, test } from "@playwright/test";
+import { chapters } from "../../src/curriculum/chapters";
+
+test("Map of Lua opens first with layers, connections and coverage", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Map of Lua" })).toBeVisible();
+  await expect(page.locator(".map-layer")).toHaveCount(5);
+  await expect(page.locator(".map-coverage")).toContainText("Coverage inventory");
+  await page.locator(".map-layer").filter({ hasText: "Loading and compilation" }).click();
+  await expect(page.locator(".map-detail h2")).toHaveText("Loading and compilation");
+  await expect(page.locator(".map-files")).toContainText("lparser");
+  await expect(page.locator(".map-connections")).toContainText("Proto");
+  await page.locator(".map-chapter").first().click();
+  await expect(page.locator(".study-grid")).toBeVisible();
+  await expect(page.locator(".inline-annotation").first()).toBeVisible();
+});
+
+test("Chapter 06 reference lesson verifies execution, macros, notes, checks and experiments", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await expect(page.locator(".source-jump-line .line-number")).toHaveText("1325");
+  await expect(page.locator(".inline-annotation").first()).toBeVisible();
+
+  await page.locator(".lesson-actions button", { hasText: "Next" }).click();
+  await expect(page.locator(".lesson-progress")).toContainText("STEP 2 / 7");
+  await page.locator(".lesson-actions button", { hasText: "Next" }).click();
+  await expect(page.locator(".lesson-progress")).toContainText("STEP 3 / 7");
+  await page.locator(".lesson-actions button", { hasText: "Next" }).click();
+  await expect(page.locator(".lesson-progress")).toContainText("STEP 4 / 7");
+  await page.getByLabel(/Prediction for/).fill("PC skips MMBIN and R2 becomes 30");
+  await page.locator(".lesson-actions button", { hasText: "Run to ADD" }).click();
+  await expect(page.locator(".lesson-evidence")).toContainText("Stopped before OP_ADD");
+  await expect(page.locator(".prediction-captured")).toContainText("PC skips MMBIN");
+  await expect(page.locator(".lesson-evidence")).toContainText("R0=10");
+  await expect(page.locator(".lesson-evidence")).toContainText("R1=20");
+  await expect(page.locator(".machine-current")).toContainText("ADD");
+
+  await page.locator(".lesson-actions button", { hasText: "Next" }).click();
+  await expect(page.locator(".lesson-progress")).toContainText("STEP 5 / 7");
+  await page.locator(".lesson-actions button", { hasText: "Next" }).click();
+  await expect(page.locator(".lesson-progress")).toContainText("STEP 6 / 7");
+  await page.locator(".lesson-actions button", { hasText: "Step ADD" }).click();
+  await expect(page.locator(".lesson-evidence")).toContainText("next PC 5");
+  await expect(page.locator(".lesson-evidence")).toContainText("R2=30");
+  await expect(page.locator(".lesson-evidence")).toContainText("OP_MMBIN");
+  await page.locator(".lesson-actions button", { hasText: "Next" }).click();
+  await expect(page.locator(".lesson-progress")).toContainText("STEP 7 / 7");
+  await page.locator(".lesson-actions button", { hasText: "Run to completion" }).click();
+  await expect(page.locator(".lesson-evidence")).toContainText("Chunk completed with status 0");
+  await page.locator(".reverse-button").click();
+  await expect(page.locator(".machine-current")).toContainText("ADD");
+
+  await page.locator(".study-center .source-actions select").selectOption("lvm.c");
+  await page.locator(".c-symbol-link", { hasText: "setivalue" }).first().click();
+  await expect(page.locator(".macro-expansion")).toContainText("TValue", { timeout: 20_000 });
+  await page.locator(".macro-nested button", { hasText: "val_" }).click();
+  await expect(page.locator(".macro-step")).toHaveCount(2);
+  await expect(page.locator(".macro-bindings").last()).toContainText("o = io");
+  await page.getByRole("button", { name: "Close definition preview" }).click();
+
+  const editor = page.getByLabel("Lua source editor");
+  const beforeEdit = await page.locator(".editor-codemirror").getAttribute("data-code");
+  await editor.fill(`${beforeEdit}\n-- experiment`);
+  await expect(page.locator(".experiment-banner")).toContainText("Experiment draft");
+  await page.locator(".experiment-banner button").click();
+  await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", "local a = 10\nlocal b = 20\nlocal c = a + b\nreturn c");
+
+  await page.getByRole("tab", { name: /Notes/ }).click();
+  await page.getByLabel("New note").fill("ADD skips MMBIN");
+  await page.getByRole("button", { name: "Add note" }).click();
+  await expect(page.locator(".notes-list")).toContainText("ADD skips MMBIN");
+  await page.locator(".note-edit").click();
+  await page.getByLabel(/Edit note at/).fill("ADD skips MMBIN; fast path skips the fallback");
+  await page.locator(".note-save").click();
+  await expect(page.locator(".notes-list")).toContainText("fast path skips the fallback");
+  await page.locator(".bookmarks-head button").click();
+  await expect(page.locator(".bookmarks-list")).toContainText("lvm.c");
+
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  const shareDialog = page.getByRole("dialog", { name: "Share preview" });
+  await expect(shareDialog).toContainText("Only the Lua code, chapter and VM step are included");
+  await expect(shareDialog).toContainText("local a = 10");
+  await expect(shareDialog).not.toContainText("fast path skips the fallback");
+  await expect(shareDialog).not.toContainText("Integer ADD skips MMBIN");
+  await shareDialog.getByRole("button", { name: "Cancel" }).click();
+
+  await page.getByRole("tab", { name: "Check" }).click();
+  await expect(page.locator(".check-example")).toContainText("FRESH EXAMPLE");
+  await expect(page.getByRole("button", { name: "Open check example as an experiment" })).toBeVisible();
+  await page.getByRole("button", { name: "Reveal hints" }).click();
+  await expect(page.locator(".check-hints")).toContainText("op_arith_aux");
+  await page.getByRole("button", { name: "Reveal answer" }).click();
+  await expect(page.locator(".check-answer")).toContainText("fast path");
+  await page.getByLabel("Your explanation").fill("Integer ADD skips MMBIN; __add falls through.");
+  await page.getByLabel("Mark complete").check();
+
+  await page.reload();
+  await expect(page.locator(".timeline-event")).toContainText("local reading workspace restored", { timeout: 30_000 });
+  await expect(page.locator(".study-grid")).toBeVisible();
+  await expect(page.locator(".timeline-current")).toContainText("Step 00000");
+  await page.getByRole("tab", { name: /Notes/ }).click();
+  await expect(page.locator(".notes-list")).toContainText("fast path skips the fallback");
+});
+
+test("check example opens a separate experiment and returns to the lesson draft", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await expect(page.locator(".lesson-progress")).toContainText("STEP 1 / 7");
+  await page.getByRole("tab", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Open check example as an experiment" }).click();
+  await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", /setmetatable\(\{\}, mt\)/);
+  await expect(page.locator(".experiment-banner")).toContainText("Separate from Chapter 06");
+  await page.locator(".execution-controls button.primary-button").click();
+  await expect(page.locator(".timeline-event")).toContainText(/Finished at PC|Chunk completed/, { timeout: 15_000 });
+  await page.getByRole("button", { name: "Return to lesson" }).click();
+  await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", "local a = 10\nlocal b = 20\nlocal c = a + b\nreturn c");
+  await expect(page.locator(".experiment-paused")).toContainText("Saved experiment draft");
+  await page.getByRole("button", { name: "Resume draft" }).click();
+  await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", /setmetatable\(\{\}, mt\)/);
+});
+
+test("workspace export, clear and import preserve notes and reading state", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await page.getByRole("tab", { name: /Notes/ }).click();
+  await page.getByLabel("New note").fill("Portable note");
+  await page.getByRole("button", { name: "Add note" }).click();
+  await expect(page.locator(".notes-list")).toContainText("Portable note");
+  await page.getByRole("tab", { name: "Map" }).click();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export" }).click();
+  const download = await downloadPromise;
+  const exportedPath = await download.path();
+  expect(exportedPath).toBeTruthy();
+  const exported = JSON.parse(await readFile(exportedPath!, "utf8"));
+  expect(exported.notes[0].text).toBe("Portable note");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Clear" }).click();
+  await expect(page.locator(".map-view")).toBeVisible();
+  await page.locator(".map-file-button input[type=file]").setInputFiles(exportedPath!);
+  await expect(page.getByRole("dialog", { name: "Import preview" })).toBeVisible();
+  await page.getByRole("button", { name: "Apply imported workspace" }).click();
+  await expect(page.locator(".map-actions")).toContainText("Resume last passage");
+  await page.getByRole("button", { name: "Resume last passage" }).click();
+  await expect(page.locator(".study-grid")).toBeVisible();
+  await page.getByRole("tab", { name: /Notes/ }).click();
+  await expect(page.locator(".notes-list")).toContainText("Portable note");
+});
+
+test("source-only passage explains the browser limitation instead of running", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.locator(".workspace-select select").selectOption("10");
+  await expect(page.locator(".guide-head strong")).toContainText("11 · The API, again");
+  let found = false;
+  for (let step = 0; step < 20; step++) {
+    const badge = (await page.locator(".lesson-progress .stop-kind").textContent()) ?? "";
+    if (badge.includes("Source-only")) {
+      found = true;
+      await expect(page.locator(".lesson-source-only")).toContainText("Browser limitation");
+      await expect(page.locator(".lesson-actions button", { hasText: "Run to completion" })).toHaveCount(0);
+      const reason = await page.locator(".lesson-source-only").innerText();
+      expect(reason.length).toBeGreaterThan(80);
+    }
+    const next = page.locator(".lesson-actions button", { hasText: "Next" });
+    if (await next.isDisabled()) break;
+    await next.click();
+  }
+  expect(found).toBe(true);
+});
+
+test("every chapter lesson runs its fixture and verifies the outcome", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  for (let chapter = 0; chapter < 14; chapter++) {
+    if (chapter === 5) continue; // complete reference lesson covered above
+    await page.goto("/");
+    await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+    await page.locator(".workspace-select select").selectOption(String(chapter));
+    await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", chapters[chapter].example);
+    await expect(page.locator(".guide-head strong")).toContainText(`${String(chapter + 1).padStart(2, "0")} ·`);
+    await expect(page.locator(".bytecode-row")).not.toHaveCount(0);
+    await expect(page.locator(".lesson-progress")).toContainText("STEP 1 /");
+    const progress = await page.locator(".lesson-progress").innerText();
+    const total = Number(progress.match(/\/\s*(\d+)/)?.[1] ?? "1");
+    for (let step = 1; step < total; step++) {
+      const next = page.locator(".lesson-actions button", { hasText: "Next" });
+      await expect(next).toBeEnabled();
+      await next.click();
+      await expect(page.locator(".lesson-progress")).toContainText(`STEP ${step + 1} /`);
+    }
+    await page.locator(".lesson-actions button", { hasText: "Run to completion" }).click();
+    await expect(page.locator(".lesson-evidence")).toContainText("Verified", { timeout: 15_000 });
+    await expect(page.locator(".lesson-evidence")).toContainText("Chunk completed with status", { timeout: 15_000 });
+  }
+});
+
+test("every chapter lesson runs at 730x705 without horizontal overflow", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 730, height: 705 });
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  for (let chapter = 0; chapter < 14; chapter++) {
+    if (chapter === 5) continue;
+    await page.goto("/");
+    await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+    await page.locator(".workspace-select select").selectOption(String(chapter));
+    await expect(page.locator(".guide-head strong")).toContainText(`${String(chapter + 1).padStart(2, "0")} ·`);
+    await expect(page.locator(".study-grid")).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, `chapter ${chapter + 1} horizontal overflow`).toBeLessThanOrEqual(1);
+    await expect(page.locator(".lesson-actions button", { hasText: "Next" })).toBeVisible();
+    const total = Number((await page.locator(".lesson-progress").innerText()).match(/\/\s*(\d+)/)?.[1] ?? "1");
+    for (let step = 1; step < total; step++) {
+      const next = page.locator(".lesson-actions button", { hasText: "Next" });
+      await expect(next).toBeEnabled();
+      await next.click();
+      await expect(page.locator(".lesson-progress")).toContainText(`STEP ${step + 1} /`);
+    }
+    await page.locator(".lesson-actions button", { hasText: "Run to completion" }).click();
+    await expect(page.locator(".lesson-evidence")).toContainText("Verified", { timeout: 15_000 });
+  }
+});
+
+test("direct share link previews code without running it or overwriting the local workspace", async ({ page, context }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await page.getByRole("tab", { name: /Notes/ }).click();
+  await page.getByLabel("New note").fill("My local note");
+  await page.getByRole("button", { name: "Add note" }).click();
+  await expect(page.locator(".notes-list")).toContainText("My local note");
+  await page.waitForTimeout(700);
+  const savedBefore = await page.evaluate(() => localStorage.getItem("lua-internals-lab.workspace.v2"));
+  expect(savedBefore).toContain("My local note");
+
+  const sharedCode = "return 12345";
+  const hash = `#lua=b${Buffer.from(sharedCode).toString("base64url")}&ch=10&step=0`;
+  const shared = await context.newPage();
+  await shared.goto(`http://127.0.0.1:5190/${hash}`);
+  await expect(shared.locator(".shared-link-banner")).toContainText("Nothing has run");
+  await expect(shared.locator(".editor-codemirror")).toHaveAttribute("data-code", sharedCode);
+  await expect(shared.locator(".timeline-current")).toContainText("Step 00000");
+  await expect(shared.locator(".timeline-event")).toContainText("preview mode");
+  await shared.waitForTimeout(500);
+  const savedAfterOpen = await shared.evaluate(() => localStorage.getItem("lua-internals-lab.workspace.v2"));
+  expect(savedAfterOpen).toBe(savedBefore);
+  await shared.getByRole("button", { name: "Keep my local workspace" }).click();
+  await expect(shared.locator(".study-grid")).toBeVisible();
+  await expect(shared.locator(".editor-codemirror")).toHaveAttribute("data-code", "local a = 10\nlocal b = 20\nlocal c = a + b\nreturn c");
+  await shared.getByRole("tab", { name: /Notes/ }).click();
+  await expect(shared.locator(".notes-list")).toContainText("My local note");
+  await shared.close();
+});
+
+test("CodeMirror editor marks breakpoints, highlights syntax, and keeps stale disassembly on compile error", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await expect(page.locator(".cm-editor")).toBeVisible();
+  await expect(page.locator(".cm-lineNumbers")).toContainText("1");
+  await expect(page.locator(".tok-keyword").first()).toBeVisible();
+  await page.locator(".cm-breakpoint-gutter [data-line=\"1\"]").click();
+  await expect(page.locator(".cm-breakpoint-marker")).toHaveCount(1);
+  const beforeRows = await page.locator(".disassembly-row").count();
+  expect(beforeRows).toBeGreaterThan(0);
+  const editor = page.getByLabel("Lua source editor");
+  await editor.fill("local =");
+  await expect(page.locator(".compile-diagnostic")).toContainText("Compile error", { timeout: 10_000 });
+  await expect(page.locator(".disassembly-row")).toHaveCount(beforeRows);
+  await expect(page.locator(".disassembly-stale")).toContainText("Stale disassembly");
+  await expect(page.locator(".compile-diagnostic")).toContainText("marked stale");
+  await expect(page.locator(".execution-controls button.primary-button")).toBeDisabled();
+  await editor.fill("return 42");
+  await expect(page.locator(".compile-diagnostic")).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.locator(".disassembly-stale")).toHaveCount(0);
+  await page.locator(".cm-breakpoint-gutter [data-line=\"1\"]").click();
+  await expect(page.locator(".cm-breakpoint-marker")).toHaveCount(0);
+  await page.locator(".execution-controls button.primary-button").click();
+  await expect(page.locator(".timeline-event")).toContainText(/Finished at PC|Chunk completed/, { timeout: 15_000 });
+});
+
+test("canvas heap map is keyboard accessible and the workbench exposes all saved presets", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Full workbench" }).click();
+  const canvas = page.locator("canvas.heap-canvas");
+  await expect(canvas).toBeVisible();
+  const size = await canvas.evaluate((element: HTMLCanvasElement) => ({ width: element.width, height: element.height }));
+  expect(size.width).toBeGreaterThan(100);
+  expect(size.height).toBeGreaterThan(20);
+  const colors = await canvas.evaluate((element: HTMLCanvasElement) => {
+    const context = element.getContext("2d")!;
+    const data = context.getImageData(0, 0, Math.min(160, element.width), Math.min(40, element.height)).data;
+    const unique = new Set<string>();
+    for (let i = 0; i < data.length; i += 16) unique.add(`${data[i]},${data[i + 1]},${data[i + 2]}`);
+    return unique.size;
+  });
+  expect(colors).toBeGreaterThan(1);
+  await expect(page.getByLabel("Select heap allocation").locator("option")).not.toHaveCount(0);
+  await canvas.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".heap-canvas-status")).toContainText("0x");
+  await page.getByRole("button", { name: "By GC" }).click();
+  await expect(canvas).toBeVisible();
+  const options = await page.getByLabel("Layout preset").locator("option").allTextContents();
+  expect(options.join(" | ")).toContain("GC Focus");
+  await page.getByLabel("Layout preset").selectOption("gc");
+  await expect(page.getByLabel("Layout preset")).toHaveValue("gc");
+});
+
+test("experiment drafts survive chapter changes and map connections disclose both endpoints", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  const editor = page.getByLabel("Lua source editor");
+  await editor.fill("return 99 -- chapter five experiment");
+  await expect(page.locator(".experiment-banner")).toContainText("Experiment draft");
+  await page.locator(".workspace-select select").selectOption("4");
+  await expect(page.locator(".guide-head strong")).toContainText("05 ·");
+  await page.locator(".workspace-select select").selectOption("5");
+  await expect(page.locator(".experiment-paused")).toContainText("Saved experiment draft");
+  await page.locator(".experiment-paused button", { hasText: "Resume draft" }).click();
+  await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", /chapter five experiment/);
+  await page.getByRole("tab", { name: "Map" }).click();
+  await page.locator(".map-layer").filter({ hasText: "Loading and compilation" }).click();
+  await page.locator(".map-connection-select").first().click();
+  await expect(page.locator(".map-connection-detail")).toContainText("Caller");
+  await expect(page.locator(".map-connection-detail")).toContainText("Callee");
+  await expect(page.getByRole("button", { name: "Open callee source" })).toBeVisible();
+});
+
+test("workspace import validates before applying, previews conflicts, and preserves work on cancel or failure", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await page.getByRole("tab", { name: /Notes/ }).click();
+  await page.getByLabel("New note").fill("Keep this existing note");
+  await page.getByRole("button", { name: "Add note" }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("lua-internals-lab.workspace.v2") ?? ""))
+    .toContain("Keep this existing note");
+  await page.getByRole("tab", { name: "Map" }).click();
+  const input = page.locator(".map-file-button input[type=file]");
+  await input.setInputFiles({ name: "bad.json", mimeType: "application/json", buffer: Buffer.from("{\"version\":99}") });
+  await expect(page.locator(".workspace-notice")).toContainText("Unsupported workspace version");
+  await expect(page.locator(".map-view")).toBeVisible();
+  const exported = await page.evaluate(() => {
+    const key = "lua-internals-lab.workspace.v2";
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : undefined;
+  });
+  expect(exported).toBeTruthy();
+  const incoming = {
+    ...exported,
+    notes: [{ ...exported.notes[0], id: "incoming-note", text: "Incoming conflicting note" }],
+    code: "return 777",
+  };
+  await input.setInputFiles({ name: "incoming.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(incoming)) });
+  await expect(page.getByRole("dialog", { name: "Import preview" })).toContainText("existing note");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Resume last passage" }).click();
+  await page.getByRole("tab", { name: /Notes/ }).click();
+  await expect(page.locator(".notes-list")).toContainText("Keep this existing note");
+  await page.getByRole("tab", { name: "Map" }).click();
+  await input.setInputFiles({ name: "incoming.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(incoming)) });
+  await page.getByRole("button", { name: "Apply imported workspace" }).click();
+  await expect(page.locator(".workspace-notice")).toContainText("Workspace imported");
+  if (await page.getByRole("button", { name: "Resume last passage" }).count())
+    await page.getByRole("button", { name: "Resume last passage" }).click();
+  await expect(page.locator(".guide-pane")).toBeVisible();
+  await page.getByRole("tab", { name: /Notes/ }).click();
+  await expect(page.locator(".notes-list")).toContainText("Incoming conflicting note");
+});
+
+test("installed offline service worker serves a fresh chapter and worker runtime without network", async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 15_000 });
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.locator(".workspace-select select").selectOption("7");
+  await expect(page.locator(".guide-head strong")).toContainText("08 ·");
+  await expect(page.locator(".disassembly-row, .bytecode-row").first()).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("tab", { name: "Map" }).click();
+  await expect(page.locator(".map-coverage")).toContainText("symbols");
+  await context.setOffline(false);
+});
+
+test("narrow 730x705 guided layout keeps lesson controls reachable without horizontal overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 730, height: 705 });
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  const mapOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(mapOverflow).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await expect(page.locator(".study-grid")).toBeVisible();
+  const lessonOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(lessonOverflow).toBeLessThanOrEqual(1);
+  await expect(page.locator(".lesson-actions button", { hasText: "Next" })).toBeVisible();
+  await page.locator(".lesson-actions button", { hasText: "Next" }).click();
+  await expect(page.locator(".lesson-progress")).toContainText("STEP 2 / 7");
+});
