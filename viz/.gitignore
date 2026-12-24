@@ -13,3 +13,4 @@ test-results/
 playwright-report/
 benchmarks.json
 .DS_Store
+render-benchmarks.json

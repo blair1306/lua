@@ -59,12 +59,16 @@ let traceBaseline = 0;
 let forceTraceReset = true;
 let consoleBaseline = 0;
 let forceConsoleReset = true;
-type Checkpoint = { step: number; hooks: number; memory: Uint8Array };
+type Checkpoint = { step: number; hooks: number; memory: Uint8Array; gcApplied: number };
+type GcAction = { atStep: number; result: number };
 let baseCheckpoint: Checkpoint | undefined;
 let checkpoints: Checkpoint[] = [];
 let suppressCheckpoints = false;
 let preMicroHeap: Uint8Array | undefined;
 let preMicroStep = 0;
+let preMicroGcApplied = 0;
+let gcLog: GcAction[] = [];
+let gcApplied = 0;
 let executionGeneration = 0;
 let executionBusy = 0;
 const WORKSPACE_ID = "local";
@@ -121,17 +125,19 @@ function captureCheckpoint(step: number) {
   if (!moduleInstance) return;
   const hooks = moduleInstance._viz_get_runtime_hook_total();
   const memory = moduleInstance.HEAPU8.slice();
-  checkpoints.push({ step, hooks, memory });
+  checkpoints.push({ step, hooks, memory, gcApplied });
   const limit = memory.length > 32 * 1024 * 1024 ? 4 : MAX_CHECKPOINTS;
   while (checkpoints.length > limit)
     checkpoints.shift();
 }
 
-function findCheckpoint(target: number): Checkpoint | undefined {
-  let best = baseCheckpoint && baseCheckpoint.step <= target
+function findCheckpoint(targetStep: number, targetGc = Number.MAX_SAFE_INTEGER): Checkpoint | undefined {
+  let best = baseCheckpoint && baseCheckpoint.step <= targetStep && baseCheckpoint.gcApplied <= targetGc
     ? baseCheckpoint : undefined;
   for (const checkpoint of checkpoints) {
-    if (checkpoint.step <= target && (!best || checkpoint.step > best.step))
+    if (checkpoint.step > targetStep || checkpoint.gcApplied > targetGc) continue;
+    if (!best || checkpoint.step > best.step ||
+        (checkpoint.step === best.step && checkpoint.gcApplied > best.gcApplied))
       best = checkpoint;
   }
   return best;
@@ -154,6 +160,7 @@ function restoreCheckpoint(checkpoint: Checkpoint) {
   restoreHeap(checkpoint.memory);
   const snapshot = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
   stepNumber = snapshot.step;
+  gcApplied = checkpoint.gcApplied;
 }
 
 function postState(
@@ -165,6 +172,7 @@ function postState(
   microHit?: boolean,
   microIncomplete?: boolean,
   symbolic?: LuaSymbolicTrace,
+  gcReverse?: "reversed" | "none" | "unreachable",
 ) {
   if (!moduleInstance) return;
   const snapshot = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
@@ -232,9 +240,11 @@ function postState(
     consoleLines: consoleDelta.entries,
     consoleReset,
     consoleTotal: consoleDelta.total,
+    memorySize: moduleInstance.HEAPU8.length,
     ...(bytes ? { bytes } : {}),
     ...(breakpoint ? { breakpoint: true } : {}),
     ...(gcResult !== undefined ? { gcResult } : {}),
+    ...(gcReverse !== undefined ? { gcReverse } : {}),
     ...(tableInspectAddress !== undefined
       ? (() => {
         const tableInspector = decodeInspector<LuaTableInspection>(moduleInstance._viz_inspect_table_json(
@@ -299,6 +309,9 @@ function load(code: string) {
   preMicroStep = 0;
   baseCheckpoint = undefined;
   checkpoints = [];
+  gcLog = [];
+  gcApplied = 0;
+  preMicroGcApplied = 0;
   traceBaseline = 0;
   forceTraceReset = true;
   consoleBaseline = 0;
@@ -320,7 +333,7 @@ function load(code: string) {
     moduleInstance._free(pointer);
   }
   microBaseHeap = moduleInstance.HEAPU8.slice();
-  baseCheckpoint = { step: 0, hooks: 0, memory: microBaseHeap };
+  baseCheckpoint = { step: 0, hooks: 0, memory: microBaseHeap, gcApplied: 0 };
   checkpoints = [];
   postState(1);
 }
@@ -341,6 +354,7 @@ function leaveMicroReplay() {
   if (!moduleInstance || !inMicroReplay || !preMicroHeap) return;
   restoreHeap(preMicroHeap);
   stepNumber = preMicroStep;
+  gcApplied = preMicroGcApplied;
   preMicroHeap = undefined;
   activeMicroTarget = undefined;
   activeMicroHit = false;
@@ -357,10 +371,12 @@ async function seekMicro(target: number, generation: number) {
   leaveMicroReplay();
   preMicroHeap = moduleInstance.HEAPU8.slice();
   preMicroStep = stepNumber;
+  preMicroGcApplied = gcApplied;
   const requested = Math.max(0, Math.trunc(target));
   if (requested === 0) {
     restoreHeap(microBaseHeap);
     stepNumber = 0;
+    gcApplied = 0;
     inMicroReplay = true;
     activeMicroTarget = 0;
     activeMicroHit = false;
@@ -377,6 +393,7 @@ async function seekMicro(target: number, generation: number) {
   const remaining = startCheckpoint ? requested - startCheckpoint.hooks : requested;
   restoreHeap(startCheckpoint?.memory ?? microBaseHeap);
   stepNumber = startCheckpoint?.step ?? 0;
+  gcApplied = startCheckpoint?.gcApplied ?? 0;
   inMicroReplay = true;
   activeMicroTarget = requested;
   activeMicroHit = false;
@@ -395,6 +412,10 @@ async function seekMicro(target: number, generation: number) {
         // pre-replay state instead of leaving a partial restoration visible.
         restoreHeap(preMicroHeap);
         stepNumber = preMicroStep;
+        gcApplied = preMicroGcApplied;
+        activeMicroTarget = undefined;
+        activeMicroHit = false;
+        activeMicroIncomplete = false;
         inMicroReplay = false;
         preMicroHeap = undefined;
         return;
@@ -413,6 +434,7 @@ async function seekMicro(target: number, generation: number) {
     if (preMicroHeap) {
       restoreHeap(preMicroHeap);
       stepNumber = preMicroStep;
+      gcApplied = preMicroGcApplied;
     }
     inMicroReplay = false;
     preMicroHeap = undefined;
@@ -420,21 +442,45 @@ async function seekMicro(target: number, generation: number) {
   }
 }
 
-async function seekTo(
-  target: number,
+function targetGcForStep(step: number): number {
+  let count = 0;
+  while (count < gcLog.length && gcLog[count].atStep <= step) count++;
+  return count;
+}
+
+function branchFutureGc(forceDropFutureCheckpoints = false) {
+  const hadFuture = gcApplied < gcLog.length;
+  if (hadFuture) gcLog.length = gcApplied;
+  if (forceDropFutureCheckpoints || hadFuture) {
+    checkpoints = checkpoints.filter((checkpoint) =>
+      checkpoint.step <= stepNumber && checkpoint.gcApplied <= gcApplied);
+  }
+}
+
+function applyGcAtCurrentStep(targetGc: number) {
+  if (!moduleInstance) return;
+  while (gcApplied < targetGc && gcApplied < gcLog.length &&
+         gcLog[gcApplied].atStep <= stepNumber) {
+    moduleInstance._viz_gc_step();
+    gcApplied++;
+  }
+}
+
+async function seekToCoordinate(
+  targetStep: number,
+  targetGc: number,
   isCurrent: () => boolean,
   post = true,
-) {
-  if (!moduleInstance) return;
+): Promise<number | undefined> {
+  if (!moduleInstance) return undefined;
   leaveMicroReplay();
-  const goal = Math.max(0, Math.trunc(target));
-  if (goal < stepNumber) {
-    const checkpoint = findCheckpoint(goal);
-    if (checkpoint) {
-      restoreCheckpoint(checkpoint);
-    } else if (baseCheckpoint) {
-      restoreCheckpoint(baseCheckpoint);
-    }
+  const goalStep = Math.max(0, Math.trunc(targetStep));
+  const goalGc = Math.min(gcLog.length, Math.max(0, Math.trunc(targetGc)));
+  const needRestore = goalStep < stepNumber || goalGc < gcApplied;
+  if (needRestore) {
+    const checkpoint = findCheckpoint(goalStep, goalGc);
+    if (checkpoint) restoreCheckpoint(checkpoint);
+    else if (baseCheckpoint) restoreCheckpoint(baseCheckpoint);
     forceTraceReset = true;
     forceConsoleReset = true;
     traceBaseline = 0;
@@ -445,8 +491,10 @@ async function seekTo(
   let hooksAtSliceStart = moduleInstance._viz_get_runtime_hook_total();
   suppressCheckpoints = true;
   try {
-    while (stepNumber < goal && status === 1) {
-      if (!isCurrent()) return;
+    while (true) {
+      if (!isCurrent()) return undefined;
+      applyGcAtCurrentStep(goalGc);
+      if (stepNumber >= goalStep || status !== 1) break;
       status = advanceOnce();
       sinceYield++;
       const hookDelta = moduleInstance._viz_get_runtime_hook_total() - hooksAtSliceStart;
@@ -454,14 +502,95 @@ async function seekTo(
         sinceYield = 0;
         hooksAtSliceStart = moduleInstance._viz_get_runtime_hook_total();
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        if (!isCurrent()) return;
+        if (!isCurrent()) return undefined;
       }
     }
+    applyGcAtCurrentStep(goalGc);
   } finally {
     suppressCheckpoints = false;
   }
-  if (!isCurrent()) return;
+  if (!isCurrent()) return undefined;
   if (post) postState(status);
+  return status;
+}
+
+async function seekTo(
+  target: number,
+  isCurrent: () => boolean,
+  post = true,
+) {
+  const goal = Math.max(0, Math.trunc(target));
+  const targetGc = targetGcForStep(goal);
+  await seekToCoordinate(goal, targetGc, isCurrent, post);
+}
+
+async function stepLine(direction: 1 | -1, token: number) {
+  if (!moduleInstance) return;
+  leaveMicroReplay();
+  const current = () => token === executionGeneration;
+  const signature = (snapshot: LuaSnapshot) => {
+    const frame = snapshot.callInfos.find((entry) => entry.current && entry.isLua)
+      ?? [...snapshot.callInfos].reverse().find((entry) => entry.isLua);
+    return {
+      valid: snapshot.event.valid,
+      line: snapshot.event.line,
+      proto: snapshot.event.proto,
+      frame: frame ? frame.address : 0,
+    };
+  };
+  if (direction > 0) {
+    branchFutureGc();
+    const before = signature(decode<LuaSnapshot>(moduleInstance._viz_get_snapshot()));
+    let status = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot()).status;
+    let count = 0;
+    let hooksAtYield = moduleInstance._viz_get_runtime_hook_total();
+    while (status === 1 && count++ < 200_000) {
+      if (!current()) return;
+      status = advanceOnce();
+      const latest = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
+      if (status === 1 && latest.event.valid &&
+          (!before.valid || latest.event.line !== before.line ||
+           latest.event.proto !== before.proto || signature(latest).frame !== before.frame)) break;
+      const hooksSinceYield = moduleInstance._viz_get_runtime_hook_total() - hooksAtYield;
+      if (count % 250 === 0 || hooksSinceYield >= MAX_SLICE_HOOKS) {
+        hooksAtYield = moduleInstance._viz_get_runtime_hook_total();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    if (current()) postState(status);
+    return;
+  }
+  const original = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
+  if (stepNumber <= 0) { postState(original.status); return; }
+  const wanted = signature(original);
+  let target = stepNumber - 1;
+  let found: number | undefined;
+  let attempts = 0;
+  while (target >= 0) {
+    if (!current()) return;
+    await seekToCoordinate(target, targetGcForStep(target), current, false);
+    if (!current()) return;
+    const candidate = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
+    if (candidate.event.valid &&
+        (!wanted.valid || candidate.event.line !== wanted.line ||
+         candidate.event.proto !== wanted.proto || signature(candidate).frame !== wanted.frame)) {
+      found = target;
+      break;
+    }
+    target--;
+    if (++attempts % 20 === 0)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+  if (!current()) return;
+  if (found === undefined) {
+    await seekToCoordinate(Math.max(0, original.step), targetGcForStep(original.step), current, false);
+    if (!current()) return;
+    const restored = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
+    postState(restored.status);
+    return;
+  }
+  const finalStatus = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot()).status;
+  postState(finalStatus);
 }
 
 async function runToStop(
@@ -509,6 +638,7 @@ async function runToStop(
     }
   }
 
+  branchFutureGc();
   const budget = Math.max(1, Math.min(200_000, Math.trunc(maxSteps)));
   let steps = 0;
   let status = 1;
@@ -631,6 +761,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
             } satisfies WorkerResponse)).finally(() => { executionBusy--; });
         } else {
           leaveMicroReplay();
+          branchFutureGc();
           const status = advanceOnce();
           postState(status);
         }
@@ -647,6 +778,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       }
       case "RUN_CHUNK": {
         leaveMicroReplay();
+        branchFutureGc();
         let status = 1;
         let count = 0;
         let hitBreakpoint = false;
@@ -667,23 +799,45 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         break;
       }
       case "NEXT_LINE": {
-        leaveMicroReplay();
-        const before = decode<LuaSnapshot>(moduleInstance!._viz_get_snapshot()).event.line;
-        let status = 1;
-        let count = 0;
-        while (status === 1 && count++ < 10_000) {
-          status = advanceOnce();
-          if (status === 1) {
-            const current = decode<LuaSnapshot>(moduleInstance!._viz_get_snapshot());
-            if (current.event.valid && current.event.line !== before) break;
-          }
-        }
-        postState(status);
+        const token = executionGeneration;
+        executionBusy++;
+        void stepLine(request.direction ?? 1, token).catch((error: unknown) => self.postMessage({
+          type: "ENGINE_ERROR",
+          message: error instanceof Error ? error.message : String(error),
+          ...responseMeta(),
+        } satisfies WorkerResponse)).finally(() => { executionBusy--; });
         break;
       }
       case "GC_STEP": {
+        if ((request.direction ?? 1) < 0) {
+          leaveMicroReplay();
+          if (gcApplied <= 0 || gcLog.length === 0) {
+            postState(undefined, undefined, false, undefined, undefined, undefined, undefined, undefined, "none");
+            break;
+          }
+          const actionIndex = gcApplied - 1;
+          const action = gcLog[actionIndex];
+          const token = executionGeneration;
+          executionBusy++;
+          void seekToCoordinate(action.atStep, actionIndex, () => token === executionGeneration, false)
+            .then((status) => {
+              if (token !== executionGeneration || status === undefined) return;
+              postState(status, undefined, false, undefined, undefined, undefined, undefined, undefined, "reversed");
+            })
+            .catch((error: unknown) => self.postMessage({
+              type: "ENGINE_ERROR",
+              message: error instanceof Error ? error.message : String(error),
+              ...responseMeta(),
+            } satisfies WorkerResponse))
+            .finally(() => { executionBusy--; });
+          break;
+        }
         leaveMicroReplay();
+        branchFutureGc(true);
         const result = moduleInstance?._viz_gc_step() ?? -1;
+        gcLog.push({ atStep: stepNumber, result });
+        gcApplied = gcLog.length;
+        checkpoints = checkpoints.filter((checkpoint) => checkpoint.step <= stepNumber);
         postState(undefined, undefined, false, result);
         break;
       }
@@ -698,6 +852,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         microBaseHeap = undefined;
         baseCheckpoint = undefined;
         checkpoints = [];
+        gcLog = [];
+        gcApplied = 0;
         traceBaseline = 0;
         forceTraceReset = true;
         consoleBaseline = 0;
@@ -783,11 +939,18 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       case "READ_MEMORY": {
         if (!moduleInstance) throw new Error("Lua runtime has not initialized");
         const start = request.address >>> 0;
-        const end = Math.min(start + Math.max(0, request.length), moduleInstance.HEAPU8.length);
+        const length = Math.max(0, Math.min(1_048_576, Math.trunc(request.length)));
+        const heap = moduleInstance.HEAPU8;
+        const end = Math.min(start + length, heap.length);
+        const bytes = start >= heap.length ? [] : Array.from(heap.subarray(start, end));
         self.postMessage({
-          ...responseMeta(),
+          ...responseMeta(request.requestId),
           type: "MEMORY",
-          bytes: Array.from(moduleInstance.HEAPU8.subarray(start, end)),
+          address: start,
+          length,
+          snapshotStep: stepNumber,
+          memorySize: heap.length,
+          bytes,
         } satisfies WorkerResponse);
         break;
       }

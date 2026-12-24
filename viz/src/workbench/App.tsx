@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+declare global {
+  interface Window {
+    __luaRenderTimings?: number[];
+  }
+}
 import opcodeData from "../generated/opcodes.json";
 import opcodeLocations from "../generated/opcodeLocations.json";
 import { chapters } from "../curriculum/chapters";
@@ -13,6 +19,7 @@ import type { AbiLayout, LuaBlock, LuaCallInfo, LuaConsoleLine, LuaGcListPage, L
 import { PaneHeader, TValueReadout, InspectorValue, TableInspector, StringInspector, TableReadout, NodeReadout, formatBytes, GcObjectLink, AllocationStructReadout } from "./Inspectors";
 import { allocationKind } from "./kinds";
 import { HeapCanvas } from "./HeapCanvas";
+import { HexViewer, HEX_PAGE_SIZE } from "./HexViewer";
 import { SourcePane } from "./SourcePane";
 import { latestTraceHook, mergeTraceWindow, retainedTraceHook } from "./traceWindow";
 import { liveLocalName } from "./locals";
@@ -154,6 +161,17 @@ function App() {
   const [sourceBreakpoints, setSourceBreakpoints] = useState<number[]>([]);
   const [linkReady, setLinkReady] = useState(false);
   const [hexBytes, setHexBytes] = useState<number[]>([]);
+  const [memorySize, setMemorySize] = useState(0);
+  const [memoryRevision, setMemoryRevision] = useState(0);
+  const [memoryPagesVersion, setMemoryPagesVersion] = useState(0);
+  const [hexSelectedAddress, setHexSelectedAddress] = useState<number>();
+  const memoryPagesRef = useRef<Map<number, Uint8Array>>(new Map());
+  const memoryPendingPagesRef = useRef<Set<number>>(new Set());
+  const memoryPageRequestsRef = useRef<Map<number, number>>(new Map());
+  const memoryRequestIdRef = useRef(0);
+  const focusMemoryRequestRef = useRef(0);
+  const memoryStepRef = useRef(0);
+  const hexScrollPositionRef = useRef(0);
   const [allocationLedger, setAllocationLedger] = useState<LuaBlock[]>([]);
   const [hoveredSourceLine, setHoveredSourceLine] = useState<number | null>(null);
   const [compileDiagnostic, setCompileDiagnostic] = useState<string>();
@@ -228,6 +246,7 @@ function App() {
   const experimentDrafts = chapterIndex >= 0 ? experimentHistoryByChapter[chapterIndex] ?? [] : [];
   const workerRef = useRef<Worker | undefined>(undefined);
   const workerLoadGenerationRef = useRef(0);
+  const renderStartRef = useRef(0);
   const sourcePaneRef = useRef<HTMLDivElement>(null);
   const sourceScrollOffsets = useRef(new Map<string, number>());
   const preserveSourceScroll = useRef(false);
@@ -341,6 +360,8 @@ function App() {
         (memoryTarget.address !== target.address || memoryTarget.label !== target.label))
       setMemoryHistory((current) => [...current.slice(-19), memoryTarget]);
     setMemoryTarget(target);
+    setHexSelectedAddress(target.address);
+    hexScrollPositionRef.current = -1;
   };
   const navigateToSource = (file: string, line: number) => {
     if (file !== sourceName || line !== jumpTarget?.line)
@@ -702,6 +723,7 @@ function App() {
     workerRef.current = worker;
     worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       const response = event.data;
+      if (response.type === "STATE") renderStartRef.current = performance.now();
       if (response.workspaceId && response.workspaceId !== "local") return;
       if (response.loadGeneration !== undefined) {
         if (response.loadGeneration < workerLoadGenerationRef.current) return;
@@ -732,6 +754,13 @@ function App() {
         protoRef.current = response.proto;
         setAllocationLedger(response.blocks);
         setBlocks(response.blocks.filter((block) => block.freed === 0));
+        setMemorySize(response.memorySize ?? memorySize);
+        memoryStepRef.current = response.snapshot.step;
+        memoryPagesRef.current.clear();
+        memoryPendingPagesRef.current.clear();
+        memoryPageRequestsRef.current.clear();
+        setMemoryRevision((value) => value + 1);
+        setMemoryPagesVersion((value) => value + 1);
         setTraces((current) => {
           const merged = mergeTraceWindow(
             current,
@@ -784,6 +813,14 @@ function App() {
               : response.microHit && trace
               ? `C micro-step ${response.microTarget} · ${trace.file}:${trace.line} · ${trace.category}.${trace.name}`
               : "No later C trace hook in this execution");
+        } else if (response.gcReverse) {
+          setRunning(false);
+          if (response.gcReverse === "reversed")
+            setMessage("Reversed before the most recent explicit GC action · restored by replay from a compatible checkpoint");
+          else if (response.gcReverse === "none")
+            setMessage("No earlier explicit GC action in this run");
+          else
+            setMessage("GC history is unavailable; restart or replay from the baseline");
         } else if (response.gcResult !== undefined) {
           setTraceCursor(latestTraceHook(response.traceTotal ?? response.traces.length));
           setMessage(response.gcResult < 0
@@ -830,7 +867,24 @@ function App() {
           setLessonError(result.error ?? "Evidence did not verify this stop.");
         }
       } else if (response.type === "MEMORY") {
-        setHexBytes(response.bytes);
+        if (response.snapshotStep !== memoryStepRef.current) return;
+        setMemorySize(response.memorySize);
+        if (response.requestId !== undefined && response.requestId === focusMemoryRequestRef.current)
+          setHexBytes(response.bytes);
+        if (response.requestId !== undefined) {
+          const pageStart = memoryPageRequestsRef.current.get(response.requestId);
+          if (pageStart !== undefined) {
+            memoryPageRequestsRef.current.delete(response.requestId);
+            memoryPendingPagesRef.current.delete(pageStart);
+            memoryPagesRef.current.set(pageStart, Uint8Array.from(response.bytes));
+            while (memoryPagesRef.current.size > 64) {
+              const oldest = memoryPagesRef.current.keys().next().value;
+              if (oldest === undefined) break;
+              memoryPagesRef.current.delete(oldest);
+            }
+            setMemoryPagesVersion((value) => value + 1);
+          }
+        }
       } else if (response.type === "INSPECT") {
         setTableInspector(response.tableInspector);
         setStringInspector(response.stringInspector);
@@ -913,13 +967,30 @@ function App() {
 
   useEffect(() => {
     if (memoryTarget) {
+      const requestId = ++memoryRequestIdRef.current;
+      focusMemoryRequestRef.current = requestId;
       workerRef.current?.postMessage({
         type: "READ_MEMORY",
         address: memoryTarget.address,
         length: Math.min(1024, Math.max(256, memoryTarget.size)),
+        requestId,
       });
     }
-  }, [memoryTarget?.address, memoryTarget?.size, snapshot?.step]);
+  }, [memoryTarget?.address, memoryTarget?.size, memoryRevision]);
+
+  const getMemoryPage = useCallback((pageStart: number) => memoryPagesRef.current.get(pageStart), []);
+  const requestMemoryPage = useCallback((pageStart: number) => {
+    if (memoryPendingPagesRef.current.has(pageStart)) return;
+    memoryPendingPagesRef.current.add(pageStart);
+    const requestId = ++memoryRequestIdRef.current;
+    memoryPageRequestsRef.current.set(requestId, pageStart);
+    workerRef.current?.postMessage({
+      type: "READ_MEMORY",
+      address: pageStart,
+      length: HEX_PAGE_SIZE,
+      requestId,
+    });
+  }, []);
 
   useEffect(() => {
     if (stackTab === "threads" && engineReady) {
@@ -1357,6 +1428,16 @@ function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [microTarget]);
 
+  useLayoutEffect(() => {
+    const start = renderStartRef.current;
+    if (!start) return;
+    renderStartRef.current = 0;
+    const duration = performance.now() - start;
+    const samples = (window.__luaRenderTimings ??= []);
+    samples.push(duration);
+    if (samples.length > 2000) samples.splice(0, samples.length - 2000);
+  });
+
   return (
     <main className="app-shell">
       <header className="toolbar">
@@ -1376,11 +1457,15 @@ function App() {
           <button onClick={restartChunk} disabled={Boolean(sharedLinkPreview)} title="Compile and reset the chunk">⟲ Restart</button>
           <button onClick={() => stepForward(-1)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || step === 0} title="Replay to the previous VM instruction">◀ Opcode</button>
           <button onClick={() => stepForward()} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || !activeProto || snapshot?.status === 0} title="Step one Lua VM instruction">Opcode ▶</button>
-          <button onClick={() => workerRef.current?.postMessage({ type: "NEXT_LINE" })} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || !activeProto || snapshot?.status === 0} title="Run until the Lua source line changes">Lua line</button>
+          <button onClick={() => workerRef.current?.postMessage({ type: "NEXT_LINE", direction: -1 })} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || step === 0} title="Replay to the previous Lua source line boundary">◀ Line</button>
+          <button onClick={() => workerRef.current?.postMessage({ type: "NEXT_LINE", direction: 1 })} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || !activeProto || snapshot?.status === 0} title="Run until the Lua source line changes">Lua line</button>
           {workspaceMode === "guided" && <button onClick={() => selectConcept(activeConcept + 1)} disabled={activeConcept >= concepts.length - 1} title="Move through the C implementation concepts for this instruction">Next concept →</button>}
           {workspaceMode === "workbench" && <button onClick={() => stepMicro(-1)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || microTarget === 0} title="Replay to the previous C trace hook">◀ C hook</button>}
           <button onClick={() => stepMicro(1)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} title="Replay to the next C trace hook">C hook ▶{microTarget ? ` (${microTarget})` : ""}</button>
-          {workspaceMode === "workbench" && <button onClick={() => workerRef.current?.postMessage({ type: "GC_STEP" })} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} title="Perform one incremental Lua garbage-collector step">GC Step</button>}
+          {workspaceMode === "workbench" && <>
+            <button onClick={() => workerRef.current?.postMessage({ type: "GC_STEP", direction: -1 })} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview) || step === 0} title="Reverse the most recent explicit GC action through replay">◀ GC step</button>
+            <button onClick={() => workerRef.current?.postMessage({ type: "GC_STEP", direction: 1 })} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} title="Perform one incremental Lua garbage-collector step">GC Step</button>
+          </>}
           <button onClick={() => setRunning(!running)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} className="primary-button">{running ? "Pause" : "Run"}</button>
         </div>
         <div className="toolbar-right">
@@ -2050,30 +2135,25 @@ function App() {
             </div>
             <div className="ram-legend"><span><i className="legend-string" />String / table</span><span><i className="legend-table" />VM objects</span><span><i className="legend-proto" />Auxiliary blocks</span><span><i className="legend-stack" />Stack</span></div>
           </>}
-          {ramView === "hex" && <div className="hex-view full">
-            {memoryTarget ? <>
-              <div className="hex-heading">ADDRESS&nbsp;&nbsp;&nbsp; BYTES&nbsp;&nbsp;&nbsp; ASCII</div>
-              <div className="hex-meta">{memoryTarget.label} · @0x{memoryTarget.address.toString(16).padStart(8, "0")} · {memoryTarget.size} bytes · showing {hexBytes.length} bytes · ABI pointer width {abi?.ptrSize ?? "?"}</div>
-              <div className="hex-dump">
-                {Array.from({ length: Math.ceil(hexBytes.length / 16) }, (_, row) => {
-                  const rowAddress = memoryTarget.address + row * 16;
-                  const rowBytes = hexBytes.slice(row * 16, row * 16 + 16);
-                  return <div className="hex-row" key={rowAddress}>
-                    <span className="hex-address">{rowAddress.toString(16).padStart(8, "0")}</span>
-                    <code className="hex-bytes">{rowBytes.map((byte, column) => {
-                      const address = rowAddress + column;
-                      const diff = diffBytesByAddress.get(address);
-                      const fieldByte = hoveredField &&
-                        address >= memoryTarget.address + hoveredField.offset &&
-                        address < memoryTarget.address + hoveredField.offset + hoveredField.width;
-                      return <b key={column} className={`${diff ? "hex-diff-byte" : ""} ${fieldByte ? "hex-field-byte" : ""}`} title={fieldByte ? `${hoveredField.label} · ${byte.toString(16).padStart(2, "0")}` : diff ? `changed since hook ${diff.sinceHook}: 0x${diff.old.toString(16).padStart(2, "0")} → 0x${byte.toString(16).padStart(2, "0")}` : `0x${byte.toString(16).padStart(2, "0")}`}>{byte.toString(16).padStart(2, "0")}</b>;
-                    })}</code>
-                    <span className="hex-ascii">{rowBytes.map((byte) => byte >= 32 && byte < 127 ? String.fromCharCode(byte) : ".").join("")}</span>
-                  </div>;
-                })}
-              </div>
-            </> : <div className="inspector-truncated">Select a heap block, stack slot, or trace diff to inspect WASM memory.</div>}
-          </div>}
+          {ramView === "hex" && <HexViewer
+            memoryTarget={memoryTarget}
+            memorySize={memorySize}
+            focusAddress={hexSelectedAddress ?? memoryTarget?.address ?? 0}
+            selectedAddress={hexSelectedAddress}
+            onSelectAddress={setHexSelectedAddress}
+            scrollPositionRef={hexScrollPositionRef}
+            pagesVersion={memoryPagesVersion}
+            getPage={getMemoryPage}
+            requestPage={requestMemoryPage}
+            diffBytesByAddress={diffBytesByAddress}
+            fieldRange={memoryTarget && hoveredField ? {
+              start: memoryTarget.address + hoveredField.offset,
+              end: memoryTarget.address + hoveredField.offset + hoveredField.width,
+              label: hoveredField.label,
+            } : undefined}
+            stepKey={`${snapshot?.step ?? 0}:${memoryRevision}`}
+            pointerWidth={abi?.ptrSize}
+          />}
           {ramView === "struct" && <div className="hex-view full struct-pane">
             {memoryTarget ? <>
               <div className="hex-meta">{memoryTarget.label} · @0x{memoryTarget.address.toString(16).padStart(8, "0")} · {memoryTarget.size} bytes · ABI pointer width {abi?.ptrSize ?? "?"}</div>

@@ -10,7 +10,7 @@ const check = (condition, message) => {
 };
 
 try {
-  const rootDiff = execFileSync("git", ["-C", "..", "diff", "HEAD", "--name-only"], { encoding: "utf8" }).trim();
+  const rootDiff = execFileSync("git", ["-C", "..", "diff", "HEAD", "--name-only", "--", ":!viz"], { encoding: "utf8" }).trim();
   const outsideViz = execFileSync("git", ["-C", "..", "status", "--porcelain", "--untracked-files=all", "--", ":!viz"], { encoding: "utf8" }).trim();
   report.rootDiff = rootDiff || "(empty)";
   check(rootDiff === "", `Root Lua repository has tracked modifications: ${rootDiff}`);
@@ -78,6 +78,27 @@ check(benchmarks.reverseSeekMedianMs < 100, "Benchmark reverse seek exceeds 100 
 check(typeof benchmarks.reverseSeekOutsideWindowMs === "number" && benchmarks.reverseSeekOutsideWindowMs > 0,
   "Benchmark outside-window reverse seek is missing.");
 
+let renderBenchmarks;
+try {
+  renderBenchmarks = JSON.parse(await readFile(resolve("render-benchmarks.json"), "utf8"));
+} catch {
+  failures.push("Render benchmark output render-benchmarks.json is missing; run npm run benchmark:render.");
+}
+if (renderBenchmarks) {
+  report.renderBenchmarks = {
+    budgetMs: renderBenchmarks.budgetMs,
+    singleStep: renderBenchmarks.singleStep,
+    timelineScrub: renderBenchmarks.timelineScrub,
+  };
+  check(renderBenchmarks.budgetMs === 4, "Render benchmark must declare the 4 ms budget.");
+  check(renderBenchmarks.singleStep?.samples >= 15, "Render benchmark needs at least 15 single-step samples.");
+  check(renderBenchmarks.timelineScrub?.samples >= 10, "Render benchmark needs at least 10 timeline-scrub samples.");
+  check(renderBenchmarks.singleStep?.maxMs < 4,
+    `Render benchmark single-step max exceeds 4 ms: ${renderBenchmarks.singleStep?.maxMs}`);
+  check(renderBenchmarks.timelineScrub?.maxMs < 4,
+    `Render benchmark timeline-scrub max exceeds 4 ms: ${renderBenchmarks.timelineScrub?.maxMs}`);
+}
+
 // Count every deployed artifact in dist. Vite copies public/ (wasm, generated
 // metadata, favicon) into dist, so walking dist covers the actual shipped bundle.
 const distFiles = [];
@@ -129,6 +150,8 @@ for (const requirement of [
   "src/workbench/MachinePane.tsx",
   "src/workbench/EditorPane.tsx",
   "src/workbench/HeapCanvas.tsx",
+  "src/workbench/HexViewer.tsx",
+  "scripts/benchmark-render.mjs",
   "scripts/c-inventory.mjs",
   "tests/browser/acceptance.spec.ts",
   "scripts/run-browser-tests.mjs",

@@ -395,6 +395,76 @@ test("installed offline service worker serves a fresh chapter and worker runtime
   await context.setOffline(false);
 });
 
+test("reverse line and GC stepping restore earlier positions through replay", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Guided source" }).click();
+  await page.getByLabel("Lua source editor").fill("local a = 1\nlocal b = 2\nreturn a + b");
+  await page.waitForTimeout(700);
+  const stepNumber = async () => Number((await page.locator(".timeline-current").innerText()).match(/(\d+)/)?.[1] ?? -1);
+  for (let index = 0; index < 4; index++) {
+    const before = await stepNumber();
+    await page.getByRole("button", { name: "Opcode ▶", exact: true }).click();
+    await page.waitForFunction((previous) => Number((document.querySelector(".timeline-current")?.textContent ?? "").match(/(\d+)/)?.[1] ?? -1) !== previous, before);
+  }
+  const lineOf = async () => Number((await page.locator(".machine-current .instruction-title").innerText()).match(/line (\d+)/)?.[1] ?? -1);
+  const beforeLine = await lineOf();
+  const beforeReverse = await stepNumber();
+  await page.getByRole("button", { name: "◀ Line", exact: true }).click();
+  await expect.poll(stepNumber).toBeLessThan(beforeReverse);
+  const reverseStep = await stepNumber();
+  expect(await lineOf()).not.toBe(beforeLine);
+  await page.getByRole("button", { name: "Lua line", exact: true }).click();
+  await expect.poll(stepNumber).toBeGreaterThan(reverseStep);
+  expect(await lineOf()).toBe(beforeLine);
+
+  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await expect(page.locator(".gc-inspector summary")).toBeVisible({ timeout: 15_000 });
+  const gcSummary = () => page.locator(".gc-inspector summary").innerText();
+  const summary0 = await gcSummary();
+  await page.getByRole("button", { name: "GC Step", exact: true }).click();
+  await expect(page.locator(".timeline-event")).toContainText("GC single-step");
+  const summary1 = await gcSummary();
+  await page.getByRole("button", { name: "GC Step", exact: true }).click();
+  await page.waitForTimeout(100);
+  const summary2 = await gcSummary();
+  expect(summary2).not.toBe(summary0);
+  await page.getByRole("button", { name: "◀ GC step", exact: true }).click();
+  await expect(page.locator(".timeline-event")).toContainText("Reversed before the most recent explicit GC action");
+  expect(await gcSummary()).toBe(summary1);
+  await page.getByRole("button", { name: "◀ GC step", exact: true }).click();
+  await expect.poll(gcSummary).toBe(summary0);
+  await page.getByRole("button", { name: "◀ GC step", exact: true }).click();
+  await expect(page.locator(".timeline-event")).toContainText("No earlier explicit GC action");
+});
+
+test("hex viewer virtualizes the full WASM memory window beyond the focused read window", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await page.getByRole("button", { name: "Hex", exact: true }).click();
+  const scroller = page.getByLabel("Virtualized WASM memory hex viewer");
+  await expect(scroller).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".hex-heading")).toContainText("00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f");
+  const height = await scroller.evaluate((element) => ({ total: element.scrollHeight, view: element.clientHeight }));
+  expect(height.total).toBeGreaterThan(1024 * 16);
+  expect(height.view).toBeGreaterThan(50);
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    element.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await expect.poll(async () => {
+    const attributes = await page.locator(".hex-row").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-row-address") ?? ""));
+    return Math.max(...attributes.map((value) => Number.parseInt(value, 16)));
+  }, { timeout: 15_000 }).toBeGreaterThan(0x100000);
+  await expect(page.locator(".hex-pending")).toHaveCount(0, { timeout: 15_000 });
+  const lastByte = page.locator(".hex-row .hex-bytes b").last();
+  await lastByte.dispatchEvent("click");
+  await expect(page.locator(".hex-meta")).toContainText(/selected @0x[0-9a-f]{7,8}/);
+});
+
 test("narrow 730x705 guided layout keeps lesson controls reachable without horizontal overflow", async ({ page }) => {
   await page.setViewportSize({ width: 730, height: 705 });
   await page.goto("/");

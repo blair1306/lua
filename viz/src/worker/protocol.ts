@@ -11,8 +11,8 @@ type WorkerRequestBase =
   | { type: "MICRO_SEEK"; target: number }
   | { type: "SEEK"; step: number }
   | { type: "RUN_CHUNK"; count: number; breakpoints?: string[] }
-  | { type: "NEXT_LINE" }
-  | { type: "GC_STEP" }
+  | { type: "NEXT_LINE"; direction?: 1 | -1 }
+  | { type: "GC_STEP"; direction?: 1 | -1 }
   | { type: "RESET" }
   | { type: "SYMBOLIC_EXEC"; protoAddress: number; lastPc: number; reg: number }
   | { type: "RESOLVE_INDEX"; index: number }
@@ -28,7 +28,7 @@ type WorkerRequestBase =
       chainOffset?: number;
       pageSize?: number;
     }
-  | { type: "READ_MEMORY"; address: number; length: number }
+  | { type: "READ_MEMORY"; address: number; length: number; requestId?: number }
   | {
       type: "RUN_TO_STOP";
       requestId: number;
@@ -75,8 +75,8 @@ export type LuaThreadInfo = {
 
 type WorkerResponseBase =
   | { type: "READY"; abi: AbiLayout }
-  | { type: "STATE"; status: number; snapshot: LuaSnapshot; proto: LuaProto[]; blocks: LuaBlock[]; traces: LuaTrace[]; traceReset?: boolean; traceTotal?: number; traceEarliest?: number; gc: LuaGcSnapshot; consoleLines?: LuaConsoleLine[]; consoleReset?: boolean; consoleTotal?: number; bytes?: number[]; breakpoint?: boolean; gcResult?: number; microTarget?: number; microHit?: boolean; microIncomplete?: boolean; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection; symbolic?: LuaSymbolicTrace; gcList?: LuaGcListPage | null }
-  | { type: "MEMORY"; bytes: number[] }
+  | { type: "STATE"; status: number; snapshot: LuaSnapshot; proto: LuaProto[]; blocks: LuaBlock[]; traces: LuaTrace[]; traceReset?: boolean; traceTotal?: number; traceEarliest?: number; gc: LuaGcSnapshot; consoleLines?: LuaConsoleLine[]; consoleReset?: boolean; consoleTotal?: number; bytes?: number[]; breakpoint?: boolean; gcResult?: number; gcReverse?: "reversed" | "none" | "unreachable"; memorySize?: number; microTarget?: number; microHit?: boolean; microIncomplete?: boolean; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection; symbolic?: LuaSymbolicTrace; gcList?: LuaGcListPage | null }
+  | { type: "MEMORY"; bytes: number[]; address: number; length: number; snapshotStep: number; memorySize: number }
   | { type: "INSPECT"; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection }
   | { type: "GC_LIST"; gcList: LuaGcListPage | null }
   | { type: "SYMBOLIC"; symbolic: LuaSymbolicTrace }
