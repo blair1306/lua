@@ -1764,6 +1764,14 @@ const char *viz_get_console_since(uint32_t from_seq) {
   return console_json;
 }
 
+/* Layout mirror of ltable.c's private Limbox header; it sits immediately
+   before the Node[] block when lsizenode >= LIMFORLAST (3). */
+typedef struct { Node *dummy; Node follows_pNode; } VizLimboxAux;
+typedef union {
+  Node *lastfree;
+  char padding[offsetof(VizLimboxAux, follows_pNode)];
+} VizLimbox;
+
 const char *viz_inspect_table_json(uint32_t address, unsigned int array_offset,
                                    unsigned int node_offset,
                                    unsigned int page_size) {
@@ -1773,6 +1781,10 @@ const char *viz_inspect_table_json(uint32_t address, unsigned int array_offset,
   unsigned int node_count;
   unsigned int i;
   unsigned int shown;
+  int has_lastfree;
+  Node *lastfree = NULL;
+  int lastfree_index = -1;
+  uint32_t limbox_address = 0;
   size_t used = 0;
   if (page_size == 0 || page_size > VIZ_INSPECT_LIMIT)
     page_size = VIZ_INSPECT_LIMIT;
@@ -1785,14 +1797,26 @@ const char *viz_inspect_table_json(uint32_t address, unsigned int array_offset,
   table = (Table *)blocks[block_index].native_address;
   array_count = table->asize;
   node_count = isdummy(table) ? 0 : sizenode(table);
+  has_lastfree = !isdummy(table) && table->lsizenode >= 3 && table->node != NULL;
+  if (has_lastfree) {
+    lastfree = ((VizLimbox *)table->node - 1)->lastfree;
+    limbox_address = ptr32((void *)((VizLimbox *)table->node - 1));
+    if (lastfree != NULL)
+      lastfree_index = (int)(lastfree - table->node);
+  }
   appendf(table_inspect_json, sizeof(table_inspect_json), &used,
           "{\"address\":%u,\"flags\":%u,\"lsizenode\":%u,\"asize\":%u,"
           "\"nodeCount\":%u,\"dummyNode\":%s,\"lenhint\":%u,"
-          "\"arrayAddress\":%u,\"nodeAddress\":%u,\"array\":",
+          "\"arrayAddress\":%u,\"nodeAddress\":%u,"
+          "\"hasLastfree\":%s,\"limboxAddress\":%u,\"limboxSize\":%u,"
+          "\"lastfreeAddress\":%u,\"lastfreeIndex\":%d,\"array\":",
           address, (unsigned int)table->flags, (unsigned int)table->lsizenode,
           array_count, node_count, isdummy(table) ? "true" : "false",
           array_count > 0 ? *lenhint(table) : 0U,
-          ptr32(table->array), ptr32(table->node));
+          ptr32(table->array), ptr32(table->node),
+          has_lastfree ? "true" : "false", limbox_address,
+          (unsigned int)sizeof(VizLimbox),
+          lastfree != NULL ? ptr32(lastfree) : 0U, lastfree_index);
   shown = array_offset < array_count ? array_count - array_offset : 0;
   if (shown > page_size)
     shown = page_size;

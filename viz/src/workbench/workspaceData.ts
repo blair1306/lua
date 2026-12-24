@@ -60,6 +60,7 @@ export type WorkspaceData = {
   notes: ReadingNote[];
   bookmarks: Bookmark[];
   layout: WorkspaceLayout;
+  editorTab?: "editor" | "compiler";
   pins: string[];
   breakpoints: number[];
   updatedAt: string;
@@ -103,6 +104,7 @@ export function createEmptyWorkspace(): WorkspaceData {
     notes: [],
     bookmarks: [],
     layout: { preset: "default", colWeights: [1, 1.28, 1.17], rowWeights: [1, 1] },
+    editorTab: "editor",
     pins: ["lobject.h", "lstate.h"],
     breakpoints: [],
     updatedAt: new Date().toISOString(),
@@ -217,6 +219,7 @@ export function validateWorkspace(value: unknown): value is WorkspaceData {
   if (!isObject(value.layout) ||
       !["default", "compiler", "table", "guided", "gc", "custom"].includes(value.layout.preset as string) ||
       !validWeights(value.layout.colWeights, 3) || !validWeights(value.layout.rowWeights, 2)) return false;
+  if (value.editorTab !== undefined && value.editorTab !== "editor" && value.editorTab !== "compiler") return false;
   if (!isStringArray(value.pins) || value.pins.length > 32 || value.pins.some((pin) => pin.length > 200)) return false;
   if (!Array.isArray(value.breakpoints) || value.breakpoints.length > 10_000 ||
       !value.breakpoints.every((line) => isInteger(line) && line >= 1 && line <= 1_000_000)) return false;

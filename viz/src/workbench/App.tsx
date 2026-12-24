@@ -210,6 +210,7 @@ function App() {
   const [symbolQuery, setSymbolQuery] = useState("");
   const [hoveredField, setHoveredField] = useState<{ offset: number; width: number; label: string }>();
   const [workspaceMode, setWorkspaceMode] = useState<"map" | "guided" | "workbench">("map");
+  const [editorPaneTab, setEditorPaneTab] = useState<"editor" | "compiler">("editor");
   const [conceptIndex, setConceptIndex] = useState(0);
   const [lessonStopIndex, setLessonStopIndex] = useState(0);
   const [completedStops, setCompletedStops] = useState<string[]>([]);
@@ -651,6 +652,7 @@ function App() {
     setColWeights([...data.layout.colWeights]);
     setRowWeights([...data.layout.rowWeights]);
     setLayoutPreset(data.layout.preset);
+    setEditorPaneTab(data.editorTab ?? "editor");
   };
   const applyWorkspaceDataRef = useRef(applyWorkspaceData);
   applyWorkspaceDataRef.current = applyWorkspaceData;
@@ -1248,6 +1250,7 @@ function App() {
     notes,
     bookmarks,
     layout: { preset: layoutPreset as WorkspaceData["layout"]["preset"], colWeights: [colWeights[0], colWeights[1], colWeights[2]], rowWeights: [rowWeights[0], rowWeights[1]] },
+    editorTab: editorPaneTab,
     pins: pinned,
     breakpoints: sourceBreakpoints,
     updatedAt: new Date().toISOString(),
@@ -1306,6 +1309,7 @@ function App() {
     setColWeights([1, 1.28, 1.17]);
     setRowWeights([1, 1]);
     setLayoutPreset("default");
+    setEditorPaneTab("editor");
     setWorkspaceNotice("Local workspace cleared");
   };
   const shareWorkbench = async () => {
@@ -1384,7 +1388,7 @@ function App() {
     workspaceMode, chapterIndex, lessonStopIndex, sourceName, jumpTarget?.file,
     jumpTarget?.line, sourceLine, code, experimentsByChapter, experimentHistoryByChapter,
     experimentActive, completedStops, stopEvidence, predictions, checkResponses, notes, bookmarks,
-    layoutPreset, colWeights, rowWeights, pinned, sourceBreakpoints,
+    layoutPreset, colWeights, rowWeights, editorPaneTab, pinned, sourceBreakpoints,
   ]);
   useEffect(() => {
     if (!consoleOpen) return;
@@ -1713,6 +1717,12 @@ function App() {
         <div className="grid-splitter vertical" style={{ gridArea: "v2" }} role="separator" aria-orientation="vertical" onPointerDown={(event) => startResize(event, "col2")} />
         <div className="grid-splitter horizontal" style={{ gridArea: "h" }} role="separator" aria-orientation="horizontal" onPointerDown={(event) => startResize(event, "row1")} />
         <section className="pane editor-pane">
+          <div className="pane-tabs editor-view-tabs" role="tablist" aria-label="Editor and compiler views">
+            <button role="tab" aria-selected={editorPaneTab === "editor"} className={editorPaneTab === "editor" ? "selected-tab" : ""} onClick={() => setEditorPaneTab("editor")}>Editor</button>
+            <button role="tab" aria-selected={editorPaneTab === "compiler"} className={editorPaneTab === "compiler" ? "selected-tab" : ""} onClick={() => setEditorPaneTab("compiler")}>Compiler</button>
+            <span className="editor-tab-hint">{editorPaneTab === "editor" ? "Lua input & console" : "llex.c · lparser.c · lcode.c"}</span>
+          </div>
+          {editorPaneTab === "editor" ? <>
           <EditorPane
             code={code}
             breakpoints={sourceBreakpoints}
@@ -1731,6 +1741,8 @@ function App() {
             consoleRef={consoleRef}
             completion={completion}
           />
+          <div className="pane-footer"><span>Tab indent</span><span>⌘/Ctrl+Enter run</span><span>Lua 5.5</span><span>{code.split("\n").length} lines</span></div>
+          </> : <div className="compiler-tab" role="tabpanel" aria-label="Compiler inspection">
           <section className="compiler-timeline">
             <div className="compiler-heading">
               <strong>llex.c · lcode.c · expdesc</strong>
@@ -1777,7 +1789,8 @@ function App() {
               {activeTrace.expdesc.kind === 7 && <span>string {JSON.stringify(activeTrace.expdesc.stringValue)} · @0x{activeTrace.expdesc.stringAddress.toString(16)}</span>}
             </div>}
           </section>
-          <div className="pane-footer"><span>Tab indent</span><span>⌘/Ctrl+Enter run</span><span>Lua 5.5</span><span>{code.split("\n").length} lines</span></div>
+            <div className="pane-footer"><span>single-pass parser</span><span>{compilerTokens.length} tokens</span><span>{expdescTraces.length} expdesc snapshots</span><span>Lua 5.5</span></div>
+          </div>}
         </section>
 
         <section className="pane disasm-pane">
@@ -1787,7 +1800,7 @@ function App() {
             <div className="proto-summary">
               <span>{activeProto?.name}</span><span>{activeProto?.instructions.length} instructions</span><span>{activeProto?.maxStack} registers</span><span>{activeProto?.numParams} parameters</span>
             </div>
-            <div className="disassembly-heading"><span>BP</span><span>PC</span><span>LINE</span><span>WORD</span><span>INSTRUCTION</span></div>
+            <div className="disassembly-heading"><span>BP</span><span>PC</span><span>Line</span><span>Raw Hex</span><span>Opcode</span><span>Operands</span><span>Semantic Annotation</span></div>
             <VirtualDisassembly
               rows={decodedRows}
               activePc={activePc}

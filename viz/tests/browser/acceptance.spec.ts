@@ -465,12 +465,66 @@ test("hex viewer virtualizes the full WASM memory window beyond the focused read
   await expect(page.locator(".hex-meta")).toContainText(/selected @0x[0-9a-f]{7,8}/);
 });
 
+test("Editor and Compiler tabs switch between editing and live compiler inspection", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Full workbench" }).click();
+  const editorTab = page.getByRole("tab", { name: "Editor", exact: true });
+  const compilerTab = page.getByRole("tab", { name: "Compiler", exact: true });
+  await expect(editorTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".cm-editor")).toBeVisible();
+  await expect(page.locator(".compiler-tab")).toHaveCount(0);
+  await compilerTab.click();
+  await expect(compilerTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".cm-editor")).toHaveCount(0);
+  await expect(page.locator(".compiler-tab")).toBeVisible();
+  await expect(page.locator(".compiler-heading")).toContainText("llex.c");
+  await expect(page.locator(".token-strip button").first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".expdesc-row").first()).toBeVisible({ timeout: 10_000 });
+  await page.locator(".expdesc-row").first().click();
+  await expect(page.locator(".expdesc-detail")).toContainText("FuncState depth");
+  await editorTab.click();
+  await expect(page.locator(".cm-editor")).toBeVisible();
+  await expect(page.locator(".compiler-tab")).toHaveCount(0);
+});
+
+test("Table Lab decodes and displays Limbox and getlastfree for large hash tables", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await page.getByLabel("Lua source editor").fill(`local t = {}\nfor i = 1, 40 do\n  t["key" .. i] = i\nend\nreturn t`);
+  await page.waitForTimeout(700);
+  await page.locator(".execution-controls button.primary-button").click();
+  await expect(page.locator(".timeline-event")).toContainText(/Finished at PC|Chunk completed/, { timeout: 15_000 });
+  await expect(page.locator(".console-line.console-return")).toContainText("[table]");
+  const resultText = await page.locator(".console-line.console-return code").innerText();
+  const address = resultText.match(/@0x[0-9a-f]+/)?.[0];
+  expect(address).toBeTruthy();
+  await page.locator(".stack-table .value-link", { hasText: address! }).first().click();
+  await expect(page.locator(".table-inspector")).toBeVisible({ timeout: 10_000 });
+  const limbox = page.locator(".limbox-inspector");
+  await expect(limbox).toContainText("Limbox @0x");
+  await expect(limbox).toContainText("getlastfree(t) = @0x");
+  await expect(limbox).toContainText(/node \+ \d+ of \d+/);
+  await expect(limbox).toContainText("Limbox");
+  await expect(page.locator(".table-inspector")).toContainText("Hash nodes");
+});
+
 test("virtualized disassembly renders only windowed rows and scrolls to far opcodes", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
   await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
   await page.getByRole("tab", { name: "Full workbench" }).click();
   await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
+  const headings = await page.locator(".disassembly-heading > span").allInnerTexts();
+  expect(headings).toEqual(["BP", "PC", "Line", "Raw Hex", "Opcode", "Operands", "Semantic Annotation"]);
+  await expect(page.locator(".disassembly-row").first().locator(".breakpoint-cell")).toHaveCount(1);
+  const cells = await page.locator(".disassembly-row").first().locator(".disassembly-select > span").allInnerTexts();
+  expect(cells).toHaveLength(6);
+  expect(cells[0]).toMatch(/^\d{3}$/);
+  expect(cells[2]).toMatch(/^[0-9a-f]{8}$/);
+  expect(cells[3]).toMatch(/^[A-Z0-9]+$/);
   const body = Array.from({ length: 260 }, () => "  x = x + y").join("\n");
   await page.getByLabel("Lua source editor").fill(`local x = 0\nlocal y = 1\n${body}\nreturn x`);
   await page.waitForFunction(() => {

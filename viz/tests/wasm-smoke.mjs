@@ -136,6 +136,32 @@ assert.ok(inspectedTable.nodeEntries.some((entry) =>
   entry.nextIndex !== null && entry.nextDelta !== 0),
 "hash node inspection exposes relative collision-chain links when present");
 assert.ok(inspectedTable.inspection.nodes.truncated, "large hash arrays paginate rather than overflowing the inspector");
+const tableMeta = inspectedTable.inspection;
+assert.equal(tableMeta.hasLastfree, tableMeta.lsizenode >= 3 && !tableMeta.dummyNode,
+  "Limbox presence follows lsizenode >= LIMFORLAST for real hash arrays");
+if (tableMeta.hasLastfree) {
+  assert.ok(tableMeta.limboxAddress > 0 && tableMeta.limboxSize > 0,
+    "Limbox header address and size are exported");
+  assert.equal(tableMeta.limboxAddress + tableMeta.limboxSize, tableMeta.nodeAddress,
+    "Limbox sits immediately before the Node[] block");
+  assert.ok(tableMeta.lastfreeAddress >= tableMeta.nodeAddress &&
+    tableMeta.lastfreeAddress <= tableMeta.nodeAddress + tableMeta.nodeCount * abi.structs.Node.size,
+  "getlastfree(t) points within the Node[] allocation range");
+  assert.ok(tableMeta.lastfreeIndex >= 0 && tableMeta.lastfreeIndex <= tableMeta.nodeCount,
+    "lastfree cursor index is stored relative to the Node[] base");
+}
+let sawNoLimbox = false;
+for (const block of liveBlocks.filter((item) => (item.tag & 0x0f) === 5)) {
+  const inspection = JSON.parse(module.UTF8ToString(
+    module._viz_inspect_table_json(block.address, 0, 0, 1),
+  ));
+  if (inspection.error || inspection.hasLastfree) continue;
+  sawNoLimbox = true;
+  assert.equal(inspection.limboxAddress, 0, "small/dummy hash tables have no Limbox header address");
+  assert.equal(inspection.lastfreeIndex, -1, "small/dummy hash tables have no lastfree cursor");
+  break;
+}
+assert.ok(sawNoLimbox, "at least one small or dummy hash table reports absent Limbox metadata");
 const tablePage = JSON.parse(module.UTF8ToString(
   module._viz_inspect_table_json(inspectedTable.block.address, 1, 0, 1),
 ));

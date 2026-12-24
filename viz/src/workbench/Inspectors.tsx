@@ -125,6 +125,19 @@ export function TableInspector({
         </div>
       </div>
     </section>
+    <section className="deep-inspector-section limbox-inspector">
+      <div className="deep-inspector-heading">
+        <strong>Hash header · Limbox / getlastfree(t)</strong>
+        <span>{data.hasLastfree ? `lsizenode ${data.lsizenode} ≥ 3` : `lsizenode ${data.lsizenode} < 3`}</span>
+      </div>
+      {data.hasLastfree ? <div className="limbox-readout">
+        <span><strong>Limbox</strong> @0x{data.limboxAddress.toString(16).padStart(8, "0")} · {data.limboxSize} bytes immediately before Node[]</span>
+        <span><strong>getlastfree(t)</strong> = @0x{data.lastfreeAddress.toString(16).padStart(8, "0")} · node + {data.lastfreeIndex} of {data.nodeCount}{data.lastfreeIndex === 0 ? " (cursor exhausted)" : ""}</span>
+        <small>getfreepos decrements this cursor through Node slots below the index; slots at or above it have already been scanned.</small>
+      </div> : <div className="compiler-empty">
+        No Limbox header: free slots are searched directly by scanning Node[] from the end (or the table uses the shared dummy node).
+      </div>}
+    </section>
     <section className="deep-inspector-section">
       <div className="deep-inspector-heading"><strong>Rehash sizing history</strong><span>{rehashes.length} resize plans captured</span></div>
       {rehashes.length

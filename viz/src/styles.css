@@ -949,3 +949,24 @@ button { cursor: pointer; }
 .stack-window-bar button { white-space: nowrap; }
 .stack-row.stack-reserved { color: #8a8a84; background: #fafaf8; }
 .stack-row.stack-reserved .value-link { color: #8b8b84; }
+.limbox-readout { display: flex; flex-direction: column; gap: 2px; padding: 5px 7px; color: #55554e; font: 9px/15px var(--mono); }
+.limbox-readout strong { color: #315a91; }
+.limbox-readout small { color: #777770; font-size: 8px; line-height: 1.4; }
+
+/* Seven-column disassembly grid: BP | PC | Line | Raw Hex | Opcode | Operands | Semantic Annotation */
+.disassembly-heading, .disassembly-row { grid-template-columns: 18px 30px 35px 74px 66px 86px minmax(120px, 1fr); }
+.disassembly-select { grid-template-columns: 30px 35px 74px 66px 86px minmax(120px, 1fr); }
+.disasm-pc, .disasm-line, .disasm-raw-hex { color: #8a8a83; }
+.disasm-opcode { color: #2e3f55; font-weight: 600; }
+.disasm-operands { color: #5d5d56; }
+.disasm-annotation { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.annotation-empty { color: #b0b0aa; font-style: normal; }
+.instruction-annotation { margin-left: 4px; }
+
+/* Editor / Compiler tabs in the full-workbench Pane A */
+.pane-tabs { display: flex; align-items: center; gap: 0; min-height: 27px; border-bottom: 1px solid var(--line); background: #f4f4f0; }
+.pane-tabs button { height: 27px; padding: 0 10px; border: 0; border-right: 1px solid #e2e2dc; background: transparent; color: #66665f; font: 9px var(--mono); }
+.pane-tabs button.selected-tab { background: #fff; color: #24476e; box-shadow: inset 0 -2px 0 #315a91; font-weight: 700; }
+.pane-tabs .editor-tab-hint { margin-left: auto; padding: 0 8px; color: #8a8a83; font: 8px var(--mono); }
+.compiler-tab { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; }
+.compiler-tab .compiler-timeline { flex: 1; min-height: 0; border-top: 0; }

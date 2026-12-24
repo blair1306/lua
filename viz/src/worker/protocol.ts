@@ -156,6 +156,11 @@ export type LuaTableInspection = {
   lenhint: number;
   arrayAddress: number;
   nodeAddress: number;
+  hasLastfree: boolean;
+  limboxAddress: number;
+  limboxSize: number;
+  lastfreeAddress: number;
+  lastfreeIndex: number;
   array: {
     offset: number;
     total: number;

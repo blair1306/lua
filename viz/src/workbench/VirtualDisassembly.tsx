@@ -128,14 +128,17 @@ export function VirtualDisassembly({
           <button className={`breakpoint-cell ${hasBreakpoint ? "breakpoint-on" : ""}`} title={`Toggle breakpoint at PC ${row.pc}`}
             onClick={(event) => { event.stopPropagation(); onToggleBreakpoint(row.pc); }}>{hasBreakpoint ? "●" : "·"}</button>
           <button className="disassembly-select" onClick={() => onSelectRow(row.pc)}>
-            <span>{String(row.pc).padStart(3, "0")}</span>
-            <span>{row.line || "—"}</span>
-            <span>{row.word.toString(16).padStart(8, "0")}</span>
-            <span>
-              {row.decoded.name}{" "}
+            <span className="disasm-pc">{String(row.pc).padStart(3, "0")}</span>
+            <span className="disasm-line">{row.line || "—"}</span>
+            <span className="disasm-raw-hex">{row.word.toString(16).padStart(8, "0")}</span>
+            <span className="disasm-opcode">{row.decoded.name}</span>
+            <span className="disasm-operands">
               {row.decoded.fields.filter((field) => field.name !== "Op").map((field) => field.signed ?? field.value).join(" ")}
-              {row.branchTarget !== undefined ? <em className="branch-target"> → PC {row.branchTarget}</em> : null}
-              {row.annotation ? <em className="instruction-annotation">{row.annotation}</em> : null}
+            </span>
+            <span className="disasm-annotation semantic-annotation">
+              {row.branchTarget !== undefined ? <em className="branch-target">→ PC {row.branchTarget}</em> : null}
+              {row.annotation ? <em className="instruction-annotation">{row.annotation.replace(/^;\s*/, "")}</em> : null}
+              {row.branchTarget === undefined && !row.annotation ? <em className="annotation-empty">—</em> : null}
             </span>
           </button>
         </div>;
