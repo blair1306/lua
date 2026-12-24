@@ -20,6 +20,7 @@ import { PaneHeader, TValueReadout, InspectorValue, TableInspector, StringInspec
 import { allocationKind } from "./kinds";
 import { HeapCanvas } from "./HeapCanvas";
 import { HexViewer, HEX_PAGE_SIZE } from "./HexViewer";
+import { VirtualDisassembly } from "./VirtualDisassembly";
 import { SourcePane } from "./SourcePane";
 import { latestTraceHook, mergeTraceWindow, retainedTraceHook } from "./traceWindow";
 import { liveLocalName } from "./locals";
@@ -196,6 +197,7 @@ function App() {
   const [layoutPreset, setLayoutPreset] = useState("default");
   const gridRef = useRef<HTMLElement | null>(null);
   const [stackTab, setStackTab] = useState<"stack" | "capi" | "threads">("stack");
+  const [showReservedStack, setShowReservedStack] = useState(false);
   const [indexInput, setIndexInput] = useState("1");
   const [indexResult, setIndexResult] = useState<{ index: number; valid?: boolean; address?: number; syntheticNil?: boolean; value?: LuaValueEntry; error?: string }>();
   const [threads, setThreads] = useState<LuaThreadInfo[]>([]);
@@ -1174,6 +1176,15 @@ function App() {
     navigateToSource(concept.file, concept.line);
   };
   const viewSnapshot = inspectedThread?.snapshot ?? snapshot;
+  const stackDisplayEnd = viewSnapshot ? (viewSnapshot.stackDisplayEnd ?? viewSnapshot.stack.length) : 0;
+  const stackCapacity = viewSnapshot ? (viewSnapshot.stackCapacity ?? viewSnapshot.stack.length) : 0;
+  const stackIncluded = viewSnapshot ? (viewSnapshot.stackIncluded ?? viewSnapshot.stack.length) : 0;
+  const stackVisibleSlots = viewSnapshot
+    ? viewSnapshot.stack.filter((slot) => showReservedStack || slot.slot < stackDisplayEnd)
+    : [];
+  const stackReservedCount = viewSnapshot
+    ? Math.max(0, Math.min(stackIncluded, stackCapacity) - Math.min(stackDisplayEnd, stackIncluded))
+    : 0;
   const sortedBlocks = useMemo(() => [...blocks].sort((left, right) => left.address - right.address), [blocks]);
   const gcObjectByAddress = useMemo(() => {
     const result = new Map<number, LuaGcObject>();
@@ -1777,37 +1788,20 @@ function App() {
               <span>{activeProto?.name}</span><span>{activeProto?.instructions.length} instructions</span><span>{activeProto?.maxStack} registers</span><span>{activeProto?.numParams} parameters</span>
             </div>
             <div className="disassembly-heading"><span>BP</span><span>PC</span><span>LINE</span><span>WORD</span><span>INSTRUCTION</span></div>
-            <div className="disassembly-flow" style={{ height: `${decodedRows.length * 23}px` }}>
-              <svg className="jump-arcs" aria-label="Control-flow jump arcs" viewBox={`0 0 28 ${Math.max(1, decodedRows.length * 23)}`} preserveAspectRatio="none">
-                <defs><marker id="jump-arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5" fill="none" stroke="currentColor" /></marker></defs>
-                {decodedRows.map((row, index) => {
-                  if (row.branchTarget === undefined) return null;
-                  const targetIndex = decodedRows.findIndex((candidate) => candidate.pc === row.branchTarget);
-                  if (targetIndex < 0) return null;
-                  const y1 = index * 23 + 11;
-                  const y2 = targetIndex * 23 + 11;
-                  const bend = Math.max(8, Math.min(26, Math.abs(y2 - y1) / 3));
-                  const direction = y2 >= y1 ? 1 : -1;
-                  return <path key={`${row.pc}-${row.branchTarget}`}
-                    className={`jump-arc ${row.pc === activePc ? "jump-arc-active" : ""}`}
-                    d={`M 2 ${y1} C ${2 + bend} ${y1}, ${2 + bend} ${y2}, 2 ${y2}`}
-                    markerEnd="url(#jump-arrow)"
-                    aria-label={`Jump from PC ${row.pc} to PC ${row.branchTarget}`}
-                    data-direction={direction}
-                  />;
-                })}
-              </svg>
-            {decodedRows.map((row) => {
-              const bpKey = `${activeProto?.address}:${row.pc}`;
-              const hasBreakpoint = breakpoints.includes(bpKey);
-              return <div key={row.pc} className={`disassembly-row ${row.pc === activePc ? "active-instruction" : ""} ${hoveredSourceLine !== null && row.line === hoveredSourceLine ? "disassembly-source-hover" : ""}`}>
-              <button className={`breakpoint-cell ${hasBreakpoint ? "breakpoint-on" : ""}`} title={`Toggle breakpoint at PC ${row.pc}`} onClick={(event) => { event.stopPropagation(); setBreakpoints((current) => current.includes(bpKey) ? current.filter((key) => key !== bpKey) : [...current, bpKey]); }}>{hasBreakpoint ? "●" : "·"}</button>
-              <button className="disassembly-select" onClick={() => { setSelectedPc(row.pc); onSourceFileChange("lvm.c"); }}>
-                <span>{String(row.pc).padStart(3, "0")}</span><span>{row.line || "—"}</span><span>{row.word.toString(16).padStart(8, "0")}</span><span>{row.decoded.name} {row.decoded.fields.filter((field) => field.name !== "Op").map((field) => field.signed ?? field.value).join(" ")}{row.branchTarget !== undefined ? <em className="branch-target"> → PC {row.branchTarget}</em> : null}{row.annotation ? <em className="instruction-annotation">{row.annotation}</em> : null}</span>
-              </button>
-            </div>;
-            })}
-            </div>
+            <VirtualDisassembly
+              rows={decodedRows}
+              activePc={activePc}
+              protoAddress={activeProto?.address}
+              breakpoints={breakpoints}
+              hoveredLine={hoveredSourceLine}
+              onSelectRow={(pc) => { setSelectedPc(pc); onSourceFileChange("lvm.c"); }}
+              onToggleBreakpoint={(pc) => {
+                const bpKey = `${activeProto?.address}:${pc}`;
+                setBreakpoints((current) => current.includes(bpKey)
+                  ? current.filter((key) => key !== bpKey)
+                  : [...current, bpKey]);
+              }}
+            />
             <details className="proto-metadata">
               <summary>Prototype data · {activeProto?.constants.length ?? 0} constants · {activeProto?.upvalues.length ?? 0} upvalues · {activeProto?.locals.length ?? 0} locals</summary>
               <div className="proto-metadata-grid">
@@ -1940,9 +1934,19 @@ function App() {
               <span>Viewing coroutine @0x{inspectedThread.address.toString(16).padStart(8, "0")}</span>
               <button onClick={() => setInspectedThread(undefined)}>Return to active thread</button>
             </div>}
+            {viewSnapshot && <div className="stack-view-bar stack-window-bar">
+              <span>
+                L-&gt;top {viewSnapshot.stackTopSlot ?? "?"} · ci-&gt;top {viewSnapshot.stackCiTopSlot ?? "?"}
+                {" "}· showing {showReservedStack ? `0..${Math.min(stackIncluded, stackCapacity) - 1}` : `0..${Math.max(0, stackDisplayEnd - 1)}`} of {stackCapacity} slots
+                {viewSnapshot.stackTruncated ? ` · snapshot capped at ${stackIncluded}` : ""}
+              </span>
+              {(stackReservedCount > 0 || showReservedStack) && <button aria-expanded={showReservedStack} onClick={() => setShowReservedStack((value) => !value)}>
+                {showReservedStack ? "Collapse to active window" : `Show reserved stack (${stackReservedCount})`}
+              </button>}
+            </div>}
             <div className="stack-table">
               <div className="table-heading"><span>SLOT</span><span>FRAME / REG</span><span>TAG</span><span>VALUE</span></div>
-              {viewSnapshot?.stack.length ? viewSnapshot.stack.map((slot) => {
+              {viewSnapshot && stackVisibleSlots.length ? stackVisibleSlots.map((slot) => {
                 const openUpvalues = viewSnapshot.openUpvalues.filter((upvalue) => upvalue.slot === slot.slot);
                 const tbc = viewSnapshot.tbc.find((entry) => entry.slot === slot.slot);
                 const callInfo = [...viewSnapshot.callInfos].reverse().find((frame) =>
@@ -1952,7 +1956,9 @@ function App() {
                   ? slot.slot === callInfo.funcSlot
                     ? `func @0x${callInfo.address.toString(16).slice(-5)}`
                     : `R[${slot.slot - callInfo.baseSlot}]`
-                  : `stack / ${slot.slot}`;
+                  : slot.slot >= stackDisplayEnd && showReservedStack
+                    ? `reserved / ${slot.slot}`
+                    : `stack / ${slot.slot}`;
                 const frameProto = callInfo ? protoByAddress.get(callInfo.proto) : undefined;
                 const localName = callInfo && frameProto && slot.slot >= callInfo.baseSlot
                   ? liveLocalName(frameProto, callInfo.pc, slot.slot - callInfo.baseSlot)
@@ -1964,7 +1970,8 @@ function App() {
                     ? " register-write"
                     : selectedRegisterAccess.reads.includes(register) ? " register-read" : ""
                   : "";
-                return <div className={`stack-row ${slot.address === selectedBlock?.address ? "stack-selected" : ""} ${callInfo?.funcSlot === slot.slot ? "stack-frame-start" : ""}${registerAccessClass}`} key={slot.slot}>
+                const reservedClass = slot.slot >= stackDisplayEnd ? " stack-reserved" : "";
+                return <div data-slot={slot.slot} className={`stack-row ${slot.address === selectedBlock?.address ? "stack-selected" : ""} ${callInfo?.funcSlot === slot.slot ? "stack-frame-start" : ""}${registerAccessClass}${reservedClass}`} key={slot.slot}>
                 <span>{String(slot.slot).padStart(3, "0")}</span><span className="stack-location">
                   {slotLabel}{localName ? ` · ${localName}` : ""}
                   {(openUpvalues.length > 0 || tbc) && <small className="stack-wires">
@@ -1997,7 +2004,7 @@ function App() {
               </div>)}
             </div>
             <div className="stack-marker">
-              <span>L-&gt;top · {viewSnapshot ? `${viewSnapshot.stack.length} slots · ${viewSnapshot.frames} frames` : "Not running"}</span>
+              <span>L-&gt;top · {viewSnapshot ? `${viewSnapshot.stack.length} snapshot slots · capacity ${stackCapacity} · ${viewSnapshot.frames} frames` : "Not running"}</span>
               <span>{viewSnapshot ? `${viewSnapshot.openUpvalues.length} open UpVal · ${viewSnapshot.tbc.filter((entry) => !entry.dummy).length} TBC` : ""}</span>
             </div>
           </>}

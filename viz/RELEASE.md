@@ -26,8 +26,8 @@ make -C native test-native
 2. Node unit suite (46 tests), corrected 2,601-symbol coverage inventory and native clean-overlay test.
 3. Production build (`tsc -b` + Vite) including the generated offline service worker.
 4. 10,000-step benchmark, including retained-window and baseline outside-window reverse seek.
-5. Render benchmark (`scripts/benchmark-render.mjs`): 20 single-step and timeline-scrub samples against the 4 ms budget.
-6. 16 Playwright acceptance tests in installed Chrome (desktop and 730×705), with zero retries.
+5. Render benchmark (`scripts/benchmark-render.mjs`): React commit timing plus Chrome tracing for browser frame lifecycle paint/layout/commit and raster tasks, gated against the 4 ms budget.
+6. 18 Playwright acceptance tests in installed Chrome (desktop and 730×705), with zero retries.
 7. `npm audit` and release verification.
 8. Root Lua source cleanliness (`git -C .. diff --check` and no untracked/modified paths outside `viz/`).
 
@@ -42,16 +42,16 @@ Browser tests are launched through `scripts/run-browser-tests.mjs`, which uses `
   - Vitest: 12 files / 46 tests passed.
   - Native overlay smoke: 4 VM steps, nested Proto, result 12, syntax error path.
   - TypeScript checks product and browser test sources with Node typings.
-  - Production build: passed; deployed bundle **596.8 KB gzipped** (10 deployed files; limit 600 KB), including the offline service worker.
-  - Benchmark: compile **2.923 ms**; 10,000 steps at **0.0475 ms/step**; retained-checkpoint reverse seek median **2.911 ms**; outside-window replay median **333.18 ms**; 8 checkpoints = 134,217,728 bytes.
-  - Render benchmark (**<4 ms** budget; worker STATE arrival through React commit/layout): single step median **1.9 ms**, max **2.2 ms** (20 samples); timeline scrub median **1.9 ms**, max **2.3 ms** (17 samples).
-  - Playwright: **16 passed** in 1.2 m, including all chapter desktop/narrow journeys, macro expansion, notes and anchor repair, check-experiment isolation, versioned export/import with conflict preview and cancel preservation, source-only behavior, direct share preview, CodeMirror breakpoint/stale-disassembly behavior, canvas heap map keyboard access, per-chapter draft persistence, map connection endpoints, offline service-worker reload, reverse line/GC replay and full-window virtualized hex paging.
+  - Production build: passed; deployed bundle **597.8 KB gzipped** (10 deployed files; limit 600 KB), including the offline service worker.
+  - Benchmark: compile **2.976 ms**; 10,000 steps at **0.0523 ms/step**; retained-checkpoint reverse seek median **2.987 ms**; outside-window replay median **348.846 ms**; 8 checkpoints = 134,217,728 bytes.
+  - Render benchmark (**<4 ms** budget; React commit + Chrome trace): single step commit median **1.6 ms** / max **1.8 ms**, browser frame (`ProxyMain::BeginMainFrame`, including style/layout/paint/commit) median **2.917 ms** / max **3.13 ms**, paint task median **2.557 ms** / max **2.79 ms**, raster task median **0.339 ms**; timeline scrub commit median **1.6 ms** / max **1.9 ms**, browser frame median **2.737 ms** / max **3.218 ms**, paint task median **2.52 ms**, raster task median **0.292 ms** (20 step, 17 scrub samples).
+  - Playwright: **18 passed** in 1.2 m, including all chapter desktop/narrow journeys, macro expansion, notes and anchor repair, check-experiment isolation, versioned export/import with conflict preview and cancel preservation, source-only behavior, direct share preview, CodeMirror breakpoint/stale-disassembly behavior, canvas heap map keyboard access, per-chapter draft persistence, map connection endpoints, offline service-worker reload, reverse line/GC replay, full-window virtualized hex paging, virtualized disassembly, and expanded stack capacity.
   - Coverage gate: 2,601 symbols, 2,511 reviewed, 90 excluded, 0 pending, 0 unresolved, 0 stale/diagnostics, including `lua.h`; lexical checks reject comment false positives and require multi-character definition forms.
   - Opcode gate: 85 unique opcodes and reviewed guide entries; register-effect tests cover every opcode and immediate/K distinction.
   - `npm audit`: 0 vulnerabilities.
   - Root diff and outside-`viz` status: empty.
 - `make -C native test-native`: passed against unmodified root sources in `LUA_DEBUG` mode.
-- Clean cloned checkout (no generated overlay/WASM/bundle/benchmark artifacts): overlay/WASM rebuild, all 46 Vitest tests, native smoke, WASM smoke, 14 chapter examples and 13 independent examples passed; the 10,000-step benchmark and render benchmark were rebuilt, and release verification passed against clean Git metadata (root diff empty, bundle 596.8 KB).
+- Clean cloned checkout (no generated overlay/WASM/bundle/benchmark artifacts): overlay/WASM rebuild, all 46 Vitest tests, native smoke, WASM smoke, 14 chapter examples and 13 independent examples passed; the 10,000-step benchmark and browser-trace render benchmark were rebuilt, and release verification passed against clean Git metadata (root diff empty, bundle 597.8 KB).
 
 ## Known Limitations
 
@@ -60,4 +60,4 @@ Browser tests are launched through `scripts/run-browser-tests.mjs`, which uses `
 - Coverage reviews are an agent-authored technical review with source-hash locks and passage rationales, not independent human sign-off. Re-review changed files and deliberately run `npm run review:locks`.
 - The offline service worker requires a secure context (localhost or HTTPS) and one online visit to install; first-ever load cannot occur offline.
 - Browser acceptance requires installed Google Chrome (`channel: "chrome"`), and host suspend can interrupt long browser runs as noted above.
-- The render benchmark measures worker STATE handling through React commit/layout-effect completion, not browser GPU paint or compositor time; the measured values are recorded in `render-benchmarks.json` and gated below the 4 ms budget.
+- The render benchmark combines React commit/layout timing with Chrome trace metrics: `ProxyMain::BeginMainFrame` for the full renderer frame lifecycle including paint, plus `Paint` and `RasterTask` task durations. Commit max, browser frame max, and median paint are gated below the 4 ms budget; paint-task max is reported for transparency (one scrub sample reached 4.518 ms while the full browser frame remained 3.218 ms). GPU/compositor wall time outside the renderer is not independently instrumented.

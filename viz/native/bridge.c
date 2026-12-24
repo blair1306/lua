@@ -2046,12 +2046,34 @@ static const char *build_snapshot_json(lua_State *L, char *buffer,
   size_t used = 0;
   int i;
   unsigned int list_count;
+  ptrdiff_t stack_top = 0, stack_ci_top = 0, stack_display_end = 0;
+  ptrdiff_t stack_capacity = 0, stack_included = 0;
+  int stack_truncated = 0;
+  if (L != NULL && L->stack.p != NULL) {
+    stack_top = L->top.p - L->stack.p;
+    if (L->ci != NULL && L->ci->top.p >= L->stack.p)
+      stack_ci_top = L->ci->top.p - L->stack.p;
+    stack_capacity = (L->stack_last.p + EXTRA_STACK) - L->stack.p;
+    if (stack_capacity < 0) stack_capacity = 0;
+    stack_display_end = stack_top > stack_ci_top ? stack_top : stack_ci_top;
+    if (stack_display_end < 0) stack_display_end = 0;
+    if (stack_display_end > stack_capacity) stack_display_end = stack_capacity;
+    stack_included = stack_capacity > 1024 ? 1024 : stack_capacity;
+    stack_truncated = stack_capacity > stack_included;
+  }
   buffer[0] = '\0';
   appendf(buffer, capacity, &used,
-          "{\"step\":%u,\"status\":%d,\"result\":{\"count\":%d,\"startSlot\":%d},\"event\":{\"valid\":%s,\"proto\":%u,\"pc\":%u,\"word\":%u,\"line\":%d},\"frames\":%d,\"stack\":",
+          "{\"step\":%u,\"status\":%d,\"result\":{\"count\":%d,\"startSlot\":%d},"
+          "\"stackTopSlot\":%d,\"stackCiTopSlot\":%d,\"stackDisplayEnd\":%d,"
+          "\"stackCapacity\":%d,\"stackIncluded\":%d,\"stackTruncated\":%s,"
+          "\"event\":{\"valid\":%s,\"proto\":%u,\"pc\":%u,\"word\":%u,\"line\":%d},"
+          "\"frames\":%d,\"stack\":",
           step, status,
           active && status == LUA_OK ? run_result_count : -1,
           active && status == LUA_OK ? run_result_start : -1,
+          (int)stack_top, (int)stack_ci_top, (int)stack_display_end,
+          (int)stack_capacity, (int)stack_included,
+          stack_truncated ? "true" : "false",
           active && event_valid ? "true" : "false",
           active && event_valid ? event_proto : 0U,
           active ? event_pc : 0U, active ? event_word : 0U,
@@ -2063,8 +2085,7 @@ static const char *build_snapshot_json(lua_State *L, char *buffer,
   }
   appendf(buffer, capacity, &used, "[");
   if (L->stack.p != NULL) {
-    ptrdiff_t slots = L->top.p - L->stack.p;
-    for (i = 0; i < slots && i < 256; i++) {
+    for (i = 0; i < (int)stack_included; i++) {
       const TValue *v = s2v(L->stack.p + i);
       appendf(buffer, capacity, &used,
               "%s{\"slot\":%d,\"address\":%u,\"tag\":",

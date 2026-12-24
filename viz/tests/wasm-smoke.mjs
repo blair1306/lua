@@ -79,6 +79,15 @@ const snapshot = JSON.parse(module.UTF8ToString(module._viz_get_snapshot()));
 assert.ok(Array.isArray(snapshot.callInfos) && snapshot.callInfos.length > 0,
   "snapshots always include CallInfo boundaries");
 assert.ok(snapshot.stack.some((slot) => slot.value === 42), "returned value is visible in the Lua stack");
+assert.ok(Number.isInteger(snapshot.stackDisplayEnd) && Number.isInteger(snapshot.stackCapacity) &&
+  snapshot.stackDisplayEnd === Math.max(snapshot.stackTopSlot, snapshot.stackCiTopSlot) &&
+  snapshot.stackDisplayEnd <= snapshot.stackCapacity,
+  "snapshot reports L->top, active ci->top, max display window, and full capacity including EXTRA_STACK");
+assert.ok(snapshot.stack.length === Math.min(snapshot.stackCapacity, 1024) &&
+  snapshot.stack.length >= snapshot.stackDisplayEnd,
+  "snapshot exposes the required stack window through max(L->top, ci->top) and reserved storage for expansion");
+assert.equal(snapshot.stack.at(-1)?.slot, snapshot.stack.length - 1,
+  "snapshot stack rows cover the complete included index range");
 const registryValue = JSON.parse(module.UTF8ToString(module._viz_index_json(-1073742823)));
 assert.equal(registryValue.valid, true, "C API index resolver accepts LUA_REGISTRYINDEX");
 assert.equal(registryValue.value?.tag, "table", "C API index resolver decodes the live registry table");

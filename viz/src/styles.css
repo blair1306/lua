@@ -939,3 +939,13 @@ button { cursor: pointer; }
 .hex-bytes b.hex-pending { color: #8a8a84; background: #f6f6f3; cursor: default; }
 .hex-bytes b.hex-out-of-bounds { color: #b7b7b0; cursor: default; }
 .hex-ascii-pending { opacity: .55; }
+
+/* Windowed disassembly grid */
+.disassembly-flow { position: relative; overflow: auto; max-height: 340px; min-height: 92px; }
+.disassembly-spacer { position: relative; width: 100%; }
+.disassembly-virtual-row { position: absolute; top: 0; left: 0; right: 0; height: 23px; min-height: 23px; will-change: transform; }
+.disassembly-flow .disassembly-virtual-row { position: absolute; }
+.stack-window-bar { flex-wrap: wrap; }
+.stack-window-bar button { white-space: nowrap; }
+.stack-row.stack-reserved { color: #8a8a84; background: #fafaf8; }
+.stack-row.stack-reserved .value-link { color: #8b8b84; }

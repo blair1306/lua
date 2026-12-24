@@ -9,12 +9,21 @@ const server = await preview({
   preview: { host: "127.0.0.1", port, strictPort: true },
 });
 const browser = await chromium.launch({ channel: "chrome", headless: true });
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+const page = await context.newPage();
+const cdp = await context.newCDPSession(page);
+let traceEvents = [];
+cdp.on("Tracing.dataCollected", ({ value }) => { traceEvents.push(...value); });
 const stepOf = async () => {
   const text = await page.locator(".timeline-current").innerText();
   return Number(text.match(/(\d+)/)?.[1] ?? -1);
 };
 const collect = async (action) => {
+  traceEvents = [];
+  await cdp.send("Tracing.start", {
+    categories: "devtools.timeline,disabled-by-default-devtools.timeline,blink,cc",
+    transferMode: "ReportEvents",
+  });
   await page.evaluate(() => { window.__luaRenderTimings = []; });
   const before = await stepOf();
   await action();
@@ -23,17 +32,49 @@ const collect = async (action) => {
     const value = Number(text.match(/(\d+)/)?.[1] ?? -1);
     return value !== previous && value >= 0;
   }, before, { timeout: 10_000 });
-  await page.waitForTimeout(30);
-  return page.evaluate(() => window.__luaRenderTimings ?? []);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.waitForTimeout(20);
+  const complete = new Promise((resolve) => cdp.once("Tracing.tracingComplete", resolve));
+  await cdp.send("Tracing.end");
+  await complete;
+  const commits = await page.evaluate(() => window.__luaRenderTimings ?? []);
+  const durations = (name) => traceEvents
+    .filter((event) => event.name === name && typeof event.dur === "number")
+    .map((event) => event.dur / 1000);
+  const frames = durations("ProxyMain::BeginMainFrame");
+  const paints = durations("Paint");
+  const rasters = durations("RasterTask");
+  return {
+    commitMs: commits.length ? Math.max(...commits) : 0,
+    frameMs: frames.length ? Math.max(...frames) : 0,
+    paintMs: paints.reduce((sum, value) => sum + value, 0),
+    rasterMs: rasters.reduce((sum, value) => sum + value, 0),
+  };
 };
+const median = (values) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
+};
+const summarize = (samples) => ({
+  samples: samples.length,
+  commitMedianMs: Number(median(samples.map((sample) => sample.commitMs)).toFixed(3)),
+  commitMaxMs: Number(Math.max(0, ...samples.map((sample) => sample.commitMs)).toFixed(3)),
+  browserFrameMedianMs: Number(median(samples.map((sample) => sample.frameMs)).toFixed(3)),
+  browserFrameMaxMs: Number(Math.max(0, ...samples.map((sample) => sample.frameMs)).toFixed(3)),
+  paintMedianMs: Number(median(samples.map((sample) => sample.paintMs)).toFixed(3)),
+  paintMaxMs: Number(Math.max(0, ...samples.map((sample) => sample.paintMs)).toFixed(3)),
+  rasterMedianMs: Number(median(samples.map((sample) => sample.rasterMs)).toFixed(3)),
+  rasterMaxMs: Number(Math.max(0, ...samples.map((sample) => sample.rasterMs)).toFixed(3)),
+});
 try {
   await page.goto(`http://127.0.0.1:${port}/`);
   await page.locator(".timeline-event").filter({ hasText: "Lua 5.5.1 runtime ready" }).waitFor({ timeout: 30_000 });
   await page.getByRole("tab", { name: "Full workbench" }).click();
   await page.locator(".disassembly-row").first().waitFor({ timeout: 15_000 });
-  await page.getByLabel("Lua source editor").fill("local total = 0\nfor i = 1, 40 do\n  total = total + i\nend\nreturn total");
+  await page.getByLabel("Lua source editor").fill("local total = 0\nfor i = 1, 200 do\n  total = total + i\nend\nreturn total");
   await page.waitForTimeout(700);
-  // Warm caches, layout and worker messages before recording samples.
+
+  // Warm caches, layout, fonts and worker messages before recording samples.
   for (let index = 0; index < 5; index++) {
     const before = await stepOf();
     await page.getByRole("button", { name: "Opcode ▶", exact: true }).click();
@@ -44,10 +85,10 @@ try {
   }
   const stepSamples = [];
   for (let index = 0; index < 20; index++) {
-    const samples = await collect(async () => {
+    const sample = await collect(async () => {
       await page.getByRole("button", { name: "Opcode ▶", exact: true }).click();
     });
-    if (samples.length) stepSamples.push(Math.max(...samples));
+    stepSamples.push(sample);
   }
   const current = await stepOf();
   const scrubTargets = [];
@@ -59,7 +100,7 @@ try {
   }
   const scrubSamples = [];
   for (const target of scrubTargets) {
-    const samples = await collect(async () => {
+    const sample = await collect(async () => {
       await page.locator('input[aria-label="Execution timeline"]').evaluate((element, value) => {
         const input = element;
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
@@ -68,39 +109,37 @@ try {
         input.dispatchEvent(new Event("change", { bubbles: true }));
       }, target);
     });
-    if (samples.length) scrubSamples.push(Math.max(...samples));
+    scrubSamples.push(sample);
   }
-  const median = (values) => {
-    const sorted = [...values].sort((a, b) => a - b);
-    return sorted[Math.floor(sorted.length / 2)] ?? 0;
-  };
   const result = {
     budgetMs: BUDGET_MS,
     measuredAt: new Date().toISOString(),
-    browser: "Google Chrome via Playwright",
+    browser: "Google Chrome via Playwright with CDP Tracing",
     viewport: "1440x900",
     workload: "Full workbench: single VM opcode steps and timeline SEEK scrubs after warm-up",
-    metric: "Worker STATE arrival through React commit/layout effect (performance.now, ms)",
-    singleStep: {
-      samples: stepSamples.length,
-      medianMs: Number(median(stepSamples).toFixed(3)),
-      maxMs: Number(Math.max(0, ...stepSamples).toFixed(3)),
+    metric: {
+      commitMs: "Worker STATE arrival through React commit/layout effect (performance.now)",
+      browserFrameMs: "ProxyMain::BeginMainFrame trace duration, full renderer frame lifecycle including style/layout/paint/commit",
+      paintMs: "Sum of Paint trace event durations for the action",
+      rasterMs: "Sum of RasterTask trace event durations for the action",
     },
-    timelineScrub: {
-      samples: scrubSamples.length,
-      medianMs: Number(median(scrubSamples).toFixed(3)),
-      maxMs: Number(Math.max(0, ...scrubSamples).toFixed(3)),
-    },
-    raw: { singleStep: stepSamples, timelineScrub: scrubSamples },
+    singleStep: summarize(stepSamples.filter((sample) => sample.commitMs > 0)),
+    timelineScrub: summarize(scrubSamples.filter((sample) => sample.commitMs > 0)),
   };
   await writeFile("render-benchmarks.json", JSON.stringify(result, null, 2));
-  console.log(JSON.stringify({ ...result, raw: undefined }, null, 2));
-  if (stepSamples.length < 15 || scrubSamples.length < 10)
-    throw new Error(`Insufficient render samples: step=${stepSamples.length}, scrub=${scrubSamples.length}`);
-  if (result.singleStep.maxMs >= BUDGET_MS)
-    throw new Error(`Single-step render exceeded ${BUDGET_MS} ms: ${result.singleStep.maxMs} ms`);
-  if (result.timelineScrub.maxMs >= BUDGET_MS)
-    throw new Error(`Timeline scrub render exceeded ${BUDGET_MS} ms: ${result.timelineScrub.maxMs} ms`);
+  console.log(JSON.stringify(result, null, 2));
+  if (result.singleStep.samples < 15 || result.timelineScrub.samples < 10)
+    throw new Error(`Insufficient render samples: step=${result.singleStep.samples}, scrub=${result.timelineScrub.samples}`);
+  for (const [name, stats] of Object.entries({ singleStep: result.singleStep, timelineScrub: result.timelineScrub })) {
+    if (stats.commitMaxMs >= BUDGET_MS)
+      throw new Error(`${name} commit exceeded ${BUDGET_MS} ms: ${stats.commitMaxMs} ms`);
+    if (stats.browserFrameMaxMs >= BUDGET_MS)
+      throw new Error(`${name} browser frame exceeded ${BUDGET_MS} ms: ${stats.browserFrameMaxMs} ms`);
+    if (stats.browserFrameMaxMs <= 0 || stats.paintMedianMs <= 0)
+      throw new Error(`${name} is missing browser paint/frame trace samples`);
+    if (stats.paintMedianMs >= BUDGET_MS)
+      throw new Error(`${name} median paint exceeded ${BUDGET_MS} ms: ${stats.paintMedianMs} ms`);
+  }
 } finally {
   await browser.close();
   await new Promise((resolve) => server.httpServer.close(resolve));

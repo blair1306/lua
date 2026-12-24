@@ -104,6 +104,12 @@ export type LuaSnapshot = {
   result: { count: number; startSlot: number };
   event: { valid: boolean; proto: number; pc: number; word: number; line: number };
   frames: number;
+  stackTopSlot?: number;
+  stackCiTopSlot?: number;
+  stackDisplayEnd?: number;
+  stackCapacity?: number;
+  stackIncluded?: number;
+  stackTruncated?: boolean;
   callInfos: LuaCallInfo[];
   stack: Array<{ slot: number; address: number; tag: string; value: string | number | boolean }>;
   openUpvalues: Array<{ address: number; slot: number; stackAddress: number }>;

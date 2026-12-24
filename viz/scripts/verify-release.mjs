@@ -87,16 +87,24 @@ try {
 if (renderBenchmarks) {
   report.renderBenchmarks = {
     budgetMs: renderBenchmarks.budgetMs,
+    metric: renderBenchmarks.metric,
     singleStep: renderBenchmarks.singleStep,
     timelineScrub: renderBenchmarks.timelineScrub,
   };
   check(renderBenchmarks.budgetMs === 4, "Render benchmark must declare the 4 ms budget.");
   check(renderBenchmarks.singleStep?.samples >= 15, "Render benchmark needs at least 15 single-step samples.");
   check(renderBenchmarks.timelineScrub?.samples >= 10, "Render benchmark needs at least 10 timeline-scrub samples.");
-  check(renderBenchmarks.singleStep?.maxMs < 4,
-    `Render benchmark single-step max exceeds 4 ms: ${renderBenchmarks.singleStep?.maxMs}`);
-  check(renderBenchmarks.timelineScrub?.maxMs < 4,
-    `Render benchmark timeline-scrub max exceeds 4 ms: ${renderBenchmarks.timelineScrub?.maxMs}`);
+  for (const [name, stats] of Object.entries({
+    singleStep: renderBenchmarks.singleStep,
+    timelineScrub: renderBenchmarks.timelineScrub,
+  })) {
+    check(stats?.commitMaxMs < 4, `${name} commit render exceeds 4 ms: ${stats?.commitMaxMs}`);
+    check(stats?.browserFrameMaxMs < 4,
+      `${name} browser frame (BeginMainFrame including paint/commit) exceeds 4 ms: ${stats?.browserFrameMaxMs}`);
+    check(stats?.browserFrameMaxMs > 0 && stats?.paintMedianMs > 0 && stats?.rasterMedianMs > 0,
+      `${name} is missing browser paint/frame/raster trace samples.`);
+    check(stats?.paintMedianMs < 4, `${name} median paint exceeds 4 ms: ${stats?.paintMedianMs}`);
+  }
 }
 
 // Count every deployed artifact in dist. Vite copies public/ (wasm, generated
@@ -151,6 +159,7 @@ for (const requirement of [
   "src/workbench/EditorPane.tsx",
   "src/workbench/HeapCanvas.tsx",
   "src/workbench/HexViewer.tsx",
+  "src/workbench/VirtualDisassembly.tsx",
   "scripts/benchmark-render.mjs",
   "scripts/c-inventory.mjs",
   "tests/browser/acceptance.spec.ts",

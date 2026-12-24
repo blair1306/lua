@@ -465,6 +465,63 @@ test("hex viewer virtualizes the full WASM memory window beyond the focused read
   await expect(page.locator(".hex-meta")).toContainText(/selected @0x[0-9a-f]{7,8}/);
 });
 
+test("virtualized disassembly renders only windowed rows and scrolls to far opcodes", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
+  const body = Array.from({ length: 260 }, () => "  x = x + y").join("\n");
+  await page.getByLabel("Lua source editor").fill(`local x = 0\nlocal y = 1\n${body}\nreturn x`);
+  await page.waitForFunction(() => {
+    const text = document.querySelector(".proto-summary")?.textContent ?? "";
+    const match = text.match(/(\d+) instructions/);
+    return Boolean(match && Number(match[1]) > 300);
+  }, undefined, { timeout: 15_000 });
+  await page.waitForTimeout(100);
+  const summary = await page.locator(".proto-summary").innerText();
+  const total = Number(summary.match(/(\d+) instructions/)?.[1] ?? 0);
+  expect(total).toBeGreaterThan(300);
+  const rowCount = await page.locator(".disassembly-row").count();
+  expect(rowCount).toBeGreaterThan(5);
+  expect(rowCount).toBeLessThan(80);
+  expect(rowCount).toBeLessThan(total);
+  const flow = page.getByLabel("Virtualized disassembly grid");
+  const metrics = await flow.evaluate((element) => ({ scrollHeight: element.scrollHeight, clientHeight: element.clientHeight }));
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  await flow.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    element.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await expect.poll(async () => Math.max(...await page.locator(".disassembly-row").evaluateAll((rows) =>
+    rows.map((row) => Number(row.getAttribute("data-pc") ?? -1)))), { timeout: 10_000 }).toBeGreaterThan(total - 30);
+  expect(await page.locator(".disassembly-row").count()).toBeLessThan(80);
+});
+
+test("unified stack shows max(top, ci.top) and expands to reserved stack capacity", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await expect(page.locator(".stack-window-bar")).toContainText("L->top", { timeout: 15_000 });
+  await expect(page.locator(".stack-window-bar")).toContainText("ci->top");
+  const bar = await page.locator(".stack-window-bar").innerText();
+  const capacity = Number(bar.match(/of (\d+) slots/)?.[1] ?? 0);
+  expect(capacity).toBeGreaterThan(20);
+  const initialRows = await page.locator(".stack-row").count();
+  expect(initialRows).toBeGreaterThan(0);
+  await page.getByRole("button", { name: /Show reserved stack/ }).click();
+  await expect(page.locator(".stack-row.stack-reserved").first()).toBeVisible();
+  const expandedRows = await page.locator(".stack-row").count();
+  expect(expandedRows).toBeGreaterThan(initialRows);
+  expect(expandedRows).toBe(Math.min(capacity, 1024));
+  const lastSlot = Math.max(...await page.locator(".stack-table .stack-row").evaluateAll((rows) =>
+    rows.map((row) => Number(row.getAttribute("data-slot") ?? -1))));
+  expect(lastSlot).toBe(Math.min(capacity, 1024) - 1);
+  await page.getByRole("button", { name: "Collapse to active window" }).click();
+  await expect(page.locator(".stack-row")).toHaveCount(initialRows);
+  await expect(page.locator(".stack-row.stack-reserved")).toHaveCount(0);
+});
+
 test("narrow 730x705 guided layout keeps lesson controls reachable without horizontal overflow", async ({ page }) => {
   await page.setViewportSize({ width: 730, height: 705 });
   await page.goto("/");
