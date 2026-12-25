@@ -166,7 +166,7 @@ These interactions must work with Guide and Reference closed. All names, relatio
 - **Why `emcc`**: Lua's protected execution (`ldo.c` `luaD_rawrunprotected` via `LUAI_TRY` / `LUAI_THROW`) requires working `setjmp`/`longjmp` across C call frames, which Emscripten supports cleanly in WASM.
 - **Flags**:
   ```text
-  -O2 -std=gnu99 -DLUAVIZ=1
+  -Oz -std=gnu99 -DLUAVIZ=1
   -I viz/native -I viz/native/build/src
   -s WASM=1
   -s MODULARIZE=1 -s EXPORT_ES6=1

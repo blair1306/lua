@@ -272,6 +272,105 @@ async function createWorkerHarness() {
   return { send, waitFor, request, requestState, cleanup };
 }
 
+async function testWorkerMicroPosition() {
+  const harness = await createWorkerHarness();
+  try {
+    const ready = await harness.request({ type: "INIT" }, (message) => message.type === "READY");
+    assert.equal(ready.type, "READY");
+    const requestState = async (message) => {
+      const state = await harness.request(message,
+        (item) => item.type === "STATE" || item.type === "ENGINE_ERROR");
+      assert.equal(state.type, "STATE", state.message);
+      assert.equal(typeof state.microPosition, "number", `${message.type} reports microPosition`);
+      assert.ok(Number.isInteger(state.microPosition) && state.microPosition >= 0,
+        "microPosition is a non-negative hook coordinate");
+      return state;
+    };
+    const maxRuntimeHook = (state) => state.traces.reduce(
+      (maximum, trace) => Math.max(maximum, trace.runtimeHook ?? 0), 0);
+
+    let state = await requestState({
+      type: "LOAD", code: "local a = 10\nlocal b = 20\nreturn a + b",
+    });
+    assert.equal(state.microPosition, 0, "compile hooks do not advance microPosition");
+    assert.ok(state.traces.length > 0, "compile emits traces");
+    assert.ok(state.traces.every((trace) => (trace.runtimeHook ?? 0) === 0),
+      "compile traces report runtimeHook 0");
+    assert.equal(maxRuntimeHook(state), 0, "compile events are excluded from the hook coordinate");
+
+    const positions = [];
+    const steps = [];
+    for (let index = 0; index < 3; index++) {
+      state = await requestState({ type: "STEP", direction: 1 });
+      assert.equal(state.snapshot.status, 1);
+      assert.ok(state.microPosition > (positions.at(-1) ?? 0),
+        "microPosition advances with executed runtime hooks");
+      assert.equal(state.microPosition, maxRuntimeHook(state),
+        "microPosition matches the newest runtime hook after STEP");
+      positions.push(state.microPosition);
+      steps.push(state.snapshot.step);
+    }
+    assert.ok(steps.at(-1) > steps[0], "several instructions stepped");
+    const pausedPosition = state.microPosition;
+    const pausedStep = state.snapshot.step;
+
+    state = await requestState({ type: "MICRO_SEEK", target: pausedPosition + 1 });
+    assert.equal(state.microTarget, pausedPosition + 1);
+    assert.equal(state.microHit, true);
+    assert.equal(state.microPosition, pausedPosition + 1,
+      "microPosition reports the stopped hook after micro replay");
+    assert.equal(maxRuntimeHook(state), pausedPosition + 1,
+      "seeking to microPosition+1 stops at the next runtime hook");
+    assert.equal(state.transition?.kind, "micro");
+    const forwardPosition = state.microPosition;
+
+    state = await requestState({ type: "MICRO_SEEK", target: forwardPosition - 1 });
+    assert.equal(state.microTarget, forwardPosition - 1);
+    assert.equal(state.microHit, true);
+    assert.equal(state.microPosition, forwardPosition - 1,
+      "seeking to microPosition-1 goes back one runtime hook");
+    assert.equal(maxRuntimeHook(state), forwardPosition - 1);
+    assert.ok(state.snapshot.step <= pausedStep, "backward micro seek returns to the earlier paused state");
+
+    state = await requestState({ type: "SEEK", step: steps[0] });
+    assert.equal(state.snapshot.step, steps[0]);
+    assert.equal(state.microPosition, positions[0],
+      "backtracking restores the earlier state's microPosition");
+    state = await requestState({ type: "STEP", direction: -1 });
+    assert.equal(state.snapshot.step, 0);
+    assert.equal(state.microPosition, 0, "backward STEP restores the baseline hook coordinate");
+    state = await requestState({ type: "SEEK", step: pausedStep });
+    assert.equal(state.snapshot.step, pausedStep);
+    assert.equal(state.microPosition, pausedPosition,
+      "replaying forward restore lands on the same hook coordinate");
+
+    state = await requestState({
+      type: "LOAD", code: "local total = 0\nfor i = 1, 20 do total = total + i end\nreturn total",
+    });
+    state = await requestState({ type: "STEP", direction: 1 });
+    let previousPosition = state.microPosition;
+    assert.ok(previousPosition > 0, "first STEP advances microPosition");
+    state = await requestState({ type: "NEXT_LINE", direction: 1 });
+    assert.equal(state.transition?.kind, "line");
+    assert.ok(state.microPosition > previousPosition, "line step advances microPosition");
+    previousPosition = state.microPosition;
+    state = await requestState({ type: "RUN_CHUNK", count: 2 });
+    assert.equal(state.transition?.kind, "run");
+    assert.ok(state.microPosition > previousPosition, "run step advances microPosition");
+    previousPosition = state.microPosition;
+    state = await requestState({ type: "GC_STEP", direction: 1 });
+    assert.equal(state.transition?.kind, "gc");
+    assert.ok(state.microPosition >= previousPosition, "GC step reports restored hook coordinate");
+    previousPosition = state.microPosition;
+    state = await requestState({ type: "GC_STEP", direction: -1 });
+    assert.equal(state.transition?.kind, "gc");
+    assert.ok(state.microPosition >= 0 && state.microPosition <= previousPosition,
+      "reverse GC reports the restored hook coordinate");
+  } finally {
+    await harness.cleanup();
+  }
+}
+
 async function testWorkerRuntime() {
   const harness = await createWorkerHarness();
   try {
@@ -538,5 +637,6 @@ return weak`);
 
 await testDirectTransitions();
 await testAddressReuseIdentity();
+await testWorkerMicroPosition();
 await testWorkerRuntime();
 console.log("Runtime transition, inspection, history, watch and GC evidence tests passed");

@@ -1,0 +1,72 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function waitReady(page: Page) {
+  await page.goto("/");
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.waitForFunction(() => document.querySelectorAll(".disassembly-row").length > 0, undefined, { timeout: 15_000 });
+}
+
+async function stepNumber(page: Page) {
+  return Number((await page.locator(".timeline-current").innerText()).match(/(\d+)/)?.[1] ?? -1);
+}
+
+test("captured event stepping stays relative and invalid programs ignore run shortcuts", async ({ page }) => {
+  test.setTimeout(90_000);
+  await waitReady(page);
+  const forward = page.getByRole("button", { name: "Step forward", exact: true });
+  await forward.click();
+  await expect.poll(() => stepNumber(page)).toBe(1);
+
+  await page.keyboard.press("m");
+  await expect(page.locator(".timeline-event")).toContainText(/C micro-step (\d+)/, { timeout: 15_000 });
+  const forwardMessage = await page.locator(".timeline-event").innerText();
+  const forwardHook = Number(forwardMessage.match(/C micro-step (\d+)/)?.[1] ?? 0);
+  expect(forwardHook).toBeGreaterThan(0);
+  expect(await stepNumber(page)).toBeGreaterThan(0);
+
+  await page.keyboard.press("b");
+  await expect.poll(async () => {
+    const message = await page.locator(".timeline-event").innerText();
+    return Number(message.match(/C micro-step (\d+)/)?.[1] ?? 0);
+  }, { timeout: 15_000 }).toBe(forwardHook - 1);
+  expect(await stepNumber(page)).toBeGreaterThan(0);
+
+  const editor = page.getByLabel("Lua source editor");
+  await editor.fill("local =");
+  await expect(page.locator(".compile-diagnostic")).toContainText("Compile error", { timeout: 10_000 });
+  const stalled = await stepNumber(page);
+  await page.locator(".timeline-current").click();
+  await page.keyboard.press("Space");
+  await page.waitForTimeout(400);
+  expect(await stepNumber(page)).toBe(stalled);
+  await page.keyboard.press("F10");
+  await page.waitForTimeout(300);
+  expect(await stepNumber(page)).toBe(stalled);
+  await expect(page.getByRole("button", { name: "Run", exact: true })).toBeDisabled();
+
+  await editor.fill("return 42");
+  await expect(page.locator(".compile-diagnostic")).toHaveCount(0, { timeout: 10_000 });
+  await page.waitForTimeout(700);
+  await page.locator(".timeline-current").click();
+  const before = await stepNumber(page);
+  await page.keyboard.press("F10");
+  await expect.poll(() => stepNumber(page)).toBe(before + 1);
+});
+
+test("saved replay target restores text at step zero and seeks only on explicit replay", async ({ page }) => {
+  test.setTimeout(90_000);
+  await waitReady(page);
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await expect.poll(() => stepNumber(page)).toBe(2);
+  await page.waitForTimeout(700);
+  await page.reload();
+  await expect(page.locator(".machine-v2-machine")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".replay-banner")).toContainText("Saved replay target");
+  await expect(page.locator(".replay-banner")).toContainText("step 2");
+  await expect(page.locator(".timeline-current")).toHaveText("Step 00000");
+  await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", /local a = \{ x = 42 \}/);
+  await page.locator(".replay-banner").getByRole("button", { name: "Replay to step 2" }).click();
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBe(2);
+  await expect(page.locator(".replay-banner")).toHaveCount(0);
+});

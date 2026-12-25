@@ -1245,6 +1245,104 @@ export type EventFilter = {
   query?: string;
 };
 
+/**
+ * Stable event kind taxonomy. Every canonical option value is also the exact
+ * label users see in the Events list (`category.name`, via eventKindLabel);
+ * eventKindOptionLabel documents that identity mapping.
+ *
+ * The list combines the trace labels emitted by the Lua overlay/bridge with
+ * the worker's history-kind aliases ("call", "return", "metamethod", "gc",
+ * "weak-clear", ...). Keeping the full taxonomy independent of the current
+ * trace window means categories such as tail calls, coroutine transfers,
+ * errors, upvalues, metamethods, resizes, barriers and finalizers remain
+ * selectable even when no matching event is currently retained.
+ */
+const CANONICAL_EVENT_KIND_VALUES = [
+  "alloc.alloc",
+  "alloc.free",
+  "alloc.realloc",
+  "call",
+  "call.pop-frame",
+  "call.push-frame",
+  "call.tail-call",
+  "collision",
+  "compiler.token",
+  "coroutine.resume",
+  "coroutine.yield",
+  "error.throw",
+  "free",
+  "gc",
+  "gc.finalizer",
+  "gc.forward-barrier",
+  "gc.state-transition",
+  "gc.sweep-free",
+  "gc.weak-clear-key",
+  "gc.weak-clear-value",
+  "metamethod",
+  "metamethod.binary-fallback",
+  "metamethod.index-call",
+  "resize",
+  "table.brent-displace",
+  "table.rehash",
+  "upvalue.close",
+  "upvalue.open",
+  "vm.fetch",
+  "weak-clear",
+] as const;
+
+/** Canonical options in predictable (sorted) order. */
+export const CANONICAL_EVENT_KINDS: readonly string[] = Object.freeze(
+  [...new Set<string>(CANONICAL_EVENT_KIND_VALUES)].sort(),
+);
+
+const CANONICAL_EVENT_KIND_SET = new Set(CANONICAL_EVENT_KINDS);
+const CANONICAL_EVENT_KIND_LOWER = new Set(CANONICAL_EVENT_KINDS.map((kind) => kind.toLowerCase()));
+
+/**
+ * Canonical option values are already the user-facing event labels
+ * (`category.name`, e.g. "alloc.alloc" or "gc.weak-clear-value"), so the
+ * mapping is intentionally the identity function. Aggregate alias options
+ * ("call", "gc", "weak-clear", ...) likewise use their visible alias text.
+ */
+export function eventKindOptionLabel(option: string): string {
+  return option;
+}
+
+/**
+ * Match a trace against a kind filter using the same category/name/alias
+ * semantics as the worker's history queries, plus exact display-label
+ * matching for canonical options (e.g. "call.push-frame").
+ */
+export function eventKindMatches(trace: LuaTrace, kind: string | undefined): boolean {
+  const normalized = kind?.trim().toLowerCase() ?? "";
+  if (!normalized || normalized === "all") return true;
+  const full = eventKindLabel(trace).toLowerCase();
+  const category = (trace.category ?? "").trim().toLowerCase();
+  const name = (trace.name ?? "").trim().toLowerCase();
+  if (full === normalized || category === normalized || name === normalized) return true;
+  if (normalized === "allocation" || normalized === "alloc")
+    return category === "alloc" && (name === "alloc" || name === "realloc");
+  if (normalized === "free")
+    return (category === "alloc" && name === "free") || (category === "gc" && name === "sweep-free");
+  if (normalized === "gc") return category === "gc";
+  if (normalized === "upvalue") return category === "upvalue";
+  if (normalized === "table") return category === "table" || trace.rehash !== undefined;
+  if (normalized === "resize" || normalized === "rehash") return trace.rehash !== undefined;
+  if (normalized === "collision" || normalized === "brent")
+    return category === "table" &&
+      ["brent-displace", "move-collision", "chain-link", "free-position", "main-position"].includes(name);
+  if (normalized === "metamethod") return category === "metamethod";
+  if (normalized === "weak-clear" || normalized === "weak")
+    return name.startsWith("weak-clear") || (category === "gc" && name.includes("weak"));
+  if (normalized === "call")
+    return category === "call" && (name === "push-frame" || name === "tail-call");
+  if (normalized === "return") return category === "call" && name === "pop-frame";
+  if (normalized === "tail-call" || normalized === "tailcall") return category === "call" && name === "tail-call";
+  if (normalized === "yield" || normalized === "resume") return category === "coroutine" && name === normalized;
+  if (normalized === "error") return category === "error";
+  return name.includes(normalized) || category.includes(normalized);
+}
+
 export function filterEvents(entries: LuaHistoryEntry[] | null | undefined, filter: EventFilter = {}): LuaHistoryEntry[] {
   const list = (Array.isArray(entries) ? entries : []).filter((entry) => Boolean(entry?.trace));
   const kindFilter = filter.kind?.trim().toLowerCase() ?? "";
@@ -1252,12 +1350,7 @@ export function filterEvents(entries: LuaHistoryEntry[] | null | undefined, filt
   const queryFilter = filter.query?.trim().toLowerCase() ?? "";
   return list.filter((entry) => {
     const trace = entry.trace!;
-    if (kindFilter && kindFilter !== "all") {
-      const full = eventKindLabel(trace).toLowerCase();
-      const category = (trace.category ?? "").toLowerCase();
-      const name = (trace.name ?? "").toLowerCase();
-      if (full !== kindFilter && category !== kindFilter && name !== kindFilter) return false;
-    }
+    if (kindFilter && kindFilter !== "all" && !eventKindMatches(trace, kindFilter)) return false;
     if (subjectFilter) {
       const subjectText = [
         String(trace.subject),
@@ -1307,11 +1400,16 @@ export function groupEventsByKind(entries: LuaHistoryEntry[] | null | undefined,
 }
 
 export function eventKindOptions(entries: LuaHistoryEntry[] | null | undefined): string[] {
-  const options = new Set<string>();
+  const observed = new Set<string>();
   for (const entry of entries ?? []) {
-    if (entry?.trace) options.add(eventKindLabel(entry.trace));
+    if (!entry?.trace) continue;
+    const label = eventKindLabel(entry.trace);
+    if (!CANONICAL_EVENT_KIND_LOWER.has(label.toLowerCase())) observed.add(label);
   }
-  return [...options].sort();
+  return [
+    ...CANONICAL_EVENT_KINDS,
+    ...[...observed].filter((label) => !CANONICAL_EVENT_KIND_SET.has(label)).sort(),
+  ];
 }
 
 /* ------------------------------------------------------------------ */

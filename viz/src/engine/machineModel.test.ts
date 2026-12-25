@@ -12,6 +12,7 @@ import type {
   LuaWatch,
 } from "../worker/protocol";
 import {
+  CANONICAL_EVENT_KINDS,
   buildObjectReferenceGraph,
   buildRegisterBindings,
   changeKindLabel,
@@ -24,6 +25,8 @@ import {
   describeTransitionOutcome,
   describeTransitionSuccessor,
   eventKindLabel,
+  eventKindMatches,
+  eventKindOptionLabel,
   eventKindOptions,
   eventRowKey,
   filterChanges,
@@ -514,7 +517,11 @@ describe("events and availability", () => {
   ];
 
   it("derives event labels, options, filters, groups and stable row keys", () => {
-    expect(eventKindOptions(entries)).toEqual(["call.CALL_POP", "call.CALL_PUSH", "gc.GC_STATE"]);
+    const options = eventKindOptions(entries);
+    expect(options.slice(0, CANONICAL_EVENT_KINDS.length)).toEqual([...CANONICAL_EVENT_KINDS]);
+    expect(options.slice(CANONICAL_EVENT_KINDS.length)).toEqual(["call.CALL_POP", "call.CALL_PUSH", "gc.GC_STATE"]);
+    expect(options).toContain("vm.fetch");
+    expect(options).toContain("alloc.alloc");
     expect(eventKindLabel(entries[0].trace!)).toBe("call.CALL_PUSH");
     expect(filterEvents(entries, { kind: "call.CALL_PUSH" }).map((entry) => entry.step)).toEqual([2]);
     expect(filterEvents(entries, { kind: "gc" }).map((entry) => entry.step)).toEqual([3]);
@@ -523,6 +530,120 @@ describe("events and availability", () => {
     const groups = groupEventsByKind(entries, { kind: "call" });
     expect(groups.map((group) => [group.kind, group.entries.length])).toEqual([["call.CALL_PUSH", 1], ["call.CALL_POP", 1]]);
     expect(eventRowKey(entries[0])).not.toBe(eventRowKey(entries[1]));
+  });
+
+  it("keeps a stable canonical option taxonomy on empty and compile-only windows", () => {
+    const empty = eventKindOptions([]);
+    const absent = eventKindOptions(undefined);
+    expect(empty).toEqual([...CANONICAL_EVENT_KINDS]);
+    expect(absent).toEqual(empty);
+    expect(empty).toContain("vm.fetch");
+    expect(empty).toContain("call.push-frame");
+    expect(empty).toContain("call.pop-frame");
+    expect(empty).toContain("call.tail-call");
+    expect(empty).toContain("coroutine.resume");
+    expect(empty).toContain("coroutine.yield");
+    expect(empty).toContain("error.throw");
+    expect(empty).toContain("upvalue.open");
+    expect(empty).toContain("upvalue.close");
+    expect(empty).toContain("metamethod.index-call");
+    expect(empty).toContain("metamethod.binary-fallback");
+    expect(empty).toContain("alloc.alloc");
+    expect(empty).toContain("alloc.free");
+    expect(empty).toContain("alloc.realloc");
+    expect(empty).toContain("table.brent-displace");
+    expect(empty).toContain("table.rehash");
+    expect(empty).toContain("compiler.token");
+    expect(empty).toContain("gc.weak-clear-key");
+    expect(empty).toContain("gc.weak-clear-value");
+    expect(empty).toContain("gc.forward-barrier");
+    expect(empty).toContain("gc.state-transition");
+    expect(empty).toContain("gc.finalizer");
+    expect(empty).toContain("gc.sweep-free");
+    expect(empty).toContain("free");
+    expect(empty).toContain("resize");
+    expect(empty).toContain("collision");
+    expect(empty).toContain("metamethod");
+    expect(empty).toContain("weak-clear");
+    expect(empty).toContain("call");
+    expect([...empty].sort()).toEqual(empty);
+    expect(eventKindOptionLabel("alloc.alloc")).toBe("alloc.alloc");
+    expect(CANONICAL_EVENT_KINDS.indexOf("alloc.alloc")).toBeLessThan(CANONICAL_EVENT_KINDS.indexOf("call.push-frame"));
+    expect(CANONICAL_EVENT_KINDS.indexOf("call.push-frame")).toBeLessThan(CANONICAL_EVENT_KINDS.indexOf("compiler.token"));
+    expect(CANONICAL_EVENT_KINDS.indexOf("compiler.token")).toBeLessThan(CANONICAL_EVENT_KINDS.indexOf("table.rehash"));
+    expect(CANONICAL_EVENT_KINDS.indexOf("table.rehash")).toBeLessThan(CANONICAL_EVENT_KINDS.indexOf("vm.fetch"));
+
+    const compileOnly: LuaHistoryEntry[] = [
+      { step: 0, trace: trace({ hook: 1, category: "compiler", name: "token", file: "llex.c", line: 10 }) },
+    ];
+    const compileOptions = eventKindOptions(compileOnly);
+    expect(compileOptions).toEqual([...CANONICAL_EVENT_KINDS]);
+    expect(compileOptions).toContain("compiler.token");
+
+    const unknown: LuaHistoryEntry[] = [
+      { step: 1, trace: trace({ hook: 1, category: "custom", name: "zeta" }) },
+      { step: 2, trace: trace({ hook: 2, category: "custom", name: "alpha" }) },
+    ];
+    expect(eventKindOptions(unknown).slice(CANONICAL_EVENT_KINDS.length)).toEqual(["custom.alpha", "custom.zeta"]);
+  });
+
+  it("filters event kinds through worker aliases and exact canonical labels without false matches", () => {
+    const aliasEntries: LuaHistoryEntry[] = [
+      { step: 1, trace: trace({ hook: 1, category: "call", name: "push-frame" }) },
+      { step: 2, trace: trace({ hook: 2, category: "call", name: "pop-frame" }) },
+      { step: 3, trace: trace({ hook: 3, category: "call", name: "tail-call" }) },
+      { step: 4, trace: trace({ hook: 4, category: "coroutine", name: "resume" }) },
+      { step: 5, trace: trace({ hook: 5, category: "coroutine", name: "yield" }) },
+      { step: 6, trace: trace({ hook: 6, category: "error", name: "throw" }) },
+      { step: 7, trace: trace({ hook: 7, category: "upvalue", name: "open" }) },
+      { step: 8, trace: trace({ hook: 8, category: "upvalue", name: "close" }) },
+      { step: 9, trace: trace({ hook: 9, category: "metamethod", name: "binary-fallback" }) },
+      { step: 10, trace: trace({ hook: 10, category: "metamethod", name: "index-call" }) },
+      { step: 11, trace: trace({ hook: 11, category: "alloc", name: "alloc" }) },
+      { step: 12, trace: trace({ hook: 12, category: "alloc", name: "free" }) },
+      { step: 13, trace: trace({ hook: 13, category: "alloc", name: "realloc" }) },
+      { step: 14, trace: trace({ hook: 14, category: "table", name: "brent-displace" }) },
+      { step: 15, trace: trace({ hook: 15, category: "table", name: "rehash", rehash: { oldArray: 0, oldHash: 4, newArray: 2, newHash: 8, deleted: 0 } }) },
+      { step: 16, trace: trace({ hook: 16, category: "gc", name: "weak-clear-value" }) },
+      { step: 17, trace: trace({ hook: 17, category: "gc", name: "forward-barrier" }) },
+      { step: 18, trace: trace({ hook: 18, category: "gc", name: "state-transition" }) },
+      { step: 19, trace: trace({ hook: 19, category: "gc", name: "sweep-free" }) },
+      { step: 20, trace: trace({ hook: 20, category: "gc", name: "mark-object" }) },
+      { step: 21, trace: trace({ hook: 21, category: "vm", name: "fetch" }) },
+      { step: 22, trace: trace({ hook: 22, category: "custom", name: "trace" }) },
+    ];
+    const steps = (kind: string) => filterEvents(aliasEntries, { kind }).map((entry) => entry.step);
+    expect(steps("call")).toEqual([1, 2, 3]);
+    expect(steps("return")).toEqual([2]);
+    expect(steps("tail-call")).toEqual([3]);
+    expect(steps("tailcall")).toEqual([3]);
+    expect(steps("coroutine")).toEqual([4, 5]);
+    expect(steps("resume")).toEqual([4]);
+    expect(steps("yield")).toEqual([5]);
+    expect(steps("error")).toEqual([6]);
+    expect(steps("upvalue")).toEqual([7, 8]);
+    expect(steps("metamethod")).toEqual([9, 10]);
+    expect(steps("allocation")).toEqual([11, 13]);
+    expect(steps("alloc")).toEqual([11, 12, 13]);
+    expect(steps("free")).toEqual([12, 19]);
+    expect(steps("table")).toEqual([14, 15]);
+    expect(steps("resize")).toEqual([15]);
+    expect(steps("rehash")).toEqual([15]);
+    expect(steps("collision")).toEqual([14]);
+    expect(steps("brent")).toEqual([14]);
+    expect(steps("weak-clear")).toEqual([16]);
+    expect(steps("weak")).toEqual([16]);
+    expect(steps("gc")).toEqual([16, 17, 18, 19, 20]);
+    expect(steps("call.pop-frame")).toEqual([2]);
+    expect(steps("call.tail-call")).toEqual([3]);
+    expect(steps("gc.weak-clear-value")).toEqual([16]);
+    expect(steps("metamethod.binary-fallback")).toEqual([9]);
+    expect(steps("vm.fetch")).toEqual([21]);
+    expect(steps("custom.trace")).toEqual([22]);
+    expect(steps("VM.FETCH")).toEqual([21]);
+    expect(steps("codon")).toEqual([]);
+    expect(eventKindMatches(trace({ category: "gc", name: "weak-clear-key" }), "weak-clear")).toBe(true);
+    expect(eventKindMatches(trace({ category: "gc", name: "sweep-free" }), "weak-clear")).toBe(false);
   });
 
   it("reports unavailable, gap, partial and range notices explicitly", () => {

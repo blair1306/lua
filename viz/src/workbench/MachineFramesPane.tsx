@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import "../machine-v2-frames.css";
-import type { LuaCallInfo, LuaProto, LuaSnapshot } from "../worker/protocol";
+import type { LuaCallInfo, LuaProto, LuaSnapshot, LuaThreadInfo } from "../worker/protocol";
 import { liveLocalName } from "./locals";
 
 function displayValue(value: string | number | boolean) {
@@ -22,26 +22,34 @@ export function MachineFramesPane({
   onInspectValue,
   onInspectUpvalue,
   selectedRegister,
+  threads,
+  inspectedThread,
+  onSelectThread,
 }: {
   snapshot?: LuaSnapshot;
   protos: LuaProto[];
   onInspectValue?: (slot: number) => void;
   onInspectUpvalue?: (address: number) => void;
   selectedRegister?: number;
+  threads?: LuaThreadInfo[];
+  inspectedThread?: { address: number; snapshot: LuaSnapshot };
+  onSelectThread?: (address?: number) => void;
 }) {
   const byAddress = useMemo(() => new Map(protos.map((proto) => [proto.address, proto])), [protos]);
-  const frames = useMemo(() => [...(snapshot?.callInfos ?? [])].reverse(), [snapshot?.callInfos]);
+  const inspecting = Boolean(inspectedThread);
+  const shown = inspectedThread?.snapshot ?? snapshot;
+  const frames = useMemo(() => [...(shown?.callInfos ?? [])].reverse(), [shown?.callInfos]);
   const current = frames.find((frame) => frame.current) ?? frames[0];
   const [selectedAddress, setSelectedAddress] = useState<number>();
   const [showPhysical, setShowPhysical] = useState(false);
 
   useEffect(() => {
     setSelectedAddress(undefined);
-  }, [snapshot?.step, snapshot?.status]);
+  }, [shown?.step, shown?.status, inspectedThread?.address]);
 
   const selected = frames.find((frame) => frame.address === selectedAddress) ?? current;
-  const registers = snapshot && selected
-    ? snapshot.stack.filter((slot) => slot.slot >= selected.baseSlot && slot.slot < selected.topSlot)
+  const registers = shown && selected
+    ? shown.stack.filter((slot) => slot.slot >= selected.baseSlot && slot.slot < selected.topSlot)
     : [];
 
   return <section className="pane machine-v2-frames" aria-label="Call stack and registers">
@@ -51,6 +59,14 @@ export function MachineFramesPane({
         {snapshot.status === 2 ? "error" : snapshot.status === 1 ? "paused" : "complete"}
       </span>}
     </header>
+    {snapshot && threads && <div className={`machine-v2-frame-foot${inspecting ? " machine-v2-thread-bar" : ""}`}>
+      <select aria-label="Inspect thread" value={inspectedThread ? String(inspectedThread.address) : ""} onChange={(event) => onSelectThread?.(event.target.value ? Number(event.target.value) : undefined)}>
+        <option value="">Active thread (live)</option>
+        {threads.map((thread) => <option key={thread.address} value={thread.address}>{`${thread.isMain ? "main" : "coroutine"} @0x${thread.address.toString(16)} · ${thread.statusName}${thread.isActive ? " · active" : ""}`}</option>)}
+      </select>
+      {inspecting && <span role="status">inspection only · live execution unchanged</span>}
+      {inspecting && <button type="button" className="machine-v2-button" onClick={() => onSelectThread?.()}>Return to active thread</button>}
+    </div>}
     <div className="machine-v2-frames-body">
       <div className="machine-v2-frame-list" role="list" aria-label="Call frames">
         {!frames.length && <p className="machine-v2-empty">No frames yet. Run or step the program to enter the machine.</p>}
@@ -58,18 +74,19 @@ export function MachineFramesPane({
           const isSelected = frame.address === selected?.address;
           const proto = byAddress.get(frame.proto);
           const luaLine = proto?.instructions.find((instruction) => instruction.pc === frame.pc)?.line;
+          const liveFrame = frame.current && !inspecting;
           return <button
             key={`${frame.address}-${index}`}
             role="listitem"
             aria-current={isSelected ? "true" : undefined}
-            className={`machine-v2-frame ${frame.current ? "machine-v2-frame-live" : ""} ${isSelected ? "machine-v2-frame-selected" : ""}`}
+            className={`machine-v2-frame ${liveFrame ? "machine-v2-frame-live" : ""} ${isSelected ? "machine-v2-frame-selected" : ""}`}
             onClick={() => setSelectedAddress(frame.address)}
             title={`CallInfo @0x${frame.address.toString(16)} · base slot ${frame.baseSlot}`}
           >
-            <span className="machine-v2-frame-marker" aria-hidden="true">{frame.current ? "▸" : " "}</span>
+            <span className="machine-v2-frame-marker" aria-hidden="true">{liveFrame ? "▸" : " "}</span>
             <span className="machine-v2-frame-name">{frameName(frame, byAddress)}</span>
             <span className="machine-v2-frame-pc">{frame.isLua ? `PC ${frame.pc}` : "native"}{luaLine ? ` · line ${luaLine}` : ""}</span>
-            {frame.current && <span className="machine-v2-frame-tag">live</span>}
+            {liveFrame && <span className="machine-v2-frame-tag">live</span>}
           </button>;
         })}
       </div>
@@ -77,7 +94,7 @@ export function MachineFramesPane({
         <div className="machine-v2-register-head">
           <div>
             <strong>{frameName(selected, byAddress)}</strong>
-            <span>{selected.current ? "live frame" : "caller · inspection only"} · base slot {selected.baseSlot}</span>
+            <span>{selected.current && !inspecting ? "live frame" : "caller · inspection only"} · base slot {selected.baseSlot}</span>
           </div>
           <button
             aria-pressed={showPhysical}
@@ -95,12 +112,11 @@ export function MachineFramesPane({
           </div>
           {!registers.length && <p className="machine-v2-empty">This frame has no live register window in the snapshot.</p>}
           {registers.map((slot, index) => {
-            const register = slot.slot - selected.baseSlot;
             const local = frameLookupName(selected, byAddress, slot.slot - selected.baseSlot);
-            const captures = snapshot?.openUpvalues.filter((upvalue) => upvalue.slot === slot.slot) ?? [];
+            const captures = shown?.openUpvalues.filter((upvalue) => upvalue.slot === slot.slot) ?? [];
             const pointer = typeof slot.value === "string" && slot.value.startsWith("@0x");
-            const address = pointer ? Number.parseInt(String(slot.value).slice(3), 16) : undefined;
-            return <div className={`machine-v2-register-row ${captures.length ? "machine-v2-register-captured" : ""} ${current?.address === selected.address && selectedRegister === index ? "machine-v2-register-selected" : ""}`} role="row" key={slot.slot}>
+            const selectedLive = !inspecting && current?.address === selected.address && selectedRegister === index;
+            return <div className={`machine-v2-register-row ${captures.length ? "machine-v2-register-captured" : ""} ${selectedLive ? "machine-v2-register-selected" : ""}`} role="row" key={slot.slot}>
               {showPhysical && <code role="cell" title={`StackValue @0x${slot.address.toString(16)}`}>{slot.slot}</code>}
               <code role="cell">R{index}</code>
               <span role="cell" className="machine-v2-register-name">{local || "—"}</span>
@@ -108,7 +124,7 @@ export function MachineFramesPane({
               <button
                 role="cell"
                 className="machine-v2-register-value"
-                aria-pressed={current?.address === selected.address && selectedRegister === index}
+                aria-pressed={selectedLive}
                 disabled={!onInspectValue}
                 title={pointer ? `Inspect object ${slot.value}` : `Inspect ${local || `R${index}`} in the stack`}
                 onClick={() => onInspectValue?.(slot.slot)}
@@ -124,10 +140,10 @@ export function MachineFramesPane({
             </div>;
           })}
         </div>
-        {snapshot && <div className="machine-v2-frame-foot">
-          <span>Lua top slot {snapshot.stackTopSlot ?? "—"}</span>
-          <span>CI top slot {snapshot.stackCiTopSlot ?? "—"}</span>
-          <span>capacity {snapshot.stackCapacity ?? "—"}</span>
+        {shown && <div className="machine-v2-frame-foot">
+          <span>Lua top slot {shown.stackTopSlot ?? "—"}</span>
+          <span>CI top slot {shown.stackCiTopSlot ?? "—"}</span>
+          <span>capacity {shown.stackCapacity ?? "—"}</span>
           {selected.pc >= 0 && <span>PC {selected.pc}</span>}
         </div>}
       </>}

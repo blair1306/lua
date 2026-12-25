@@ -45,6 +45,33 @@ export type MachineWatchKind = "local" | "upvalue" | "field" | "object";
 export type MachineWatchKey = string | number;
 
 /**
+ * A saved investigation target, never execution evidence. Restoring it only
+ * restores where the user was looking; running or replaying requires a
+ * separate explicit action and must revalidate the target against the current
+ * source and build.
+ */
+export type ReplayTarget = {
+  step: number;
+  view: WorkspaceView;
+  chapterIndex: number;
+  lessonStop?: number;
+};
+
+export const MAX_REPLAY_STEP = 1_000_000;
+
+export type MachineInspectorTab = "changes" | "watches" | "events" | "console" | "raw";
+export type MachineNarrowTab = "editor" | "instructions" | "calls" | "operation" | "objects";
+
+/**
+ * Stable browsing choices for the Machine view. Only fixed UI enums are
+ * persisted; addresses, object IDs, snapshots, PCs and live values are not.
+ */
+export type MachineViewState = {
+  inspectorTab?: MachineInspectorTab;
+  narrowWorkspaceTab?: MachineNarrowTab;
+};
+
+/**
  * Stable user intent for a pinned Machine watch. Live values, run-local
  * identity, addresses and history are resolved from the runtime and are never
  * persisted or exported.
@@ -89,12 +116,16 @@ export type WorkspaceData = {
   machineBreakpoints?: number[];
   /** Optional validated stable watch intent for the Machine view. */
   machineWatches?: MachineWatch[];
+  /** Optional saved replay target; restoring it never runs or seeks by itself. */
+  replayTarget?: ReplayTarget;
+  /** Optional stable Machine inspector and narrow-workspace tab choices. */
+  machineView?: MachineViewState;
   updatedAt: string;
 };
 
 export type ImportConflict = {
   kind: "code" | "note" | "bookmark" | "check" | "draft" | "progress" | "layout"
-    | "machine-draft" | "machine-breakpoints" | "watch";
+    | "machine-draft" | "machine-breakpoints" | "watch" | "replay-target" | "machine-view";
   message: string;
 };
 
@@ -137,6 +168,7 @@ export function createEmptyWorkspace(): WorkspaceData {
     breakpoints: [],
     machineBreakpoints: [],
     machineWatches: [],
+    machineView: { inspectorTab: "changes", narrowWorkspaceTab: "operation" },
     updatedAt: new Date().toISOString(),
   };
 }
@@ -154,6 +186,17 @@ export function resolveMachineBreakpoints(
   data: Pick<WorkspaceData, "breakpoints" | "machineBreakpoints">,
 ): number[] {
   return data.machineBreakpoints ?? data.breakpoints;
+}
+
+/**
+ * Return a safe copy of the saved replay target, or undefined when absent or
+ * invalid. The result is only a navigation/replay intent, not evidence that
+ * the target was reached.
+ */
+export function resolveReplayTarget(
+  data: Pick<WorkspaceData, "replayTarget">,
+): ReplayTarget | undefined {
+  return validateReplayTarget(data.replayTarget) ? canonicalReplayTarget(data.replayTarget) : undefined;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -208,6 +251,55 @@ function validWeights(value: unknown, length: number) {
   return Array.isArray(value) && value.length === length &&
     value.every((entry) => isNumber(entry) && entry > 0 && entry <= 100) &&
     value.reduce((sum, entry) => sum + (entry as number), 0) > 0;
+}
+
+const REPLAY_TARGET_KEYS = new Set(["step", "view", "chapterIndex", "lessonStop"]);
+const MACHINE_VIEW_KEYS = new Set(["inspectorTab", "narrowWorkspaceTab"]);
+const MACHINE_INSPECTOR_TABS: readonly MachineInspectorTab[] = ["changes", "watches", "events", "console", "raw"];
+const MACHINE_NARROW_TABS: readonly MachineNarrowTab[] = ["editor", "instructions", "calls", "operation", "objects"];
+
+function validLessonStop(value: unknown) {
+  return isInteger(value) && value >= 0 && value <= 1000;
+}
+
+export function validateReplayTarget(value: unknown): value is ReplayTarget {
+  if (!isObject(value) || !Object.keys(value).every((key) => REPLAY_TARGET_KEYS.has(key))) return false;
+  if (!isInteger(value.step) || value.step < 0 || value.step > MAX_REPLAY_STEP) return false;
+  if (!validView(value.view)) return false;
+  if (!validChapter(value.chapterIndex)) return false;
+  if (value.lessonStop !== undefined && !validLessonStop(value.lessonStop)) return false;
+  return true;
+}
+
+export function canonicalReplayTarget(target: ReplayTarget): ReplayTarget {
+  return {
+    step: target.step,
+    view: target.view,
+    chapterIndex: target.chapterIndex,
+    ...(target.lessonStop !== undefined ? { lessonStop: target.lessonStop } : {}),
+  };
+}
+
+function validInspectorTab(value: unknown): value is MachineInspectorTab {
+  return MACHINE_INSPECTOR_TABS.includes(value as MachineInspectorTab);
+}
+
+function validNarrowTab(value: unknown): value is MachineNarrowTab {
+  return MACHINE_NARROW_TABS.includes(value as MachineNarrowTab);
+}
+
+function validateMachineView(value: unknown): value is MachineViewState {
+  if (!isObject(value) || !Object.keys(value).every((key) => MACHINE_VIEW_KEYS.has(key))) return false;
+  if (value.inspectorTab !== undefined && !validInspectorTab(value.inspectorTab)) return false;
+  if (value.narrowWorkspaceTab !== undefined && !validNarrowTab(value.narrowWorkspaceTab)) return false;
+  return true;
+}
+
+function canonicalMachineView(view: MachineViewState): MachineViewState {
+  return {
+    ...(view.inspectorTab !== undefined ? { inspectorTab: view.inspectorTab } : {}),
+    ...(view.narrowWorkspaceTab !== undefined ? { narrowWorkspaceTab: view.narrowWorkspaceTab } : {}),
+  };
 }
 
 const MACHINE_WATCH_KEYS = new Set(["id", "kind", "label", "proto", "local", "upvalue", "key", "path"]);
@@ -316,6 +408,8 @@ export function validateWorkspace(value: unknown): value is WorkspaceData {
   if (!validBreakpointLines(value.breakpoints)) return false;
   if (value.machineBreakpoints !== undefined && !validBreakpointLines(value.machineBreakpoints)) return false;
   if (value.machineWatches !== undefined && !validMachineWatches(value.machineWatches)) return false;
+  if (value.replayTarget !== undefined && !validateReplayTarget(value.replayTarget)) return false;
+  if (value.machineView !== undefined && !validateMachineView(value.machineView)) return false;
   return true;
 }
 
@@ -397,13 +491,16 @@ function canonicalizeWorkspace(data: WorkspaceData): WorkspaceData {
     breakpoints: [...data.breakpoints],
     ...(data.machineBreakpoints !== undefined ? { machineBreakpoints: [...data.machineBreakpoints] } : {}),
     ...(data.machineWatches !== undefined ? { machineWatches: data.machineWatches.map(canonicalWatch) } : {}),
+    ...(data.replayTarget !== undefined ? { replayTarget: canonicalReplayTarget(data.replayTarget) } : {}),
+    ...(data.machineView !== undefined ? { machineView: canonicalMachineView(data.machineView) } : {}),
     updatedAt: data.updatedAt,
   };
 }
 
 /**
- * Repair malformed optional Machine fields while preserving every unrelated
- * valid workspace field. Returns undefined when nothing needed repair.
+ * Repair malformed optional Machine, replay-target and Machine-view fields
+ * while preserving every unrelated valid workspace field. Returns undefined
+ * when nothing needed repair.
  */
 function repairMachineFields(value: Record<string, unknown>): Record<string, unknown> | undefined {
   let changed = false;
@@ -433,6 +530,33 @@ function repairMachineFields(value: Record<string, unknown>): Record<string, unk
       if (valid.length !== watches.length) changed = true;
       if (valid.length === 0 && watches.length > 0) delete repaired.machineWatches;
       else if (valid.length !== watches.length) repaired.machineWatches = valid;
+    }
+  }
+  if ("replayTarget" in repaired && !validateReplayTarget(repaired.replayTarget)) {
+    delete repaired.replayTarget;
+    changed = true;
+  }
+  if ("machineView" in repaired) {
+    const view = repaired.machineView;
+    if (!isObject(view)) {
+      delete repaired.machineView;
+      changed = true;
+    } else {
+      const nextView: Record<string, unknown> = {};
+      let viewChanged = Object.keys(view).some((key) => !MACHINE_VIEW_KEYS.has(key));
+      if (view.inspectorTab !== undefined) {
+        if (validInspectorTab(view.inspectorTab)) nextView.inspectorTab = view.inspectorTab;
+        else viewChanged = true;
+      }
+      if (view.narrowWorkspaceTab !== undefined) {
+        if (validNarrowTab(view.narrowWorkspaceTab)) nextView.narrowWorkspaceTab = view.narrowWorkspaceTab;
+        else viewChanged = true;
+      }
+      if (viewChanged) {
+        if (Object.keys(nextView).length) repaired.machineView = nextView;
+        else delete repaired.machineView;
+        changed = true;
+      }
     }
   }
   return changed ? repaired : undefined;
@@ -478,6 +602,8 @@ export function migrateWorkspace(value: unknown): WorkspaceData | undefined {
   delete candidate.machineCode;
   delete candidate.machineBreakpoints;
   delete candidate.machineWatches;
+  delete candidate.replayTarget;
+  delete candidate.machineView;
   return validateWorkspace(candidate) ? canonicalizeWorkspace(candidate) : undefined;
 }
 
@@ -559,6 +685,12 @@ function sameBreakpoints(left: readonly number[], right: readonly number[]) {
   return leftSorted.every((value, index) => value === rightSorted[index]);
 }
 
+function sameReplayTarget(left: ReplayTarget | undefined, right: ReplayTarget | undefined) {
+  if (!left || !right) return left === right;
+  return left.step === right.step && left.view === right.view &&
+    left.chapterIndex === right.chapterIndex && left.lessonStop === right.lessonStop;
+}
+
 export function planWorkspaceImport(current: WorkspaceData, raw: string): ImportPlan {
   const imported = importWorkspace(raw);
   if (!imported.data) return { error: imported.error };
@@ -633,6 +765,47 @@ export function planWorkspaceImport(current: WorkspaceData, raw: string): Import
       });
     } else if (nextWatches.length) {
       summary.push(`Adds ${nextWatches.length} Machine watch${nextWatches.length === 1 ? "" : "es"}.`);
+    }
+  }
+
+  const currentReplayTarget = resolveReplayTarget(current);
+  const nextReplayTarget = resolveReplayTarget(next);
+  if (!sameReplayTarget(currentReplayTarget, nextReplayTarget)) {
+    if (currentReplayTarget) {
+      conflicts.push({
+        kind: "replay-target",
+        message: nextReplayTarget
+          ? "Saved replay target will be replaced; replay still requires an explicit action."
+          : "Saved replay target will be removed.",
+      });
+    } else if (nextReplayTarget) {
+      summary.push("Adds a saved replay target; replay still requires an explicit action.");
+    }
+  }
+
+  const currentMachineView = {
+    inspectorTab: current.machineView?.inspectorTab ?? "changes",
+    narrowWorkspaceTab: current.machineView?.narrowWorkspaceTab ?? "operation",
+  };
+  const nextMachineView = {
+    inspectorTab: next.machineView?.inspectorTab ?? "changes",
+    narrowWorkspaceTab: next.machineView?.narrowWorkspaceTab ?? "operation",
+  };
+  if (currentMachineView.inspectorTab !== nextMachineView.inspectorTab ||
+      currentMachineView.narrowWorkspaceTab !== nextMachineView.narrowWorkspaceTab) {
+    const currentCustom = currentMachineView.inspectorTab !== "changes" ||
+      currentMachineView.narrowWorkspaceTab !== "operation";
+    const nextCustom = nextMachineView.inspectorTab !== "changes" ||
+      nextMachineView.narrowWorkspaceTab !== "operation";
+    if (currentCustom) {
+      conflicts.push({
+        kind: "machine-view",
+        message: nextCustom
+          ? "Saved Machine inspector and workspace tab choices will be replaced."
+          : "Saved Machine inspector and workspace tab choices will be reset to defaults.",
+      });
+    } else if (nextCustom) {
+      summary.push("Adds saved Machine inspector and workspace tab choices.");
     }
   }
 

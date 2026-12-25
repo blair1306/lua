@@ -16,6 +16,9 @@ import {
   validateWorkspace,
   clearWorkspace,
   planWorkspaceImport,
+  resolveReplayTarget,
+  validateReplayTarget,
+  MAX_REPLAY_STEP,
   WORKSPACE_STORAGE_KEY,
   type WorkspaceData,
 } from "./workspaceData";
@@ -346,5 +349,226 @@ describe("local workspace", () => {
     expect(addPlan.summary?.some((entry) => entry.includes("independent Machine draft"))).toBe(true);
     expect(addPlan.summary?.some((entry) => entry.includes("Machine breakpoint"))).toBe(true);
     expect(addPlan.summary?.some((entry) => entry.includes("Machine watch"))).toBe(true);
+  });
+
+  it("defaults to stable Machine browsing tabs without saving a replay target", () => {
+    const workspace = createEmptyWorkspace();
+    expect(workspace.machineView).toEqual({ inspectorTab: "changes", narrowWorkspaceTab: "operation" });
+    expect(workspace.replayTarget).toBeUndefined();
+    expect(validateWorkspace(workspace)).toBe(true);
+  });
+
+  it("round-trips saved replay target and Machine view choices through storage and export", () => {
+    const workspace = createEmptyWorkspace();
+    workspace.chapterIndex = 5;
+    workspace.lessonStop = 2;
+    workspace.replayTarget = { step: 17, view: "guided", chapterIndex: 5, lessonStop: 2 };
+    workspace.machineView = { inspectorTab: "watches", narrowWorkspaceTab: "objects" };
+    expect(validateWorkspace(workspace)).toBe(true);
+    expect(resolveReplayTarget(workspace)).toEqual(workspace.replayTarget);
+
+    const imported = importWorkspace(exportWorkspace(workspace));
+    expect(imported.error).toBeUndefined();
+    expect(imported.data?.replayTarget).toEqual({
+      step: 17, view: "guided", chapterIndex: 5, lessonStop: 2,
+    });
+    expect(imported.data?.machineView).toEqual({
+      inspectorTab: "watches", narrowWorkspaceTab: "objects",
+    });
+
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value); },
+      removeItem: (key: string) => { store.delete(key); },
+    };
+    expect(saveWorkspace(workspace, storage).ok).toBe(true);
+    const loaded = loadWorkspace(storage);
+    expect(loaded.restored).toBe(true);
+    expect(loaded.data.replayTarget).toEqual(workspace.replayTarget);
+    expect(loaded.data.machineView).toEqual(workspace.machineView);
+
+    const noLessonStop = {
+      ...workspace,
+      replayTarget: { step: 0, view: "machine" as const, chapterIndex: -1 },
+    };
+    expect(validateWorkspace(noLessonStop)).toBe(true);
+    expect(importWorkspace(exportWorkspace(noLessonStop)).data?.replayTarget).toEqual({
+      step: 0, view: "machine", chapterIndex: -1,
+    });
+    expect(resolveReplayTarget(noLessonStop)).toEqual({ step: 0, view: "machine", chapterIndex: -1 });
+  });
+
+  it("keeps older v2 saves without replay target or Machine view state valid", () => {
+    const legacy = createEmptyWorkspace();
+    delete legacy.replayTarget;
+    delete legacy.machineView;
+    legacy.view = "guided";
+    legacy.machineCode = "return 1";
+    legacy.machineWatches = [{ id: "w1", kind: "local", local: "a" }];
+    const raw = JSON.parse(JSON.stringify(legacy));
+    expect("replayTarget" in raw).toBe(false);
+    expect("machineView" in raw).toBe(false);
+    expect(validateWorkspace(raw)).toBe(true);
+
+    const migrated = migrateWorkspace(raw);
+    expect(migrated).toBeDefined();
+    expect(migrated?.machineCode).toBe("return 1");
+    expect(migrated?.machineWatches).toEqual([{ id: "w1", kind: "local", local: "a" }]);
+    expect(migrated?.replayTarget).toBeUndefined();
+    expect(migrated?.machineView).toBeUndefined();
+    expect(resolveReplayTarget(migrated!)).toBeUndefined();
+    expect(importWorkspace(JSON.stringify(raw)).data?.machineView).toBeUndefined();
+  });
+
+  it("validates replay target bounds and view/chapter fields", () => {
+    const workspace = createEmptyWorkspace();
+    const withTarget = (replayTarget: unknown) => ({ ...workspace, replayTarget }) as unknown as WorkspaceData;
+    for (const step of [0, 1, 1000, MAX_REPLAY_STEP]) {
+      expect(validateWorkspace(withTarget({ step, view: "machine", chapterIndex: 13 })), `step ${step}`).toBe(true);
+    }
+    for (const step of [-1, 0.5, NaN, Infinity, MAX_REPLAY_STEP + 1, Number.MAX_SAFE_INTEGER]) {
+      expect(validateWorkspace(withTarget({ step, view: "machine", chapterIndex: 0 })), `step ${step}`).toBe(false);
+    }
+    expect(validateWorkspace(withTarget({ step: 1, view: "map", chapterIndex: -1 }))).toBe(true);
+    expect(validateWorkspace(withTarget({ step: 1, view: "workbench", chapterIndex: 0, lessonStop: 0 }))).toBe(true);
+    expect(validateWorkspace(withTarget({ step: 1, view: "reference", chapterIndex: 13, lessonStop: 1000 }))).toBe(true);
+    for (const target of [
+      { step: 1, view: "compiler", chapterIndex: 0 },
+      { step: 1, view: "machine", chapterIndex: -2 },
+      { step: 1, view: "machine", chapterIndex: 14 },
+      { step: 1, view: "machine", chapterIndex: 0, lessonStop: -1 },
+      { step: 1, view: "machine", chapterIndex: 0, lessonStop: 1001 },
+      { step: 1, view: "machine", chapterIndex: 0, lessonStop: 1.5 },
+      { step: 1, view: "machine", chapterIndex: 0, pc: 12 },
+      { step: 1, view: "machine", chapterIndex: 0, address: 0x1000 },
+      { step: 1, view: "machine" },
+    ]) {
+      expect(validateReplayTarget(target)).toBe(false);
+      expect(validateWorkspace(withTarget(target))).toBe(false);
+      expect(importWorkspace(JSON.stringify(withTarget(target))).error).toBeTruthy();
+    }
+    expect(resolveReplayTarget(withTarget({ step: -1, view: "machine", chapterIndex: 0 }))).toBeUndefined();
+    expect(resolveReplayTarget(withTarget({ step: 1, view: "machine", chapterIndex: 0, address: 1 }))).toBeUndefined();
+  });
+
+  it("repairs malformed replay target and Machine view fields but rejects strict imports", () => {
+    const workspace = createEmptyWorkspace();
+    workspace.chapterIndex = 5;
+    workspace.notes.push({
+      id: "n1", chapterIndex: 5, file: "lvm.c", line: 1512, text: "existing",
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    workspace.bookmarks.push({
+      id: "b1", chapterIndex: 5, file: "lvm.c", line: 1512, label: "existing bookmark",
+    });
+    workspace.checkResponses["5"] = { answer: "answer", citations: "lvm.c:1512", completed: true };
+    workspace.experimentsByChapter["5"] = "return 2";
+
+    const malformed = [
+      { replayTarget: "step 1" },
+      { replayTarget: { step: -1, view: "machine", chapterIndex: 0 } },
+      { replayTarget: { step: 1.5, view: "machine", chapterIndex: 0 } },
+      { replayTarget: { step: MAX_REPLAY_STEP + 1, view: "machine", chapterIndex: 0 } },
+      { replayTarget: { step: 1, view: "bogus", chapterIndex: 0 } },
+      { replayTarget: { step: 1, view: "machine", chapterIndex: 14 } },
+      { replayTarget: { step: 1, view: "machine", chapterIndex: 0, lessonStop: 1001 } },
+      { replayTarget: { step: 1, view: "machine", chapterIndex: 0, address: 0x1000 } },
+      { machineView: "watches" },
+      { machineView: { inspectorTab: "heap" } },
+      { machineView: { narrowWorkspaceTab: "console" } },
+      { machineView: { inspectorTab: "watches", pc: 12 } },
+    ];
+    for (const candidate of malformed) {
+      const bad = { ...workspace, ...candidate };
+      expect(validateWorkspace(bad)).toBe(false);
+      expect(importWorkspace(JSON.stringify(bad)).error).toBeTruthy();
+    }
+
+    const corrupt = {
+      ...workspace,
+      replayTarget: { step: 9_999_999, view: "machine", chapterIndex: 0 },
+      machineView: { inspectorTab: "events", narrowWorkspaceTab: "heap", address: 0x1000 },
+    };
+    const migrated = migrateWorkspace(corrupt);
+    expect(migrated).toBeDefined();
+    expect(migrated?.replayTarget).toBeUndefined();
+    expect(migrated?.machineView).toEqual({ inspectorTab: "events" });
+    expect(migrated?.notes).toEqual(workspace.notes);
+    expect(migrated?.bookmarks).toEqual(workspace.bookmarks);
+    expect(migrated?.checkResponses).toEqual(workspace.checkResponses);
+    expect(migrated?.experimentsByChapter).toEqual(workspace.experimentsByChapter);
+
+    const badView = migrateWorkspace({ ...workspace, machineView: "watches" });
+    expect(badView).toBeDefined();
+    expect(badView?.machineView).toBeUndefined();
+    expect(badView?.notes).toEqual(workspace.notes);
+  });
+
+  it("summarizes and flags replay target and Machine view conflicts on import", () => {
+    const current = createEmptyWorkspace();
+    current.replayTarget = { step: 4, view: "guided", chapterIndex: 5, lessonStop: 1 };
+    current.machineView = { inspectorTab: "events", narrowWorkspaceTab: "calls" };
+    const incoming = createEmptyWorkspace();
+    incoming.replayTarget = { step: 9, view: "machine", chapterIndex: -1 };
+    incoming.machineView = { inspectorTab: "raw", narrowWorkspaceTab: "objects" };
+    const plan = planWorkspaceImport(current, JSON.stringify(incoming));
+    expect(plan.error).toBeUndefined();
+    expect(plan.conflicts?.map((conflict) => conflict.kind))
+      .toEqual(expect.arrayContaining(["replay-target", "machine-view"]));
+    expect(plan.conflicts?.find((conflict) => conflict.kind === "replay-target")?.message)
+      .toMatch(/explicit action/);
+    expect(plan.conflicts?.some((conflict) => conflict.kind === "code")).toBe(false);
+
+    const cleared = createEmptyWorkspace();
+    const clearPlan = planWorkspaceImport(current, JSON.stringify(cleared));
+    expect(clearPlan.conflicts?.map((conflict) => conflict.kind))
+      .toEqual(expect.arrayContaining(["replay-target", "machine-view"]));
+    expect(clearPlan.conflicts?.find((conflict) => conflict.kind === "machine-view")?.message)
+      .toMatch(/defaults/);
+
+    const empty = createEmptyWorkspace();
+    const added = createEmptyWorkspace();
+    added.replayTarget = { step: 2, view: "machine", chapterIndex: -1 };
+    added.machineView = { inspectorTab: "watches", narrowWorkspaceTab: "editor" };
+    const addPlan = planWorkspaceImport(empty, JSON.stringify(added));
+    expect(addPlan.conflicts).toEqual([]);
+    expect(addPlan.summary?.some((entry) => /replay target/i.test(entry))).toBe(true);
+    expect(addPlan.summary?.some((entry) => /Machine inspector/i.test(entry))).toBe(true);
+  });
+
+  it("excludes runtime fields and unknown nested properties from canonical replay/Machine exports", () => {
+    const workspace = createEmptyWorkspace();
+    workspace.chapterIndex = 5;
+    workspace.replayTarget = { step: 3, view: "machine", chapterIndex: 5, lessonStop: 0 };
+    workspace.machineView = { inspectorTab: "watches", narrowWorkspaceTab: "objects" };
+    const withRuntime = {
+      ...workspace,
+      replayTarget: {
+        ...workspace.replayTarget,
+        address: 0x1000,
+        snapshot: { heap: [] },
+        liveValues: { a: 1 },
+      },
+      machineView: {
+        ...workspace.machineView,
+        pc: 12,
+        selectedObjectId: "o1",
+        value: 42,
+      },
+      heapSnapshots: [{ address: 0x1000 }],
+      traces: [{ step: 1 }],
+    } as unknown as WorkspaceData;
+    expect(validateWorkspace(withRuntime)).toBe(false);
+    const exported = JSON.parse(exportWorkspace(withRuntime));
+    expect(exported.heapSnapshots).toBeUndefined();
+    expect(exported.traces).toBeUndefined();
+    expect(exported.replayTarget).toBeUndefined();
+    expect(exported.machineView).toEqual({ inspectorTab: "watches", narrowWorkspaceTab: "objects" });
+    const raw = exportWorkspace(withRuntime);
+    expect(raw).not.toMatch(/address|snapshot|liveValues|selectedObjectId|heapSnapshots|traces/);
+    expect(JSON.parse(exportWorkspace(workspace)).replayTarget).toEqual({
+      step: 3, view: "machine", chapterIndex: 5, lessonStop: 0,
+    });
   });
 });

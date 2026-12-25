@@ -57,6 +57,23 @@ await writeFile(resolve(out, "cSymbols.json"), symbolJson);
 await rm(resolve(publicGenerated, "cSymbols.json.gz"), { force: true });
 await writeFile(resolve(out, "opcodes.json"), JSON.stringify(opcodes));
 await writeFile(resolve(out, "opcodeLocations.json"), JSON.stringify(opcodeLocations));
+const objectTypeSymbols = {
+  table: "Table",
+  string: "TString",
+  proto: "Proto",
+  closure: "LClosure",
+  cclosure: "CClosure",
+  "light-function": "CClosure",
+  upvalue: "UpVal",
+  thread: "lua_State",
+  userdata: "Udata",
+};
+const objectImplementations = Object.fromEntries(Object.entries(objectTypeSymbols).map(([kind, symbol]) => {
+  const sites = symbols[symbol] ?? [];
+  const site = sites.find((entry) => entry.kind === "type") ?? sites[0];
+  return [kind, site ? { file: site.file, line: site.line, symbol } : null];
+}));
+await writeFile(resolve(out, "implementationLocations.json"), JSON.stringify({ objects: objectImplementations }));
 const sourceJson = JSON.stringify(sources);
 await writeFile(resolve(out, "cSources.json"), sourceJson);
 
@@ -68,7 +85,7 @@ await writeFile(resolve(out, "cSources.json"), sourceJson);
  * src/engine/sourceBundle.ts.
  */
 function encodeSourceBundle(entries) {
-  const names = Object.keys(entries);
+  const names = Object.keys(entries).reverse();
   const raw = Buffer.from(`${names.join("\n")}\0${names.map((name) => entries[name]).join("\0")}`);
   const present = new Uint8Array(256);
   for (const byte of raw) present[byte] = 1;

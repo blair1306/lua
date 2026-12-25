@@ -1876,6 +1876,7 @@ function postState(
     consoleReset,
     consoleTotal: consoleDelta.total,
     memorySize: moduleInstance.HEAPU8.length,
+    microPosition: moduleInstance._viz_get_runtime_hook_total(),
     ...(bytes ? { bytes } : {}),
     ...(breakpoint ? { breakpoint: true } : {}),
     ...(gcResult !== undefined ? { gcResult } : {}),

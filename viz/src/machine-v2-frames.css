@@ -1,35 +1,31 @@
 .machine-v2-frames { min-width: 0; min-height: 0; }
 .machine-v2-frames-body { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; }
 .machine-v2-frame-list { display: flex; flex: 0 0 auto; flex-direction: column; border-bottom: 1px solid var(--border-hairline, #ccc); }
-.machine-v2-frame { display: grid; grid-template-columns: 14px minmax(55px, 1fr) auto auto; align-items: baseline; gap: 5px; width: 100%; min-height: 25px; padding: 4px 7px; border: 0; border-bottom: 1px solid #eeeeea; background: #fff; color: #2a2a25; text-align: left; font: 10px var(--mono, monospace); }
-.machine-v2-frame:hover { background: #f1f4f8; }
+.machine-v2-frame { display: grid; grid-template-columns: 14px minmax(55px, 1fr) auto auto; align-items: baseline; gap: 5px; width: 100%; min-height: 25px; padding: 4px 7px; border: 0; border-bottom: 1px solid #eeeeea; text-align: left; font: 10px var(--mono, monospace); }
 .machine-v2-frame-live { background: #fff9e3; }
 .machine-v2-frame-selected { border-left: 3px solid #526b8e; padding-left: 4px; font-weight: 600; }
-.machine-v2-frame-marker { color: #9a650d; }
 .machine-v2-frame-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.machine-v2-frame-pc, .machine-v2-frame-tag { color: #74746d; font-size: 9px; }
-.machine-v2-frame-tag { color: #72550f; text-transform: uppercase; font-size: 8px; }
+.machine-v2-frame-pc, .machine-v2-frame-tag { font-size: 9px; }
+.machine-v2-frame-tag { text-transform: uppercase; font-size: 8px; }
 .machine-v2-register-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 7px 8px 5px; }
 .machine-v2-register-head > div { display: flex; flex-direction: column; min-width: 0; }
-.machine-v2-register-head strong { overflow: hidden; color: #2b2b26; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.machine-v2-register-head span { color: #777770; font: 9px var(--mono, monospace); }
-.machine-v2-register-head button { flex: 0 0 auto; height: 22px; padding: 0 5px; border: 1px solid #ccc; background: #f7f7f4; color: #4c4c45; font: 9px var(--mono, monospace); }
+.machine-v2-register-head strong { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.machine-v2-register-head span { font: 9px var(--mono, monospace); }
+.machine-v2-register-head button { flex: 0 0 auto; height: 22px; padding: 0 5px; border: 1px solid #ccc; font: 9px var(--mono, monospace); }
 .machine-v2-register-table { display: flex; flex-direction: column; min-height: 42px; overflow: auto; border-top: 1px solid #ddddda; }
 .machine-v2-register-row { display: grid; grid-template-columns: 38px minmax(54px, 1fr) 58px minmax(58px, 1.4fr); align-items: baseline; gap: 5px; min-height: 24px; padding: 4px 8px; border-bottom: 1px solid #eeeeea; font: 10px/1.35 var(--mono, monospace); }
 .machine-v2-register-row:has(code:first-child) { grid-template-columns: 28px 28px minmax(48px, 1fr) 58px minmax(58px, 1.4fr); }
-.machine-v2-register-heading { min-height: 21px; background: var(--bg-subtle, #eaeae5); color: #686861; font-size: 8px; letter-spacing: .05em; text-transform: uppercase; }
+.machine-v2-register-heading { min-height: 21px; font-size: 8px; letter-spacing: .05em; text-transform: uppercase; }
 .machine-v2-register-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.machine-v2-register-name { overflow: hidden; color: #46515e; text-overflow: ellipsis; white-space: nowrap; }
-.machine-v2-register-captured { background: #f7f2f8; }
-.machine-v2-register-selected { background: #edf3fa; border-left: 3px solid #526b8e; padding-left: 5px; }
-.machine-v2-type { overflow: hidden; color: #6e6e67; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-.machine-v2-type-integer::before, .machine-v2-type-number::before { content: "◆ "; color: #315a91; }
-.machine-v2-type-table::before, .machine-v2-type-string::before, .machine-v2-type-function::before { content: "↗ "; color: #1d4ed8; }
-.machine-v2-type-nil::before { content: "○ "; color: #8a8a84; }
-.machine-v2-register-value { min-width: 0; padding: 0; overflow: hidden; border: 0; background: transparent; color: #181816; text-align: left; text-decoration: underline dotted #a7a7a0; text-overflow: ellipsis; white-space: nowrap; font: inherit; }
-.machine-v2-register-value:hover:not(:disabled) { color: #1d4ed8; }
-.machine-v2-register-value:disabled { color: inherit; text-decoration: none; cursor: default; }
-.machine-v2-captures { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; padding: 2px 0 0; color: #735b80; font-size: 8px; }
-.machine-v2-captures button { height: 19px; padding: 0 4px; border: 1px solid #d8c8df; background: #fbf7fd; color: #63447a; font: inherit; }
-.machine-v2-frame-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 5px 8px; color: #7d7d76; font: 8px var(--mono, monospace); }
-.machine-v2-empty { margin: 0; padding: 10px 8px; color: #74746d; font: 10px/1.45 var(--mono, monospace); }
+.machine-v2-register-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.machine-v2-register-selected { border-left: 3px solid #526b8e; padding-left: 5px; }
+.machine-v2-type { overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.machine-v2-type-integer::before, .machine-v2-type-number::before { content: "◆ "; }
+.machine-v2-type-table::before, .machine-v2-type-string::before, .machine-v2-type-function::before { content: "↗ "; }
+.machine-v2-type-nil::before { content: "○ "; }
+.machine-v2-register-value { min-width: 0; padding: 0; overflow: hidden; border: 0; text-align: left; text-decoration: underline dotted #a7a7a0; text-overflow: ellipsis; white-space: nowrap; font: inherit; }
+.machine-v2-register-value:disabled { text-decoration: none; cursor: default; }
+.machine-v2-captures { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; padding: 2px 0 0; font-size: 8px; }
+.machine-v2-captures button { height: 19px; padding: 0 4px; border: 1px solid #d8c8df; font: inherit; }
+.machine-v2-frame-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 5px 8px; font: 8px var(--mono, monospace); }
+.machine-v2-empty { margin: 0; padding: 10px 8px; font: 10px/1.45 var(--mono, monospace); }

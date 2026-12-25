@@ -170,6 +170,9 @@ for (const requirement of [
   "scripts/c-inventory.mjs",
   "tests/browser/acceptance.spec.ts",
   "tests/browser/machine.spec.ts",
+  "tests/browser/machine-controls.spec.ts",
+  "tests/browser/machine-gc.spec.ts",
+  "tests/browser/machine-state.spec.ts",
   "tests/runtime-transitions.mjs",
   "scripts/run-browser-tests.mjs",
 ]) {

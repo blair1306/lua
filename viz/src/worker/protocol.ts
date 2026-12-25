@@ -84,9 +84,50 @@ export type LuaThreadInfo = {
   frameCount: number;
 };
 
+/** Current runtime hook coordinate at the reported verified state. */
+type StateResponse = {
+  type: "STATE";
+  status: number;
+  snapshot: LuaSnapshot;
+  proto: LuaProto[];
+  blocks: LuaBlock[];
+  traces: LuaTrace[];
+  transition?: LuaTransition;
+  history?: { earliestStep: number; latestStep: number; changes: number; events: number };
+  object?: LuaObjectInspection | null;
+  traceReset?: boolean;
+  traceTotal?: number;
+  traceEarliest?: number;
+  gc: LuaGcSnapshot;
+  consoleLines?: LuaConsoleLine[];
+  consoleReset?: boolean;
+  consoleTotal?: number;
+  bytes?: number[];
+  breakpoint?: boolean;
+  gcResult?: number;
+  gcReverse?: "reversed" | "none" | "unreachable";
+  memorySize?: number;
+  /**
+   * Runtime hook coordinate (`_viz_get_runtime_hook_total()`) of the current
+   * verified state. Compile traces use `runtimeHook: 0` and are excluded.
+   * Seeking to `microPosition + 1` stops at the next runtime hook;
+   * `microPosition - 1` goes back when positive. Present on every STATE,
+   * including after regular stepping and after micro replay stops.
+   */
+  microPosition?: number;
+  /** Requested absolute hook coordinate while a MICRO_SEEK is active. */
+  microTarget?: number;
+  microHit?: boolean;
+  microIncomplete?: boolean;
+  tableInspector?: LuaTableInspection;
+  stringInspector?: LuaStringInspection;
+  symbolic?: LuaSymbolicTrace;
+  gcList?: LuaGcListPage | null;
+};
+
 type WorkerResponseBase =
   | { type: "READY"; abi: AbiLayout }
-  | { type: "STATE"; status: number; snapshot: LuaSnapshot; proto: LuaProto[]; blocks: LuaBlock[]; traces: LuaTrace[]; transition?: LuaTransition; history?: { earliestStep: number; latestStep: number; changes: number; events: number }; object?: LuaObjectInspection | null; traceReset?: boolean; traceTotal?: number; traceEarliest?: number; gc: LuaGcSnapshot; consoleLines?: LuaConsoleLine[]; consoleReset?: boolean; consoleTotal?: number; bytes?: number[]; breakpoint?: boolean; gcResult?: number; gcReverse?: "reversed" | "none" | "unreachable"; memorySize?: number; microTarget?: number; microHit?: boolean; microIncomplete?: boolean; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection; symbolic?: LuaSymbolicTrace; gcList?: LuaGcListPage | null }
+  | StateResponse
   | { type: "MEMORY"; bytes: number[]; address: number; length: number; snapshotStep: number; memorySize: number }
   | { type: "INSPECT"; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection }
   | { type: "GC_LIST"; gcList: LuaGcListPage | null }

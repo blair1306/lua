@@ -319,6 +319,83 @@ describe("ChangesPane and WatchPanel rendering", () => {
     expect(noGo).toMatch(/<button[^>]*disabled=""[^>]*>Go to event/);
   });
 
+  it("renders the stable canonical kind list before events arrive", () => {
+    const html = renderToStaticMarkup(createElement(ChangesPane, {
+      activeTab: "events",
+      eventEntries: undefined,
+      onSelectEvent: () => undefined,
+      onGoToEvent: () => undefined,
+    }));
+    expect(html).toContain("aria-label=\"Filter events by kind\"");
+    for (const option of [
+      "vm.fetch", "call.push-frame", "call.pop-frame", "call.tail-call", "coroutine.yield",
+      "error.throw", "upvalue.close", "metamethod.binary-fallback", "alloc.alloc", "alloc.free",
+      "alloc.realloc", "table.rehash", "table.brent-displace", "compiler.token",
+      "gc.weak-clear-value", "gc.forward-barrier", "gc.state-transition", "gc.finalizer",
+      "call", "metamethod", "gc", "weak-clear", "free", "resize", "collision",
+    ]) {
+      expect(html).toContain(`value="${option}"`);
+    }
+    expect(html).toContain("No events");
+    expect(html).toContain("Event history was not supplied");
+    expect(html).toContain("0 of 0 events");
+  });
+
+  it("filters event rows through canonical kind aliases without false matches", () => {
+    const entries: LuaHistoryEntry[] = [
+      { step: 1, transitionId: "t1", trace: { hook: 1, step: 1, category: "call", name: "push-frame", file: "ldo.c", line: 10, subject: 0x1000, aux: 0, arg0: 0, arg1: 0 } },
+      { step: 2, transitionId: "t2", trace: { hook: 2, step: 2, category: "call", name: "pop-frame", file: "ldo.c", line: 11, subject: 0x1000, aux: 0, arg0: 0, arg1: 0 } },
+      { step: 3, transitionId: "t3", trace: { hook: 3, step: 3, category: "metamethod", name: "binary-fallback", file: "ltm.c", line: 12, subject: 0x2000, aux: 0, arg0: 0, arg1: 0 } },
+      { step: 4, transitionId: "t4", trace: { hook: 4, step: 4, category: "gc", name: "weak-clear-value", file: "lgc.c", line: 13, subject: 0x3000, aux: 0, arg0: 0, arg1: 0 } },
+      { step: 5, transitionId: "t5", trace: { hook: 5, step: 5, category: "gc", name: "sweep-free", file: "lgc.c", line: 14, subject: 0x4000, aux: 0, arg0: 0, arg1: 0 } },
+      { step: 6, transitionId: "t6", trace: { hook: 6, step: 6, category: "alloc", name: "free", file: "lmem.c", line: 15, subject: 0x4000, aux: 0, arg0: 0, arg1: 0 } },
+    ];
+    const html = renderToStaticMarkup(createElement(ChangesPane, {
+      activeTab: "events",
+      eventEntries: entries,
+      eventKind: "weak-clear",
+      onSelectEvent: () => undefined,
+      onGoToEvent: () => undefined,
+    }));
+    expect(html.match(/machine-v2-event-browse/g)).toHaveLength(1);
+    expect(html).toContain("machine-v2-event-kind\">gc.weak-clear-value");
+    expect(html).not.toContain("machine-v2-event-kind\">gc.sweep-free");
+    expect(html).not.toContain("machine-v2-event-kind\">alloc.free");
+    expect(html).toContain("1 of 6 events");
+
+    const meta = renderToStaticMarkup(createElement(ChangesPane, {
+      activeTab: "events",
+      eventEntries: entries,
+      eventKind: "metamethod",
+      onSelectEvent: () => undefined,
+      onGoToEvent: () => undefined,
+    }));
+    expect(meta.match(/machine-v2-event-browse/g)).toHaveLength(1);
+    expect(meta).toContain("machine-v2-event-kind\">metamethod.binary-fallback");
+    expect(meta).toContain("1 of 6 events");
+
+    const exact = renderToStaticMarkup(createElement(ChangesPane, {
+      activeTab: "events",
+      eventEntries: entries,
+      eventKind: "call.pop-frame",
+      onSelectEvent: () => undefined,
+      onGoToEvent: () => undefined,
+    }));
+    expect(exact.match(/machine-v2-event-browse/g)).toHaveLength(1);
+    expect(exact).toContain("machine-v2-event-kind\">call.pop-frame");
+    expect(exact).toContain("1 of 6 events");
+
+    const noMatch = renderToStaticMarkup(createElement(ChangesPane, {
+      activeTab: "events",
+      eventEntries: entries,
+      eventKind: "gc.finalizer",
+      onSelectEvent: () => undefined,
+      onGoToEvent: () => undefined,
+    }));
+    expect(noMatch).toContain("No matching events");
+    expect(noMatch).toContain("0 of 6 events");
+  });
+
   it("renders console/raw slots or explicit unavailable copy", () => {
     const supplied = renderToStaticMarkup(createElement(ChangesPane, {
       activeTab: "console",

@@ -4,6 +4,7 @@ import {
   changeKindLabel,
   describeAvailability,
   eventKindLabel,
+  eventKindOptionLabel,
   eventKindOptions,
   eventRowKey,
   eventSubjectLabel,
@@ -400,7 +401,7 @@ export function ChangesPane({
           <span>Kind</span>
           <select value={kindFilter} onChange={(event) => setKindFilter(event.target.value)} aria-label="Filter events by kind">
             <option value="">All kinds</option>
-            {effectiveKindOptions.map((option) => <option value={option} key={option}>{option}</option>)}
+            {effectiveKindOptions.map((option) => <option value={option} key={option}>{eventKindOptionLabel(option)}</option>)}
           </select>
         </label>
         <label className="machine-v2-field machine-v2-field-inline">
