@@ -35,6 +35,8 @@ import { ExecutionTimeline, type ExecutionTimelineItem } from "./ExecutionTimeli
 import { MachineWelcome, MACHINE_WELCOME_EXAMPLES } from "./MachineWelcome";
 import { MachineDiagram } from "./MachineDiagram";
 import { InstructionVisual } from "./InstructionVisual";
+import { InstructionPlayback } from "./InstructionPlayback";
+import { HeapGraph } from "./HeapGraph";
 import { GCReachabilityView } from "./GCReachabilityView";
 import { VisualExperiment, type VisualExperimentEvidence } from "./VisualExperiment";
 import { OperationPane, type OperationCausality, type PinWatchRequest } from "./OperationPane";
@@ -2758,6 +2760,10 @@ function App() {
       />
       : <>
     <InstructionVisual instruction={displayedDecoded} transition={displayedTransition} />
+    {displayedTransition && <details className="machine-v2-execution-playback">
+      <summary>Animate captured instruction</summary>
+      <InstructionPlayback transition={displayedTransition} onReverse={() => performStep(-1)} />
+    </details>}
     <OperationPane
     transition={displayedTransition}
     causality={machineCausality}
@@ -2819,11 +2825,21 @@ function App() {
     />
     <details className="machine-v2-gc-reachability">
       <summary>GC reachability evidence</summary>
-      <GCReachabilityView
+    <GCReachabilityView
         inspection={selectedObject ?? null}
         traces={traces}
         selectedObjectId={selectedObject?.objectId}
         onSelectObject={selectObjectTarget}
+      />
+    </details>
+    <details className="machine-v2-heap-graph">
+      <summary>Explore heap references</summary>
+      <HeapGraph
+        snapshot={snapshot}
+        inspection={selectedObject}
+        selectedTarget={objectTarget}
+        onSelectTarget={selectObjectTarget}
+        onExpand={selectObjectTarget}
       />
     </details>
   </div>;

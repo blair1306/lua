@@ -159,3 +159,22 @@ test("visual experiment requires an explicit prediction and reports only capture
     await expect(page.locator(".ve-comparison p").nth(1)).toHaveText(firstOutcome);
   }
 });
+
+test("captured instruction playback advances through recorded phases and reverses by runtime step", async ({ page }) => {
+  await waitReady(page);
+  const forward = page.getByRole("button", { name: "Step forward" });
+  const start = await stepNumber(page);
+  await forward.click();
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBeGreaterThan(start);
+
+  const playback = page.getByText("Animate captured instruction", { exact: true });
+  await expect(playback).toBeVisible();
+  await playback.click();
+  const panel = page.locator(".instruction-playback");
+  await expect(panel).toContainText("Read · captured operands");
+  await panel.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(panel).toContainText("Execute · captured outcome");
+  const beforeReverse = await stepNumber(page);
+  await panel.getByRole("button", { name: "Reverse navigation" }).click();
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBeLessThan(beforeReverse);
+});

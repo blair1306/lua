@@ -230,6 +230,10 @@ for (const viewport of VIEWPORTS) {
       await showPane(page, "objects");
       const automaticallyInspectedId = await selectedObjectId(page);
       await expect(page.locator(".machine-diagram")).toContainText(automaticallyInspectedId);
+      const heapGraphToggle = page.getByText("Explore heap references", { exact: true });
+      await expect(heapGraphToggle).toBeVisible();
+      await heapGraphToggle.click();
+      await expect(page.locator(".heap-graph")).toContainText("observed root");
       await showPane(page, "calls");
       const row0 = registerRow(page, 0);
       const row1 = registerRow(page, 1);
