@@ -58,7 +58,7 @@ Browser tests are launched through `scripts/run-browser-tests.mjs`, which uses `
   - `npm audit`: 0 vulnerabilities.
   - Root diff and outside-`viz` status: empty.
 - `make -C native test-native`: passed against unmodified root sources in `LUA_DEBUG` mode.
-- Clean cloned checkout verification: pending final run after the release commit (see below).
+- Clean cloned checkout (no generated overlay/WASM/bundle/benchmark artifacts): `npm ci` rebuilt dependencies, then `npm run release:check` passed at commit `00420884` with 113 Vitest tests, 59 Playwright journeys, all WASM/native checks, audit, benchmarks (compile 2.591 ms, 0.0882 ms/step, reverse seek 5.193 ms median), release verification (bundle 605,397 B = 591.2 KB gzip, 9 files, 59 source files) and an empty Git status after ignored build outputs.
 
 ## Known Limitations
 
