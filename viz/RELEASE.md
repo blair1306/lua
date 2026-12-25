@@ -56,10 +56,13 @@ Browser tests are launched through `scripts/run-browser-tests.mjs`, which uses `
   - `npm audit`: 0 vulnerabilities.
   - Root diff and outside-`viz` status: empty.
 - `make -C native test-native`: passed against unmodified root sources in `LUA_DEBUG` mode.
-- Clean cloned checkout verification: pending final run after the release commit (see below).
+- Clean cloned checkout (no generated overlay/WASM/bundle/benchmark artifacts): `npm ci` rebuilt dependencies, then `npm run release:check` passed at commit `af4b75e4` with 82 Vitest tests, 42 Playwright journeys, all WASM/native checks, benchmarks, release verification (bundle 613,717 B = 599.3 KB gzip, 9 files, 59 source files) and an empty Git status after ignored build outputs.
 
 ## Known Limitations
 
+- `generated/cSources.json.gz` is an exact lossless byte-pair-encoded source container, not gzip of the plain JSON object. Update `scripts/bundle-c-sources.mjs` and `src/engine/sourceBundle.ts` together; the decoder is part of the tested browser load path.
+- Source compression uses `node-zopfli` when installed, with 7-Zip, Python zlib and Node zlib fallbacks; output sizes can vary slightly by available compressor. The release gate enforces the bundle limit with the generated artifact.
+- Runtime transitions intentionally bound transition payloads (48 changes/hooks) and history retention (4096 changes / 8192 events); older data reports unavailable, partial or gapped rather than inventing observations. Logical object diffs follow live register windows and open upvalues; deeper unreferenced mutations remain available as trace events.
 - Stops are instrumented events and verified VM actions, not arbitrary C statement stepping.
 - `liolib.c`, `loslib.c`, `loadlib.c`, `linit.c` selection code and debug-library registration/entry points (`ldblib.c`) are reviewed from source only because the sandbox bridge links/registers only base, math, string, table, UTF-8 and coroutine libraries; package, host I/O/OS and `debug` registration are unavailable.
 - Coverage reviews are an agent-authored technical review with source-hash locks and passage rationales, not independent human sign-off. Re-review changed files and deliberately run `npm run review:locks`.
