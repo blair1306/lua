@@ -1,0 +1,95 @@
+import { useEffect, useState } from "react";
+import type { LuaTransition } from "../worker/protocol";
+import "./instruction-playback.css";
+
+export type InstructionPlaybackPhase = "read" | "execute" | "write";
+
+export type InstructionPlaybackProps = {
+  transition: LuaTransition;
+  onReverse?: () => void;
+  className?: string;
+  initialSpeed?: number;
+};
+
+const phases: readonly InstructionPlaybackPhase[] = ["read", "execute", "write"];
+
+export function clampPlaybackPhase(index: number): number {
+  return Math.max(0, Math.min(phases.length - 1, Number.isFinite(index) ? Math.trunc(index) : 0));
+}
+
+function observedValue(value: { tag: string; value: string | number | boolean }): string {
+  return `${value.tag}: ${String(value.value)}`;
+}
+
+/** Plays one captured transition as a fixed sequence; panels contain captured evidence only. */
+export function InstructionPlayback({
+  transition, onReverse, className, initialSpeed = 1,
+}: InstructionPlaybackProps) {
+  const [phaseIndex, setPhaseIndex] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(() => Math.max(0.25, Math.min(4, initialSpeed)));
+  const phase = phases[phaseIndex];
+
+  useEffect(() => {
+    if (!playing) return;
+    const reduced = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => {
+      setPhaseIndex((current) => {
+        if (current >= phases.length - 1) {
+          setPlaying(false);
+          return current;
+        }
+        return current + 1;
+      });
+    }, (reduced ? 1200 : 800) / speed);
+    return () => window.clearTimeout(timer);
+  }, [playing, phaseIndex, speed]);
+
+  function togglePlayback() {
+    if (playing) {
+      setPlaying(false);
+    } else {
+      if (phaseIndex === phases.length - 1) setPhaseIndex(0);
+      setPlaying(true);
+    }
+  }
+
+  return <section className={`instruction-playback${className ? ` ${className}` : ""}`} aria-label="Instruction playback">
+    <header className="instruction-playback__header">
+      <div>
+        <h3>{transition.opcode ?? "Instruction unavailable"}</h3>
+        <p>Observed transition · {transition.operation} · step {transition.fromStep} → {transition.toStep}</p>
+      </div>
+      <div className="instruction-playback__controls" role="group" aria-label="Playback controls">
+        <button type="button" onClick={togglePlayback}>{playing ? "Pause" : "Play"}</button>
+        <button type="button" onClick={onReverse} disabled={!onReverse} aria-label="Reverse navigation">Previous transition</button>
+        <label>Speed
+          <select aria-label="Playback speed" value={speed} onChange={(event) => setSpeed(Number(event.currentTarget.value))}>
+            <option value={0.5}>0.5×</option><option value={1}>1×</option><option value={2}>2×</option><option value={4}>4×</option>
+          </select>
+        </label>
+      </div>
+    </header>
+    <ol className="instruction-playback__steps" aria-label="Transition phases">
+      {phases.map((item, index) => <li key={item} aria-current={index === phaseIndex ? "step" : undefined} className={index === phaseIndex ? "is-current" : ""}>{item}</li>)}
+    </ol>
+    <div className="instruction-playback__panel" aria-live="polite" aria-label={`${phase} phase`}>
+      <h4>{phase === "read" ? "Read · captured operands" : phase === "execute" ? "Execute · captured outcome" : "Write · captured changes"}</h4>
+      {phase === "read" && (transition.operands.length
+        ? <ul>{transition.operands.map((item, index) => <li key={`${item.label}-${index}`}><strong>{item.label}{item.register !== undefined ? ` · R${item.register}` : ""}</strong><span>{observedValue(item.value)}</span></li>)}</ul>
+        : <p>No operands captured.</p>)}
+      {phase === "execute" && <div>
+        <p><strong>Observed operation:</strong> {transition.operation}</p>
+        {transition.description && <p><strong>Recorded description:</strong> {transition.description}</p>}
+        {transition.branches.length
+          ? <ul>{transition.branches.map((item, index) => <li key={`${item.label}-${index}`}><strong>{item.label}</strong><span>{item.outcome}{item.detail ? ` · ${item.detail}` : ""}</span></li>)}</ul>
+          : <p>No branch outcomes captured.</p>}
+      </div>}
+      {phase === "write" && (transition.changes.length
+        ? <ul>{transition.changes.map((item, index) => <li key={`${item.id}-${index}`}><strong>{item.label}</strong><span>{item.before ? observedValue(item.before) : "before: not captured"} → {item.after ? observedValue(item.after) : "after: not captured"}</span></li>)}</ul>
+        : <p>No changes captured.</p>)}
+      <small>Observed evidence from transition {transition.id}; no uncaptured sub-events are inferred.</small>
+    </div>
+  </section>;
+}

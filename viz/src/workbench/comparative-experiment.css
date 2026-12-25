@@ -1,0 +1,10 @@
+.comparative-experiment { margin-block: 1.5rem; }
+.comparative-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.comparative-card { min-width: 0; border: 1px solid var(--border, #888); border-radius: .5rem; padding: 1rem; }
+.comparative-card label { display: block; margin-block: .5rem; }
+.comparative-card select { display: block; width: 100%; margin-top: .25rem; }
+.comparative-card pre { overflow: auto; padding: .75rem; background: var(--surface-muted, #f3f3f3); }
+.comparative-card fieldset label { display: flex; gap: .5rem; align-items: start; }
+.comparative-actions { display: flex; gap: .5rem; }
+.comparative-result { margin-top: 1rem; }
+@media (max-width: 42rem) { .comparative-columns { grid-template-columns: 1fr; } }
