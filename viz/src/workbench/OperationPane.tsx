@@ -1,0 +1,422 @@
+import type { LuaChange, LuaObservedValue, LuaTransition } from "../worker/protocol";
+import {
+  changeKindLabel,
+  describeBranches,
+  describeTransitionOutcome,
+  describeTransitionSuccessor,
+  formatChangeArrow,
+  formatObservedValue,
+  formatSubject,
+  groupChangesForTransition,
+  parseRegisterNumber,
+  type LiveCursor,
+  type ObjectSelectionTarget,
+} from "../engine/machineModel";
+import "../machine.css";
+
+export type { ObjectSelectionTarget } from "../engine/machineModel";
+
+export type PossibleEffect = {
+  label: string;
+  register?: number;
+  objectId?: string;
+  objectAddress?: number;
+  note?: string;
+};
+
+export type OperationStaticEffects = {
+  reads?: PossibleEffect[];
+  writes?: PossibleEffect[];
+  note?: string;
+  source?: string;
+};
+
+export type OperationPaneProps = {
+  /** Last observed (or selected historical) transition. */
+  transition?: LuaTransition | null;
+  /** Current live next instruction, shown separately from the transition. */
+  nextInstruction?: LiveCursor | null;
+  protoNames?: Record<number, string>;
+  /** Overrides the live/selected indicator. */
+  isLive?: boolean;
+  liveTransitionId?: string;
+  onReturnToLive?: () => void;
+  onSelectRegister?: (register: number) => void;
+  onSelectObject?: (target: ObjectSelectionTarget) => void;
+  onSelectPc?: (target: { proto?: number | null; pc: number }) => void;
+  onOpenCImplementation?: () => void;
+  cImplementationLabel?: string;
+  /** Optional static decode. Always labelled unverified/possible. */
+  staticEffects?: OperationStaticEffects | null;
+  unavailableReason?: string;
+  className?: string;
+};
+
+function ObservedValue({ value }: { value?: LuaObservedValue | null }) {
+  return <span className="machine-v2-value-typed" title={value ? `${value.tag}${value.truncated ? " (truncated)" : ""}` : undefined}>
+    {formatObservedValue(value)}
+    {value?.truncated ? <span className="machine-v2-badge machine-v2-badge-warn">truncated</span> : null}
+  </span>;
+}
+
+function LinkedValue({
+  value,
+  onSelectObject,
+}: {
+  value?: LuaObservedValue | null;
+  onSelectObject?: (target: ObjectSelectionTarget) => void;
+}) {
+  if (!value) return <span className="machine-v2-muted">unavailable</span>;
+  const target: ObjectSelectionTarget | null = value.objectId
+    ? { objectId: value.objectId, address: value.objectAddress }
+    : value.objectAddress !== undefined
+      ? { address: value.objectAddress }
+      : null;
+  if (target && onSelectObject) {
+    return <button
+      type="button"
+      className="machine-v2-link machine-v2-value-typed"
+      onClick={() => onSelectObject(target)}
+      title="Select this object"
+    >
+      <ObservedValue value={value} />
+    </button>;
+  }
+  return <ObservedValue value={value} />;
+}
+
+function changeTarget(change: LuaChange): ObjectSelectionTarget | null {
+  if (change.objectId) return { objectId: change.objectId };
+  if ((change.kind === "object" || change.kind === "free" || change.kind === "allocation")
+    && typeof change.subject === "number") {
+    return { address: change.subject };
+  }
+  return null;
+}
+
+function registerTarget(change: LuaChange): number | undefined {
+  if (typeof change.register === "number") return change.register;
+  if (change.kind === "register" || change.kind === "binding") return parseRegisterNumber(change.subject);
+  return undefined;
+}
+
+export function OperationPane({
+  transition,
+  nextInstruction,
+  protoNames,
+  isLive,
+  liveTransitionId,
+  onReturnToLive,
+  onSelectRegister,
+  onSelectObject,
+  onSelectPc,
+  onOpenCImplementation,
+  cImplementationLabel,
+  staticEffects,
+  unavailableReason,
+  className,
+}: OperationPaneProps) {
+  const outcome = describeTransitionOutcome(transition);
+  const successor = describeTransitionSuccessor(transition, { live: nextInstruction, protoNames });
+  const branches = describeBranches(transition);
+  const live = isLive ?? (transition && liveTransitionId
+    ? transition.id === liveTransitionId
+    : !liveTransitionId);
+  const terminal = outcome.phase === "terminal";
+  const inProgress = outcome.phase === "in-progress";
+  const cursors = nextInstruction && (nextInstruction.label || nextInstruction.pc !== undefined && nextInstruction.pc !== null)
+    ? nextInstruction
+    : null;
+  const cursorLabel = cursors
+    ? cursors.label || [
+      cursors.opcode || null,
+      cursors.pc !== undefined && cursors.pc !== null ? `PC ${cursors.pc}` : null,
+      cursors.line !== undefined && cursors.line !== null ? `line ${cursors.line}` : null,
+      cursors.proto !== undefined && cursors.proto !== null
+        ? protoNames?.[cursors.proto] ?? `proto ${cursors.proto}`
+        : null,
+    ].filter(Boolean).join(" · ") || "position unavailable"
+    : null;
+  const changeGroup = transition ? groupChangesForTransition(transition) : null;
+  const changes = changeGroup?.changes ?? [];
+  const hasStaticWrites = staticEffects !== undefined && staticEffects !== null && Array.isArray(staticEffects.writes);
+
+  const cButton = <button
+    type="button"
+    className="machine-v2-button"
+    onClick={onOpenCImplementation}
+    disabled={!onOpenCImplementation}
+    title={onOpenCImplementation ? "Open the captured C implementation for this operation" : "C implementation callback was not supplied"}
+  >
+    C implementation{cImplementationLabel ? ` · ${cImplementationLabel}` : ""}
+  </button>;
+
+  return <section className={`machine-v2-pane machine-v2-operation ${className ?? ""}`} aria-label="Current operation">
+    <header className="machine-v2-pane-head">
+      <div className="machine-v2-pane-title">
+        <h2>Current operation</h2>
+        <span className={`machine-v2-badge ${live ? "machine-v2-badge-live" : "machine-v2-badge-selected"}`}>
+          {live ? "live" : "selected · inspection"}
+        </span>
+      </div>
+      <div className="machine-v2-pane-actions">
+        {!live && onReturnToLive && <button type="button" className="machine-v2-button" onClick={onReturnToLive}>Return to execution</button>}
+        {cButton}
+      </div>
+    </header>
+
+    <div className="machine-v2-pane-body">
+      {!live && <div className="machine-v2-notice machine-v2-notice-selected" role="status">
+        Viewing a selected historical transition. Execution position is unchanged; use Return to execution to follow live state.
+      </div>}
+
+      <section className="machine-v2-section machine-v2-next-instruction" aria-label="Next instruction">
+        <div className="machine-v2-section-head">
+          <h3>Next instruction</h3>
+          <span className="machine-v2-badge machine-v2-badge-live">current cursor</span>
+        </div>
+        {terminal ? <p className="machine-v2-empty" role="status">No next instruction — the run is in a terminal state.</p>
+          : cursorLabel ? <div className="machine-v2-cursor-row">
+            {cursors!.pc !== undefined && cursors!.pc !== null && onSelectPc
+              ? <button
+                type="button"
+                className="machine-v2-link machine-v2-cursor-value"
+                onClick={() => onSelectPc({ proto: cursors!.proto ?? null, pc: cursors!.pc! })}
+              >{cursorLabel}</button>
+              : <strong className="machine-v2-cursor-value">{cursorLabel}</strong>}
+            {cursors!.line !== undefined && cursors!.line !== null && !cursorLabel.includes("line ")
+              ? <span className="machine-v2-muted">line {cursors!.line}</span>
+              : null}
+            {cursors!.description ? <span className="machine-v2-description">{cursors!.description}</span> : null}
+          </div>
+          : <p className="machine-v2-empty" role="status">Unavailable — no current next instruction was supplied.</p>}
+      </section>
+
+      {transition ? <section className="machine-v2-section" aria-label="Last observed transition">
+        <div className="machine-v2-section-head">
+          <h3>{live ? "Last observed transition" : "Selected transition"}</h3>
+          <span className={`machine-v2-badge machine-v2-outcome-badge machine-v2-outcome-${outcome.outcome}`}>{outcome.label}</span>
+          <span className="machine-v2-muted machine-v2-meta">
+            {transition.kind} · step {transition.fromStep} → {transition.toStep}
+          </span>
+        </div>
+
+        <div className="machine-v2-op-identity">
+          <code className="machine-v2-opcode">{transition.opcode ?? transition.kind}</code>
+          {transition.word !== null && transition.word !== undefined
+            ? <code title="Raw 32-bit instruction word">0x{transition.word.toString(16).padStart(8, "0")}</code>
+            : null}
+          {transition.pc !== null && transition.pc !== undefined
+            ? <span>PC {transition.pc}</span>
+            : <span className="machine-v2-muted">PC —</span>}
+          {transition.line !== null && transition.line !== undefined
+            ? <span>line {transition.line}</span>
+            : null}
+          {transition.activation ? <span>{transition.activation}</span> : null}
+          {transition.proto !== null && transition.proto !== undefined
+            ? <span>{protoNames?.[transition.proto] ?? `proto ${transition.proto}`}</span>
+            : null}
+          {transition.eventHooks?.length
+            ? <span className="machine-v2-muted">hooks {transition.eventHooks.join(", ")}</span>
+            : null}
+        </div>
+        {transition.description && <p className="machine-v2-description">{transition.description}</p>}
+
+        <div className={`machine-v2-outcome machine-v2-outcome-card-${outcome.outcome}`} role="status">
+          <strong>{outcome.label}</strong>
+          <span>{outcome.detail}</span>
+          {inProgress && <span className="machine-v2-badge machine-v2-badge-warn">in progress · effects not complete</span>}
+        </div>
+
+        <div className="machine-v2-subsection">
+          <div className="machine-v2-subhead">
+            <h4>Observed operands</h4>
+            <span className="machine-v2-badge machine-v2-badge-observed-read">observed inputs</span>
+          </div>
+          {transition.operands?.length ? <ol className="machine-v2-operand-list">
+            {transition.operands.map((operand, index) => <li className="machine-v2-operand-row" key={`${operand.label}-${operand.register ?? "noreg"}-${index}`}>
+              <span className="machine-v2-operand-label">{operand.label}</span>
+              {operand.register !== undefined && operand.register !== null ? (
+                onSelectRegister
+                  ? <button
+                    type="button"
+                    className="machine-v2-link machine-v2-register-link"
+                    onClick={() => onSelectRegister(operand.register!)}
+                    title="Select this register"
+                  >R{operand.register}</button>
+                  : <span className="machine-v2-register-tag">R{operand.register}</span>
+              ) : <span className="machine-v2-muted">not a register</span>}
+              <span className="machine-v2-chip machine-v2-chip-observed-read">
+                <LinkedValue value={operand.value} onSelectObject={onSelectObject} />
+              </span>
+            </li>)}
+          </ol> : <p className="machine-v2-empty" role="status">No typed operands were captured for this transition.</p>}
+        </div>
+
+        <div className="machine-v2-subsection">
+          <div className="machine-v2-subhead">
+            <h4>Possible destination</h4>
+            <span className="machine-v2-badge machine-v2-badge-possible">static decode · unverified</span>
+          </div>
+          {staticEffects ? <>
+            {hasStaticWrites && staticEffects.writes!.length > 0
+              ? <ul className="machine-v2-possible-list">
+                {staticEffects.writes!.map((effect, index) => <li className="machine-v2-possible-row" key={`${effect.label}-${index}`}>
+                  <span className="machine-v2-badge machine-v2-badge-possible">possible write</span>
+                  <span>{effect.label}</span>
+                  {effect.register !== undefined ? (
+                    onSelectRegister
+                      ? <button type="button" className="machine-v2-link" onClick={() => onSelectRegister(effect.register!)}>R{effect.register}</button>
+                      : <span>R{effect.register}</span>
+                  ) : null}
+                  {effect.objectId || effect.objectAddress !== undefined ? (
+                    onSelectObject
+                      ? <button
+                        type="button"
+                        className="machine-v2-link"
+                        onClick={() => onSelectObject({ objectId: effect.objectId, address: effect.objectAddress })}
+                      >{effect.objectId ?? `@0x${(effect.objectAddress ?? 0).toString(16)}`}</button>
+                      : <span>{effect.objectId ?? `@0x${(effect.objectAddress ?? 0).toString(16)}`}</span>
+                  ) : null}
+                  {effect.note ? <span className="machine-v2-muted">{effect.note}</span> : null}
+                </li>)}
+              </ul>
+              : <p className="machine-v2-empty">No destination is implied by the supplied static decode.</p>}
+            {staticEffects.reads?.length ? <div className="machine-v2-possible-reads">
+              <span className="machine-v2-muted">Possible reads (unverified):</span>
+              {staticEffects.reads.map((effect, index) => <span className="machine-v2-possible-row" key={`${effect.label}-${index}`}>
+                {effect.label}{effect.register !== undefined ? ` R${effect.register}` : ""}
+              </span>)}
+            </div> : null}
+            {staticEffects.note ? <p className="machine-v2-note">{staticEffects.note}</p> : null}
+            {staticEffects.source ? <p className="machine-v2-muted">Decoded from: {staticEffects.source}</p> : null}
+          </> : <p className="machine-v2-empty" role="status">Possible destination unavailable — no static decode was supplied. Only observed writes below are verified.</p>}
+        </div>
+
+        <div className="machine-v2-subsection">
+          <div className="machine-v2-subhead">
+            <h4>{transition.kind === "line" || transition.kind === "run" ? "Constituent changes · execution order" : "Observed writes and changes"}</h4>
+            <span className={`machine-v2-badge ${inProgress ? "machine-v2-badge-warn" : "machine-v2-badge-observed-write"}`}>
+              {inProgress ? "observed so far" : "observed"}
+            </span>
+          </div>
+          {changeGroup && (transition.kind === "line" || transition.kind === "run")
+            ? <p className="machine-v2-group-title">{changeGroup.title}</p>
+            : null}
+          {changes.length ? <ol className="machine-v2-change-list">
+            {changes.map((change, index) => {
+              const target = changeTarget(change);
+              const register = registerTarget(change);
+              const isWrite = change.kind === "register" || change.kind === "upvalue" || change.kind === "object" || change.kind === "binding";
+              return <li
+                className={`machine-v2-change-row ${isWrite ? "machine-v2-change-write" : `machine-v2-change-${change.kind}`}`}
+                key={`${change.id}-${index}`}
+              >
+                <span className="machine-v2-change-order" aria-label={`Change ${index + 1} of ${changes.length}`}>{index + 1}</span>
+                <span className="machine-v2-badge machine-v2-change-kind">{changeKindLabel(change.kind)}</span>
+                <div className="machine-v2-change-main">
+                  <span className="machine-v2-change-label">{change.label}</span>
+                  <span className="machine-v2-change-subject">
+                    {register !== undefined ? (
+                      onSelectRegister
+                        ? <button type="button" className="machine-v2-link" onClick={() => onSelectRegister(register)}>R{register}</button>
+                        : <span>R{register}</span>
+                    ) : null}
+                    {target ? (
+                      onSelectObject
+                        ? <button
+                          type="button"
+                          className="machine-v2-link"
+                          onClick={() => onSelectObject(target)}
+                        >{target.objectId ?? `@0x${(target.address ?? 0).toString(16)}`}</button>
+                        : <span>{target.objectId ?? `@0x${(target.address ?? 0).toString(16)}`}</span>
+                    ) : null}
+                    {register === undefined && !target ? <span>{formatSubject(change.subject)}</span> : null}
+                    {change.local ? <span className="machine-v2-muted">local {change.local}</span> : null}
+                    {change.field !== undefined ? <span className="machine-v2-muted">field {change.field}</span> : null}
+                  </span>
+                  <span className="machine-v2-change-values"><ObservedValue value={change.before} /> <span aria-hidden="true">→</span> <ObservedValue value={change.after} /></span>
+                  {!change.before && !change.after ? <span className="machine-v2-muted">{formatChangeArrow(change)}</span> : null}
+                </div>
+                {change.activation || change.frameAddress !== undefined ? <span className="machine-v2-change-scope">
+                  {change.activation ?? ""}{change.frameAddress !== undefined ? ` · frame 0x${change.frameAddress.toString(16)}` : ""}
+                </span> : null}
+              </li>;
+            })}
+          </ol> : <p className="machine-v2-empty" role="status">
+            {inProgress ? "No effects have been observed yet — the operation is still in progress."
+              : terminal ? "No changes were recorded for the terminal transition."
+                : "No observed changes were recorded for this transition."}
+          </p>}
+        </div>
+
+        <div className="machine-v2-subsection">
+          <div className="machine-v2-subhead">
+            <h4>Successor</h4>
+            <span className={`machine-v2-badge ${successor.observedVerified ? "machine-v2-badge-observed" : inProgress ? "machine-v2-badge-warn" : "machine-v2-badge-unavailable"}`}>
+              {successor.observedVerified ? "observed" : inProgress ? "pending" : "unavailable"}
+            </span>
+          </div>
+          <div className="machine-v2-successor-grid">
+            <div className="machine-v2-successor-block">
+              <span className="machine-v2-kicker">Observed successor</span>
+              {successor.observed ? (
+                onSelectPc
+                  ? <button
+                    type="button"
+                    className="machine-v2-link"
+                    onClick={() => onSelectPc({ proto: successor.observed!.proto, pc: successor.observed!.pc! })}
+                  >{successor.observed.label}</button>
+                  : <strong>{successor.observed.label}</strong>
+              ) : <span className="machine-v2-muted">{successor.observedLabel}</span>}
+            </div>
+            <div className="machine-v2-successor-block">
+              <span className="machine-v2-kicker">Current cursor</span>
+              <span className={successor.differsFromCurrent ? "machine-v2-differs" : undefined}>{successor.currentLabel}</span>
+            </div>
+          </div>
+          {successor.note && <p className="machine-v2-note">{successor.note}</p>}
+          {successor.differsFromCurrent === true && <p className="machine-v2-notice machine-v2-notice-selected" role="status">
+            Observed successor differs from the current live cursor. This is historical comparison only; execution is unchanged.
+          </p>}
+
+          <div className="machine-v2-subhead machine-v2-subhead-spaced">
+            <h5>Skipped instructions</h5>
+            <span className="machine-v2-badge machine-v2-badge-skipped">{successor.skipped.length} skipped</span>
+          </div>
+          {successor.skipped.length ? <ul className="machine-v2-skipped-list">
+            {successor.skipped.map((item, index) => <li key={`${item.pc}-${item.opcode}-${index}`}>
+              <span className="machine-v2-badge machine-v2-badge-skipped">skipped</span>
+              {onSelectPc
+                ? <button type="button" className="machine-v2-link" onClick={() => onSelectPc({ proto: item.proto, pc: item.pc })}>{item.label}</button>
+                : <span>{item.label}</span>}
+            </li>)}
+          </ul> : <p className="machine-v2-empty">
+            {inProgress ? "Skipped instructions are not yet observed while the operation is in progress." : "No skipped instructions were recorded for this transition."}
+          </p>}
+        </div>
+
+        <div className="machine-v2-subsection">
+          <div className="machine-v2-subhead">
+            <h4>Branch path</h4>
+            <span className="machine-v2-muted">{branches.length} recorded</span>
+          </div>
+          {branches.length ? <ul className="machine-v2-branch-list">
+            {branches.map((branch, index) => <li className={`machine-v2-branch-row machine-v2-branch-${branch.outcome}`} key={`${branch.label}-${index}`}>
+              <span className={`machine-v2-badge machine-v2-branch-badge-${branch.outcome}`}>{branch.outcomeLabel}</span>
+              <span className="machine-v2-branch-label">{branch.label}</span>
+              {branch.detail ? <span className="machine-v2-muted">{branch.detail}</span> : null}
+              {branch.source ? <code className="machine-v2-branch-source">{branch.source}</code> : null}
+            </li>)}
+          </ul> : <p className="machine-v2-empty">
+            {inProgress ? "Branch outcomes pending — the operation is in progress." : "No branch outcomes were recorded for this transition."}
+          </p>}
+        </div>
+      </section>
+      : <div className="machine-v2-empty machine-v2-empty-card" role="status">
+        <strong>Operation unavailable</strong>
+        <p>{unavailableReason || "No transition has been observed yet. Step the VM to record an operation."}</p>
+      </div>}
+    </div>
+  </section>;
+}

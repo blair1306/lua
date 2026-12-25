@@ -4,7 +4,7 @@ import { luaConnections, luaLayers } from "../curriculum/map";
 
 type CoverageSummary = {
   totals: { symbols: number; reviewed: number; pending: number; excluded: number; unresolved?: number; runnable: number; sourceOnly: number };
-  byFile: Record<string, { total: number; reviewed: number; pending: number; excluded: number }>;
+  byFile: Record<string, [number, number, number, number]>;
 };
 
 export function MapPane({
@@ -54,10 +54,10 @@ export function MapPane({
     ? Object.entries(coverage.byFile)
       .filter(([file]) => layerFiles.has(file))
       .reduce((sum, [, row]) => ({
-        total: sum.total + row.total,
-        reviewed: sum.reviewed + row.reviewed,
-        pending: sum.pending + row.pending,
-        excluded: sum.excluded + row.excluded,
+        total: sum.total + row[0],
+        reviewed: sum.reviewed + row[1],
+        pending: sum.pending + row[2],
+        excluded: sum.excluded + row[3],
       }), { total: 0, reviewed: 0, pending: 0, excluded: 0 })
     : undefined;
   return (

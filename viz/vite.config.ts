@@ -39,5 +39,16 @@ function offlineServiceWorker(): Plugin {
 export default defineConfig({
   plugins: [react(), offlineServiceWorker()],
   worker: { format: "es" },
-  build: { target: "es2022" },
+  build: {
+    target: "es2022",
+    modulePreload: { polyfill: false },
+    minify: "terser",
+    cssMinify: "lightningcss",
+    terserOptions: {
+      ecma: 2022,
+      compress: { passes: 2 },
+      mangle: true,
+      format: { comments: false },
+    },
+  },
 });

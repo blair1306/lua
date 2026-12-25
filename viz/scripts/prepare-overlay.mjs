@@ -22,7 +22,7 @@ const transforms = {
     ["int luaK_exp2anyreg (FuncState *fs, expdesc *e) {", "int luaK_exp2anyreg (FuncState *fs, expdesc *e) {\n  VIZ_EXPTRACE(e, fs);"],
   ],
   "lparser.c": [
-    ["static void singlevar (LexState *ls, expdesc *var) {", "static void singlevar (LexState *ls, expdesc *var) {\n  VIZ_EXPTRACE(var, ls->fs);"],
+    ["  buildvar(ls, str_checkname(ls), var);", "  buildvar(ls, str_checkname(ls), var);\n  VIZ_EXPTRACE(var, ls->fs);"],
     ["  else simpleexp(ls, v);", "  else simpleexp(ls, v);\n  VIZ_EXPTRACE(v, ls->fs);"],
     ["  leavelevel(ls);\n  return op;  /* return first untreated operator */", "  leavelevel(ls);\n  VIZ_EXPTRACE(v, ls->fs);\n  return op;  /* return first untreated operator */"],
   ],
@@ -55,6 +55,7 @@ const transforms = {
   ],
   "lvm.c": [
     ["    vmfetch();", '    vmfetch();\n  VIZ_TRACE("vm", "fetch", ci, pc - 1, GET_OPCODE(i), (int)(pc - cl->p->code - 1));'],
+    ["        setobj(L, uv->v.p, s2v(ra));", '        VIZ_TRACE("upvalue", "write", uv, uv->v.p, (int)(uv->v.p - s2v(L->stack.p)), (int)ttypetag(s2v(ra)));\n        setobj(L, uv->v.p, s2v(ra));'],
     ["      tag = luaT_callTMres(L, tm, t, key, val);  /* call it */", '      VIZ_TRACE("metamethod", "index-call", (void *)tm, (void *)t, loop, tag);\n      tag = luaT_callTMres(L, tm, t, key, val);  /* call it */'],
     ["    t = tm;  /* else try to access 'tm[key]' */", '    VIZ_TRACE("metamethod", "index-chain", (void *)t, (void *)tm, loop, tag);\n    t = tm;  /* else try to access \'tm[key]\' */'],
     ["      luaT_callTM(L, tm, t, key, val);", '      VIZ_TRACE("metamethod", "newindex-call", (void *)tm, (void *)t, loop, hres);\n      luaT_callTM(L, tm, t, key, val);'],
@@ -86,6 +87,9 @@ const transforms = {
     ["void luaC_barrier_ (lua_State *L, GCObject *o, GCObject *v) {", 'void luaC_barrier_ (lua_State *L, GCObject *o, GCObject *v) {\n  VIZ_TRACE("gc", "forward-barrier", o, v, G(L)->gcstate, G(L)->gckind);'],
     ["void luaC_barrierback_ (lua_State *L, GCObject *o) {", 'void luaC_barrierback_ (lua_State *L, GCObject *o) {\n  VIZ_TRACE("gc", "backward-barrier", o, G(L)->grayagain, G(L)->gcstate, getage(o));'],
     ["static void freeobj (lua_State *L, GCObject *o) {", 'static void freeobj (lua_State *L, GCObject *o) {\n  VIZ_TRACE("gc", "sweep-free", o, o->next, o->tt, o->marked);'],
+    ["      if (iscleared(g, gckeyN(n)))  /* unmarked key? */\n        setempty(gval(n));  /* remove entry */", '      if (iscleared(g, gckeyN(n))) {  /* unmarked key? */\n        VIZ_TRACE("gc", "weak-clear-key", h, n, (int)(n - gnode(h, 0)), (int)(size_t)gckeyN(n));\n        setempty(gval(n));  /* remove entry */\n      }'],
+    ["      GCObject *o = gcvalarr(h, i);\n      if (iscleared(g, o))  /* value was collected? */\n        *getArrTag(h, i) = LUA_VEMPTY;  /* remove entry */", '      GCObject *o = gcvalarr(h, i);\n      if (iscleared(g, o)) {  /* value was collected? */\n        VIZ_TRACE("gc", "weak-clear-value", h, o, (int)i, -1);\n        *getArrTag(h, i) = LUA_VEMPTY;  /* remove entry */\n      }'],
+    ["      if (iscleared(g, gcvalueN(gval(n))))  /* unmarked value? */\n        setempty(gval(n));  /* remove entry */", '      if (iscleared(g, gcvalueN(gval(n)))) {  /* unmarked value? */\n        VIZ_TRACE("gc", "weak-clear-value", h, gcvalueN(gval(n)), -1, (int)(n - gnode(h, 0)));\n        setempty(gval(n));  /* remove entry */\n      }'],
   ],
 };
 

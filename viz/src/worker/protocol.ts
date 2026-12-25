@@ -39,6 +39,17 @@ type WorkerRequestBase =
         | { kind: "complete" };
       maxSteps?: number;
     }
+  | { type: "INSPECT_OBJECT"; requestId?: number; address?: number; objectId?: string }
+  | {
+      type: "QUERY_HISTORY";
+      requestId: number;
+      scope: "changes" | "events";
+      subject?: string | number;
+      kind?: string;
+      offset: number;
+      limit: number;
+    }
+  | { type: "RUN_UNTIL_CHANGED"; requestId: number; watch: LuaWatch; breakpoints?: string[]; maxSteps?: number }
   | { type: "CANCEL_STOP"; requestId: number };
 
 export type WorkerRequest = WorkerRequestBase & ResponseMeta;
@@ -75,7 +86,7 @@ export type LuaThreadInfo = {
 
 type WorkerResponseBase =
   | { type: "READY"; abi: AbiLayout }
-  | { type: "STATE"; status: number; snapshot: LuaSnapshot; proto: LuaProto[]; blocks: LuaBlock[]; traces: LuaTrace[]; traceReset?: boolean; traceTotal?: number; traceEarliest?: number; gc: LuaGcSnapshot; consoleLines?: LuaConsoleLine[]; consoleReset?: boolean; consoleTotal?: number; bytes?: number[]; breakpoint?: boolean; gcResult?: number; gcReverse?: "reversed" | "none" | "unreachable"; memorySize?: number; microTarget?: number; microHit?: boolean; microIncomplete?: boolean; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection; symbolic?: LuaSymbolicTrace; gcList?: LuaGcListPage | null }
+  | { type: "STATE"; status: number; snapshot: LuaSnapshot; proto: LuaProto[]; blocks: LuaBlock[]; traces: LuaTrace[]; transition?: LuaTransition; history?: { earliestStep: number; latestStep: number; changes: number; events: number }; object?: LuaObjectInspection | null; traceReset?: boolean; traceTotal?: number; traceEarliest?: number; gc: LuaGcSnapshot; consoleLines?: LuaConsoleLine[]; consoleReset?: boolean; consoleTotal?: number; bytes?: number[]; breakpoint?: boolean; gcResult?: number; gcReverse?: "reversed" | "none" | "unreachable"; memorySize?: number; microTarget?: number; microHit?: boolean; microIncomplete?: boolean; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection; symbolic?: LuaSymbolicTrace; gcList?: LuaGcListPage | null }
   | { type: "MEMORY"; bytes: number[]; address: number; length: number; snapshotStep: number; memorySize: number }
   | { type: "INSPECT"; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection }
   | { type: "GC_LIST"; gcList: LuaGcListPage | null }
@@ -83,6 +94,18 @@ type WorkerResponseBase =
   | { type: "INDEX"; result: { index: number; valid?: boolean; address?: number; syntheticNil?: boolean; value?: LuaValueEntry; error?: string } }
   | { type: "THREADS"; threads: LuaThreadInfo[] }
   | { type: "THREAD_SNAPSHOT"; address: number; snapshot: LuaSnapshot | null; error?: string }
+  | { type: "OBJECT"; object: LuaObjectInspection | null; error?: string; snapshotStep?: number }
+  | { type: "HISTORY"; requestId: number; snapshotStep?: number; page: LuaHistoryPage }
+  | {
+      type: "WATCH_RESULT";
+      requestId: number;
+      outcome: "changed" | "complete" | "error" | "cancelled" | "exhausted";
+      snapshot: LuaSnapshot;
+      transition?: LuaTransition;
+      change?: LuaChange;
+      reason?: string;
+      steps: number;
+    }
   | {
       type: "STOP_RESULT";
       requestId: number;
@@ -131,6 +154,7 @@ export type LuaProto = {
 };
 
 export type LuaBlock = {
+  id?: string;
   address: number;
   size: number;
   tag: number;
@@ -228,6 +252,7 @@ export type LuaSymbolicTrace = {
 
 export type LuaTrace = {
   hook: number;
+  runtimeHook?: number;
   step: number;
   category: string;
   name: string;
@@ -328,4 +353,130 @@ export type LuaGcSnapshot = {
 export type AbiLayout = {
   ptrSize: number;
   structs: Record<string, { size: number; fields: Record<string, number>; fieldSizes: Record<string, number> }>;
+};
+
+export type LuaObservedValue = {
+  tag: string;
+  value: string | number | boolean;
+  objectId?: string;
+  objectAddress?: number;
+  truncated?: boolean;
+};
+
+export type LuaBranch = {
+  label: string;
+  outcome: "taken" | "skipped" | "not-reached";
+  detail?: string;
+  source?: string;
+};
+
+export type LuaChange = {
+  id: string;
+  kind: "register" | "upvalue" | "object" | "frame" | "allocation" | "free" | "binding" | "return" | "gc" | "other";
+  label: string;
+  subject: string | number;
+  thread?: number;
+  frameAddress?: number;
+  activation?: string;
+  register?: number;
+  local?: string;
+  field?: string;
+  objectId?: string;
+  before?: LuaObservedValue;
+  after?: LuaObservedValue;
+};
+
+export type LuaTransition = {
+  id: string;
+  step: number;
+  fromStep: number;
+  toStep: number;
+  kind: "instruction" | "line" | "run" | "gc" | "micro" | "compile" | "terminal";
+  status: number;
+  thread: number | null;
+  frameAddress: number | null;
+  activation: string | null;
+  proto: number | null;
+  pc: number | null;
+  word: number | null;
+  opcode: string | null;
+  line: number | null;
+  operation: "completed" | "called" | "returned" | "yielded" | "errored" | "in-progress" | "terminal";
+  operands: Array<{ label: string; register?: number; value: LuaObservedValue }>;
+  successor?: { proto: number; pc: number; line: number };
+  skipped?: Array<{ proto: number; pc: number; opcode: string; word?: number }>;
+  branches: LuaBranch[];
+  changes: LuaChange[];
+  eventHooks: number[];
+  eventHooksTruncated?: boolean;
+  changesTruncated?: boolean;
+  description: string;
+};
+
+export type LuaObjectRef = {
+  objectId: string;
+  address: number;
+  kind: string;
+  label: string;
+  relationship: "root" | "strong" | "weak" | "ephemeron" | "capture" | "metatable" | "prototype" | "field";
+  source?: string;
+  value?: LuaObservedValue;
+};
+
+export type LuaObjectInspection = {
+  objectId: string;
+  address: number;
+  kind: string;
+  label: string;
+  value?: LuaObservedValue;
+  entries?: Array<{
+    key: LuaObservedValue;
+    value: LuaObservedValue;
+    storage?: "array" | "hash" | "upvalue";
+    mainPosition?: number;
+    nodeIndex?: number;
+  }>;
+  references: LuaObjectRef[];
+  incoming?: LuaObjectRef[];
+  rootPath?: LuaObjectRef[];
+  gc?: {
+    color?: "white" | "gray" | "black";
+    age?: string;
+    marked?: number;
+    weakMode?: "keys" | "values" | "all" | "ephemeron";
+    finalizable?: boolean;
+    freedStep?: number;
+  };
+  truncated?: boolean;
+};
+
+export type LuaWatch = {
+  kind: "register" | "local" | "upvalue" | "field";
+  thread?: number;
+  frameAddress?: number;
+  activation?: string;
+  proto?: number;
+  local?: string;
+  register?: number;
+  objectId?: string;
+  objectAddress?: number;
+  key?: string | number;
+  label?: string;
+};
+
+export type LuaHistoryEntry = {
+  step: number;
+  transitionId?: string;
+  change?: LuaChange;
+  trace?: LuaTrace;
+};
+
+export type LuaHistoryPage = {
+  scope: "changes" | "events";
+  offset: number;
+  total: number;
+  entries: LuaHistoryEntry[];
+  earliestStep?: number;
+  latestStep?: number;
+  unavailable?: string;
 };

@@ -1,20 +1,21 @@
-# Lua 5.5.1 Internals Debugger & Guided Source Workbench — Specification
+# Lua 5.5.1 Interactive Virtual Machine — Specification
 
 ## 1. Overview & Goals
 
 ### 1.1 Purpose
-Build a client-side workbench inside `viz/` that teaches an experienced systems programmer to read Lua 5.5.1's original C implementation independently. The debugger lets the reader check their understanding against a real execution.
+Build a reversible Lua 5.5.1 machine in the browser. A user can paste a Lua program, step through its execution, and follow a value through registers, stack frames and objects. At every stop the interface must answer three questions: **Where is execution paused? What just changed? Which operation caused it?**
 
-**Reader profile.** Assume fluency in C, memory layout, pointers, macros, and conventional debugging. Introduce dynamic-language implementation concepts at first use. For example, explain which part of a `TValue` determines how to interpret its payload, where Lua tests that tag, and how the test changes dispatch. Link to the relevant declaration and use site.
+**Audience.** Assume familiarity with Lua. A user needs no C knowledge to operate the machine, understand the path an instruction took, inspect a shared object or reverse a mutation. An implementer can inspect the same observation down to its bytes and original C expression.
 
-**Guided investigation.** Start each investigation with a concrete question. Show a short passage in its original file, invite a prediction, then run the example to check it. Explain the result by tracing it back to the decisive expression, branch, or invariant in the C source.
+**Three levels of detail, one execution:**
 
-**Chapter outcome.** With the guide hidden, the reader should be able to find the relevant code in an unmodified Lua checkout, follow the control or data flow across files, and explain the observed behavior using the original identifiers.
+| Level | What the user sees | How to reach it |
+|---|---|---|
+| **Machine** | Lua, bytecode, the current operation, typed values, calls, objects, references and changes over time | Default workspace |
+| **Internals** | Instruction bits, raw tags, addresses, stack slots, allocation layout, collector metadata and bytes | Expand the selected instruction, value, frame or object |
+| **Implementation** | Original C files, headers, macros and captured C events | **View implementation** on the selection, or open **Reference** |
 
-The tool unifies three capabilities in a single workspace:
-1. **Live Bytecode & Prototype Disassembler (`luac.nl++`)**: Compiles user Lua 5.5.1 code on the fly, displaying nested `Proto` hierarchies, constants, locals, upvalues, control-flow jump arcs, and interactive 32-bit instruction bitfield breakdowns.
-2. **mGBA-Style VM, Stack & Linear-Memory Debugger**: Executes user input on genuine Lua 5.5.1 compiled to WebAssembly (`wasm32`), allowing forward and backward stepping by **C micro-operation**, **VM instruction**, **Lua source line**, or **GC single-step** while inspecting live registers, `CallInfo` frames, `UpVal` pointers, `Table` nodes, `GCObject` lists, raw hex bytes, and decoded C structs.
-3. **Guided C Source Reading Curriculum**: Organizes 14 chapters by subsystem, with synchronized C source highlighting, pinned headers, and runnable investigations.
+**Guide** is an optional companion for learning to read Lua's implementation (§6). Its fourteen chapters use the same machine and inspection tools available to arbitrary programs. No machine feature requires chapter selection, a lesson fixture or progress through a course.
 
 ### 1.2 Hard Constraints & Non-Goals
 - **Clean Overlay (Zero Root Source Mutation)**: `git diff` across the root Lua 5.5.1 files (`/*.c`, `/*.h`, `/makefile`) MUST remain completely empty. All instrumentation is applied to build-time copies inside `viz/native/build/src/` (gitignored) using C `#line` directives so `__FILE__` and `__LINE__` match the unmodified root files verbatim.
@@ -41,7 +42,7 @@ All surfaces use matte, paper/desktop-utility grays and crisp `1px solid` hairli
 | `--ink-secondary` | `#575753` | Comments, ASCII column, byte offsets, type labels |
 | `--ink-muted` | `#8A8A84` | Zeroed memory (`00`), unused stack capacity, disabled controls |
 | `--ink-link` | `#1D4ED8` | Clickable memory pointers (`@0x00104a0`) and C symbol links |
-| `--state-pc-bg` | `#FFF3BF` | Active `pc` row & active C line (`2px solid #B45309` left indicator) |
+| `--state-pc-bg` | `#FFF3BF` | Live Lua line, PC row and corresponding captured C location when open (`2px solid #B45309` left indicator) |
 | `--state-write-bg` | `#FCE8E6` | Bytes, registers, or struct fields written on last step (ink `#991B1B`) |
 | `--state-read-bg` | `#E8F0FE` | Bytes, registers, or struct fields read on last step (ink `#1E3A5F`) |
 | `--state-alloc-bg` | `#E6F4EA` | Heap block allocated on last step (ink `#137333`) |
@@ -70,48 +71,42 @@ All surfaces use matte, paper/desktop-utility grays and crisp `1px solid` hairli
 - **Motion Policy**: Instantaneous state updates (`0ms` transitions) when stepping—matching native hardware debuggers (`mGBA`, `x64dbg`, `gdb -tui`) with zero pulsing or glowing effects.
 - **Universal Pointer Linking**: Every address (`@0x...`) rendered anywhere in the UI is clickable and focuses that address in the RAM Tile Map, Hex Dump, and Typed Struct Overlay.
 
-### 2.3 Five-Pane Docking Workspace and Default Guided Layout
-**Map of Lua** opens on first visit (§6). Selecting a passage opens **Guided source**. Returning readers can resume their last passage or open the map. A direct link opens its target without overwriting the saved workspace or executing code automatically.
+### 2.3 Machine workspace and navigation
+**First visit.** Open **Machine** with the editable Lua example from §2.5, compiled and ready for the first step. Show its actual bytecode immediately. Wait for an explicit execution action. Keep chapter navigation, C files, header pins and lesson commentary out of the default layout and primary toolbar.
 
-In Guided source, give the original C file 50–60% of the desktop width. Stack Lua source above bytecode on the left; show the current frame, registers, and call stack on the right. Expand commentary inline at the relevant C passage. A single bottom inspector switches between Explanation (investigation question, progress and evidence), Memory, Structures, Trace, and Console. Keep lesson navigation visible when switching inspectors.
+**Returning users.** Restore the local draft and layout; offer to resume a saved investigation. Show any saved replay target separately from the live position. Direct links open an isolated preview. Opening, restoring or switching views never runs code, seeks or replaces a draft.
 
-At 730 × 705, collapse side panes into keyboard-accessible tabs. Keep reading position, lesson progress, and controls reachable without page-level horizontal scrolling. Long source lines scroll within the reader. Tab switches preserve selection and scroll offsets. Indicate execution, reading selection, and observed changes with text or icons as well as color.
+**Controls.** Group Restart, Step back, Step forward, Run/Pause, speed and breakpoints together. Use one step-unit selector, initially **Instruction**, with **Lua line**, **Captured event** and **GC step** available. Label explicit GC actions separately from ordinary execution. Keep the active thread, function, Lua line, PC and run status visible when applicable. On completion or error show the actual outcome.
 
-**Full workbench** retains the resizable five-pane layout with `1px` borders and saved presets (`Default Debugger`, `Compiler Focus`, `Table & RAM Focus`, `GC Focus`, `Guided Reading`). Both views share the active workspace's compiled chunk, execution position, breakpoints, and source navigation history.
-
-The reference full layout:
+**Desktop layout.** Use five resizable areas: Lua editor, instructions, frames and registers, current operation, and object memory. Keep the panes in place while stepping. The timeline and bottom inspector span the workspace. This sketch shows the references immediately before `b.x = 100`; the object label and decoded instruction display are illustrative.
 
 ```text
-+-------------------------------------------------------------------------------------------------------+
-| TOOLBAR: [Mode: Sandbox | Ch 01..14 v] [Preset Labs v] | [Reset] [|<] [<Back] [Micro>] [Op>] [Line>]  |
-|          [GC Step>] [Run/Pause] [Clock: 10Hz v]        | [Pin: lobject.h] [Pin: lstate.h] [Share URL] |
-+-------------------------------------------------------------------------------------------------------+
-| TIMELINE: Step 00142 / 00310 [==========|--------------------]  Op #038 OP_SETFIELD -> luaH_newkey    |
-+------------------------+------------------------------------+-----------------------------------------+
-| PANE A: LUA INPUT      | PANE B: PROTO & DISASSEMBLY        | PANE C: VM REGISTERS & STACK            |
-| [Editor] [Compiler]    | [Proto Tree] [Code] [K / Upv / Loc]| [Unified L->stack] [C-API] [Coroutines] |
-|                        |                                    |                                         |
-| 1 local t = {10, 20}   | main <input:1,3> (6 ops, 3 regs)   | Slot Frame Reg   Address    Tag     Val |
-| 2 t.x = t[1] + 5       | 01 NEWTABLE  0 0 2   ; array=2     | 000  ci#1  func  0x0010310  VLCL    fn  |
-| 3 return t.x           | 02 EXTRAARG  0                     | 001  ci#1  R[0]  0x0010320  VTABLE  ->  |
-|                        |>05 SETFIELD  0 0 129 ; "x" 15      | 002  ci#1  R[1]  0x0010330  VNUMINT 15  |
-|                        | +--------------------------------+ | <-- L->top (0x0010340)                  |
-|                        | |31..24 C|23..16 B|15|14..7 A|Op | | Open UpVals: (none) | TBC: (empty)      |
-|                        | +--------------------------------+ |                                         |
-+------------------------+------------------------------------+-----------------------------------------+
-| PANE D: RAM TILE MAP, HEX VIEWER & STRUCT OVERLAY           | PANE E: SYNCED C SOURCE & HEADERS       |
-| [Heap Map: Type | GC] [Table Lab] [strt] [GC Lists] [Debug] | [Active: ltable.c] [lobject.h] [lstate] |
-| +------------------------+--------------------------------+ |                                         |
-| | 0x10000 [S][S][T][A..] | Struct @ 0x0010680: Table (32B)| | 845: static int luaH_newkey (...) {     |
-| | 0x10400 [N...][P][C..] | flags: 0x3f | lsizenode: 0     | |>852:   Node *mp = mainpositionTV(t, key)|
-| |                        | asize: 2 | array: 0x00106C0    | | 853:   if (!isempty(gval(mp)) ...       |
-| | Raw Hex @ 0x0010680    | Inverted Array @ 0x00106C0:    | |                                         |
-| | 10680: 90 05 01 00 05  |  [-2] Val[1]=20 | [-1] Val[0]=10| | [Collapsible Guided Chapter Drawer]    |
-| | 10688: 08 3f 00 02 00  |  [ 0] lenhint=2 | Tags:[03,03] | |                                         |
-+--------------------------+----------------------------------+-----------------------------------------+
-| STATUS: L @ 0x10108 | G(L) @ 0x101D0 | Live Heap: 18,412 B (47 blocks) | GC: GCSpropagate (debt -240) |
-+-------------------------------------------------------------------------------------------------------+
++-----------------------------------------------------------------------------------+
+| Lua 5.5.1   Machine   Compiler   Memory   GC   Reference   Guide      Open  Share |
+| Restart    <   >   [Instruction]    Run    Speed    Breakpoints      Paused :3    |
++--------------------------+-----------------------------+--------------------------+
+| Lua                      | Instructions                | Call stack / Registers   |
+|   local a = { x = 42 }   | ...                         | main                     |
+|   local b = a            |   MOVE      R1 R0           | R0  a   table #1         |
+| > b.x = 100              | > SETFIELD  R1 "x" 100      | R1  b   table #1         |
+|   return a.x             |   GETFIELD  R2 R0 "x"       |                          |
+|                          +-----------------------------+                          |
+|                          | Next: store 100 in R1["x"]  |                          |
++--------------------------+-----------------------------+--------------------------+
+| Objects      a (R0) ----+                                                         |
+|                         +----> Table #1   x: integer 42                           |
+|              b (R1) ----+                                                         |
++-----------------------------------------------------------------------------------+
+| Timeline     -------------------o-----------------------    Previous / Next event |
+| Changes    Watches    Events    Console    Raw memory                             |
++-----------------------------------------------------------------------------------+
 ```
+
+**Views.** Compiler focuses on compilation and prototypes, Memory on objects and storage, and GC on reachability and collection. Reference opens the C reader. Guide opens the Map of Lua or a saved passage. Keep the active program, breakpoints, execution position, selection and history across views. Loading a lesson fixture is a separate explicit action that preserves the user's program (§5.6–5.7).
+
+Retain saved layouts (`Default Debugger`, `Compiler Focus`, `Table & RAM Focus`, `GC Focus`, `Guided Reading`). `Default Debugger` uses the Machine layout. In Guided Reading, give original C 50–60% of desktop width, Lua above bytecode on the left, and registers and callers on the right. Keep commentary inline, lesson navigation visible and the bottom inspector switchable among Explanation, Memory, Structures, Trace and Console.
+
+**Narrow layout.** At 730 × 705, keep execution controls, position and the latest change visible. Collapse side panes into keyboard-accessible tabs. Preserve focus, selections, scroll offsets and lesson progress. Scroll long lines and wide tables locally. Provide a keyboard-navigable list equivalent for each diagram. Distinguish execution, inspection and changes by text or shape as well as color.
 
 ### 2.4 Keyboard Shortcuts
 | Key | Action |
@@ -123,6 +118,32 @@ The reference full layout:
 | `g` | Step Garbage Collector (`singlestep`) |
 | `Space` | Run / Pause continuous clock |
 | `[` / `]` | Toggle pinned `lobject.h` / `lstate.h` reference drawers |
+
+Shortcuts apply when the workbench owns focus. Preserve normal editing and dialog behavior. Provide button equivalents, visible keyboard focus and a keyboard alternative to every context menu.
+
+### 2.5 First interaction: follow a shared table
+
+```lua
+local a = { x = 42 }
+local b = a
+b.x = 100
+return a.x
+```
+
+1. Step until `b` is in scope. Show two register bindings leading to **one** table, with `x: integer 42`. Selecting either binding focuses that same table and highlights both references.
+2. Step the store. Keep the table selected and show `x: integer 42 → integer 100` on the object and in **Changes**. Identify `b.x = 100` and the executed instruction as the cause. Both registers still contain the same reference.
+3. Reverse the store. Restore `42`, both references and the instruction boundary. Step forward again and finish. Show the returned integer `100`.
+4. Replace `local b = a` with `local b = { x = 42 }`. Two objects with equal contents now appear. Only `b.x` changes; the result is `42`.
+
+These interactions must work with Guide and Reference closed. All names, relationships and changes come from the user's compiled program and live run. The example uses ordinary editor and debugger behavior throughout.
+
+### 2.6 Execution, inspection and history
+
+- **Execution cursor.** Mark the next instruction at a paused VM boundary. Show the last completed operation and its effects separately. At a captured event inside an instruction, identify the enclosing instruction and mark the operation in progress. A terminal state has no next instruction.
+- **Inspection cursor.** Selecting a different instruction, prototype, caller, suspended coroutine or object changes only the inspection context. Keep the live location visible, distinguish the selection and offer **Return to execution**. Never attach live register values to an unrelated frame or PC.
+- **Changes.** Show typed before/after values, changed references, calls, returns, allocations, frees and control transfers for the selected transition. Link each change to its cause and subject. For a line step, group the constituent instructions in execution order. A long seek identifies its destination and the adjacent transition shown.
+- **Watches.** Pin a local, upvalue, object or table field. Show its history, jump to a previous or next recorded change, or **Run until changed**. Identify a change of binding separately from mutation of the referenced object. Show when a local goes out of scope or an object is freed. Inspection must never invoke Lua code, including metamethods, or keep an object alive.
+- **Events.** Filter the timeline by subject or event kind, including calls, returns, tail calls, coroutine transfers, errors, upvalue closes, metamethods, allocations, resizes, barriers and GC phases. Browsing a record leaves execution in place. **Go to event** explicitly seeks to that occurrence. Show the available history range and gaps.
 
 ---
 
@@ -187,6 +208,7 @@ In `wasm32`, pointers and `size_t` are `4` bytes while `lua_Integer` (`long long
 |---|---|---|---|
 | **RAM / Heap** | `lmem.c` via `lua_newstate(viz_alloc, ud)` | Built-in `lua_Alloc` callback (`lmem.c:206` passes `LUA_T*` tag in `osize` when `ptr == NULL`) | `ALLOC(new_ptr, size, lua_tag)`, `REALLOC(old_ptr, new_ptr, osize, nsize)`, `FREE(old_ptr, osize)` |
 | **VM Fetch** | `lvm.c`: `vmfetch()` & `vmcase(op)` | Macro hook in `lvm.c` | `VM_OP(L, ci, pc, instr, opcode, base, top, c_line)` |
+| **Instruction effects** | `lvm.c` dispatch, arithmetic helpers, stores and fallback paths | Capture executed branches and accesses in the overlay; correlate with the next boundary or interruption | Executing thread/frame, operation occurrence, operand source, actual destination, branch outcome and successor when known |
 | **Calls & Stack** | `ldo.c`: `luaD_precall`, `luaD_poscall`, `luaD_pretailcall`, `luaD_reallocstack`, `luaD_throw` | Overlay trace | `CALL_PUSH`, `CALL_POP`, `TAILCALL`, `STACK_REALLOC(old_base, new_base, new_size)`, `ERR_THROW(status)` |
 | **Upvalues & TBC** | `lfunc.c`: `luaF_findupval`, `luaF_closeupval`, `luaF_newtbcupval`, `poptbclist` | Overlay trace | `UPVAL_OPEN(upv, stk_slot)`, `UPVAL_REUSE(upv)`, `UPVAL_CLOSE(upv, val_addr)`, `TBC_MARK(stk_slot, delta)`, `TBC_CLOSE(stk_slot)` |
 | **Coroutines** | `ldo.c`: `lua_yieldk`, `resume` | Overlay trace | `CORO_YIELD(from_L, nyield)`, `CORO_RESUME(to_L, nargs)` |
@@ -225,8 +247,8 @@ typedef struct VizEvent {
 ```
 
 ### 4.2 Allocation Ledger & Byte-Level Diff Log
-- **Allocation Ledger (`VizBlock`)**: Hash map keyed by `addr` tracking `{ addr, size, lua_tag, alloc_step, free_step }` for every block live or freed during the session.
-- **Per-Step Byte Diffs**: Before and after each step, `bridge.c` compares active `L->stack` slots and dirty-flagged tracked allocations, recording compact `{ addr: u32, len: u16, old_bytes, new_bytes }` records. This drives exact `--state-write-bg` highlighting down to individual bytes in the Hex Dump and fields in the Struct Decoder.
+- **Allocation ledger (`VizBlock`)**: Give each allocation a run-local identity and track `{ id, addr, size, lua_tag, alloc_step, free_step }`. Index live blocks by address. Keep the lifetime and relocation history separately so reuse of a freed address creates a distinct identity. Preserve an object's identity when its backing storage changes, e.g. during table resize. Label historical bytes with their capture position.
+- **Per-step byte diffs**: Before and after each step, `bridge.c` compares active `L->stack` slots and dirty-flagged tracked allocations, recording compact `{ addr: u32, len: u16, old_bytes, new_bytes }` records. Highlight changed bytes in the Hex Dump and fields in the Struct Decoder. Only recorded accesses can establish a read or a write of an unchanged value.
 
 ### 4.3 Checkpointed replay and verified events
 - A **C micro-operation** means an instrumented event. Between events the reader can browse arbitrary statements; only captured locations have runtime observations. Distinguish compiler events, VM instruction boundaries, runtime hooks and explicit GC actions. Each has its own position; never infer a hook number from a PC or retained ring length.
@@ -235,28 +257,39 @@ typedef struct VizEvent {
 - Verify the compilation, phase, thread, frame, prototype, PC and event occurrence wherever applicable. Match logical identities across runs; raw addresses belong to one run. Report divergence, unavailable evidence, or budget exhaustion and offer retry or restart. Never substitute the latest available hook. Display only diffs from compatible snapshots and identify gaps or truncation.
 - **Infinite-Loop Isolation**: All WASM execution lives in a Web Worker (`luaWorker.ts`), executing in bounded slices (`<= 2,000` micro-steps per tick) so `while true do end` remains smoothly pauseable, scrubbable, and editable.
 
+### 4.4 Execution transitions
+
+The worker associates each observed operation with its before and after positions, thread, frame activation, prototype, PC, occurrence, typed effects and relevant events. Distinguish instructions that complete, enter another frame, suspend, fail or remain in progress. Preserve the association with the initiating operation when a result arrives on return. Multiple visits to one PC and recursive calls must remain distinguishable.
+
+Use these transitions for the operation display, history, changes and watches. Track a local by thread, activation and live range; follow a captured variable through its upvalue identity. Stack growth, frame reuse and address reuse must never silently redirect a watch. Use bounded indexes and paged queries, recovering older observations by verified replay when possible. Report unavailable or partial history explicitly. Discard observations from an incompatible compilation.
+
 ---
 
-## 5. Panel-by-Panel Functional Specification
+## 5. Machine views and optional tools
 
-### 5.1 Pane A — Lua Input & Single-Pass Compiler View
+### 5.1 Lua input and single-pass compiler
 1. **`[Editor]` Tab**:
    - CodeMirror 6 configured with Lua 5.5 syntax (including Lua 5.4/5.5 `<const>`, `<close>`, and `global` declarations), line numbers, clickable breakpoint gutter, and active execution line shading (`--state-pc-bg`).
-   - Hovering a source line highlights matching bytecode rows in Pane B.
-   - Live compile debounce (`150 ms`): syntax errors display inline at the exact `llex.c` / `lparser.c` error line without clearing the previous valid disassembly until fixed or forced.
+   - Hovering or focusing a source line highlights matching bytecode rows. Selecting an instruction reveals its Lua line.
+   - Live compile debounce (`150 ms`): show diagnostics on the reported Lua line. Keep the previous valid disassembly clearly labeled stale while the edit is invalid. Prevent stepping stale code. Successful compilation prepares the new chunk and waits for an execution action.
 2. **`[Compiler]` Tab** (`llex.c`, `lparser.c`, `lcode.c`):
    - **Token Stream Strip**: Shows lexed tokens with lookahead token highlighted.
    - **`FuncState` & `expdesc` Inspector**: When stepping through the compile phase (`step_id` in `COMPILE` range), displays:
      - Active `FuncState`: `freereg` (scratch register watermark), `nactvar`, `nk`, `pc`, nested `BlockCnt` chain.
      - Active `expdesc` card: `expkind` (`VVOID`, `VNIL`, `VKINT`, `VKFLT`, `VKSTR`, `VLOCAL`, `VUPVAL`, `VGLOBAL`, `VVARGVAR`, `VINDEXED`, `VINDEXUP`, `VINDEXI`, `VINDEXSTR`, `VJMP`, `VRELOC`, `VNONRELOC`, `VCALL`, `VVARARG`), payload union fields, and pending patch lists (`t`, `f`).
 
-### 5.2 Pane B — `Proto` Disassembler & 32-Bit Instruction Decoder (`luac.nl++`)
+### 5.2 Instructions and current operation
+
+Show the operation in terms of named locals, typed operands and their destinations. For example, before `ADD`, show `R0 (a): integer 10` and `R1 (b): integer 20` feeding a possible write to `R2`. After stepping, show the observed result, actual successor and any skipped fallback. If dispatch enters a metamethod, follow the call and show where its result eventually lands. The operand display must also handle constants, immediates, upvalues, variable result ranges and operations with no register destination.
+
+Label decoded effects as possible until verified. Use observed read/write colors only for captured effects. Keep the last operation visible as the PC advances. Selecting an operand focuses its register, constant, upvalue, object or jump target.
+
 1. **`Proto` Tree Header**:
    - Selectable tree of `main` chunk `Proto` and nested `p[0..sizep-1]` child prototypes with summary badges (`numparams`, `isvararg` flags `PF_VAHID`/`PF_VATAB`, `maxstacksize`, `sizecode`, RAM `@0x...`).
 2. **Disassembly Grid**:
-   - Columns: `BP | PC | Line | Raw Hex | Opcode | Operands | Semantic Annotation`
+   - Machine shows the breakpoint gutter, PC, Lua line, opcode and resolved operands. Expanded disassembly shows `BP | PC | Line | Raw Hex | Opcode | Operands | Semantic Annotation`.
    - Left margin renders crisp rectilinear jump connectors for `OP_JMP`, `OP_FORPREP`, `OP_FORLOOP`, `OP_TFORPREP`, `OP_TFORLOOP`, and 1-instruction conditional skips (`OP_EQ*`, `OP_LT*`, `OP_LE*`, `OP_TEST*`, `OP_LFALSESKIP`, and arithmetic `OP_ADD*` skipping `OP_MMBIN*`).
-3. **32-Bit Instruction Bitfield Ribbon** (pinned at bottom of Pane B):
+3. **32-Bit Instruction Bitfield Ribbon** (pinned in expanded disassembly):
    - Displays all 32 bits (`31..0`) of the selected/active `Instruction` split into exact Lua 5.5 `OpMode` bit ranges (`lopcodes.h:19-26`):
      - `iABC`: `C[31:24] | B[23:16] | k[15] | A[14:7] | Op[6:0]`
      - `ivABC`: `vC[31:22] | vB[21:16] | k[15] | A[14:7] | Op[6:0]`
@@ -267,7 +300,12 @@ typedef struct VizEvent {
 4. **`[K / Upv / Loc]` Sub-Tab**:
    - Tables for `Proto->k[]` constants, `Proto->upvalues[]` (`name`, `instack`, `idx`, `kind`), and `Proto->locvars[]` (`varname`, `startpc..endpc`).
 
-### 5.3 Pane C — VM Register Window & Stack Inspector
+### 5.3 Frames, registers and stack
+
+Start with callers and the current frame's register names, local names when in scope, Lua types and values. Distinguish integer and float, `nil`, unused capacity and unavailable data. Expand the same rows into physical slots. Show arguments becoming callee registers, results reaching the caller, tail calls reusing frames and coroutines retaining separate stacks. Label native frames even with the C reader closed.
+
+Selecting a captured local reveals every known closure sharing its upvalue. Show the open link to its stack slot, then the closed value inside the same upvalue after the frame exits. Keep the selection through closing and subsequent writes.
+
 1. **`[Unified L->stack]` View**:
    - Continuous vertical table of `StackValue` slots from `L->stack[0]` through `max(L->top, ci->top)` (expandable to `L->stack_last` + `EXTRA_STACK`).
    - Left frame gutter draws nested `CallInfo` brackets (`base_ci` $\to$ `ci`), labeling `func` and the current function's **Register Window** `R[0] .. R[maxstacksize - 1]` (`base = ci->func + 1`).
@@ -280,8 +318,17 @@ typedef struct VizEvent {
 3. **`[Coroutines]` Thread Switcher**:
    - Lists `mainthread(G)` and all live `LUA_VTHREAD` objects (`status`: `LUA_OK`, `LUA_YIELD`, `LUA_ERRRUN`, stack depth, `nci`) so users can inspect suspended and active coroutine stacks side by side.
 
-### 5.4 Pane D — RAM Tile Map, Raw Hex Viewer & Hardware Sub-Inspectors
-1. **`[Heap Map + Hex/Struct]` Primary View**:
+### 5.4 Objects, memory and collection
+
+**Object memory.** Start with the selected frame's references and the selected object's immediate neighborhood. Display one node per object with a stable short label, typed contents and named edges. Show aliases, cycles and shared children without duplicating objects. Expand incoming or outgoing references on demand. Keep unrelated objects in place. Selecting an edge identifies both endpoints and its source slot, field, key or capture.
+
+**Tables.** Start with logical keys and values. Expand a key to locate its physical storage. During insertion show the observed main position, collision, displacement or chain link, and any resize with the old and new layouts. Preserve selection by table and key across storage changes. Distinguish a raw entry from a value supplied by `__index`.
+
+**GC.** Follow a selected object from allocation through changes in reachability, marking, barriers and reclamation. Show a verified retaining path from a root when available. Distinguish strong references, weak keys and values, conditional ephemeron edges and collector bookkeeping links. Show finalization separately from freeing. A partial graph or an object's color alone cannot establish unreachability.
+
+**Expanded inspectors:**
+
+1. **`[Heap Map + Hex/Struct]`**:
    - **Canvas Heap Tile Map**: Renders all `VizBlock` allocations in address order with `By Type` or `By GC` flat palettes, marking last-step reads (`--state-read-bg`), writes (`--state-write-bg`), allocations (`--state-alloc-bg`), and frees (`--state-free-bg`).
    - **16-Column Raw Hex Dump**: Virtualized viewer over `wasmMemory.buffer` (`Address | +0..+F hex | ASCII`), synchronized with the selected heap block or pointer. Hovering a field in the Struct Decoder outlines its exact bytes in the Hex Dump.
    - **Typed C Struct Overlay**: Renders field offsets, byte widths, raw hex, and decoded Lua semantics for `TValue`, `TString`, `Table`, `Node`, `Proto`, `LClosure`, `CClosure`, `UpVal`, `Udata`, `CallInfo`, `lua_State`, and `global_State`.
@@ -299,10 +346,11 @@ typedef struct VizEvent {
 5. **`[Debug]` Symbolic Execution Sub-Inspector (`ldebug.c`)**:
    - Interactive frontend for `getobjname(p, lastpc, reg, &name)` / `findsetreg`: select any `(Proto, lastpc, reg)` (auto-populated whenever a runtime error occurs) and scrub `pc = 0 .. lastpc` to watch Lua's abstract interpreter track which instruction last wrote each register to reconstruct variable/field/method/global names for tracebacks.
 
-### 5.5 Pane E — Synchronized C Source Reader, Pinned Headers & Guided Chapters
+### 5.5 Reference — C source and pinned headers
+- **View implementation**: Expose this action for instructions, types, fields and events through selection controls and a keyboard-accessible context menu. Open the corresponding original definition, dispatch case or captured event. Identify which kind of location is shown. Opening and closing Reference preserves the machine's position, selection, layout and focus. Stepping never opens Reference automatically.
 - **Bundled Root C Codebase**: Build script `viz/scripts/bundle-c-sources.mjs` packages all root `*.c` and `*.h` files plus a symbol definition map (`struct`, `typedef`, `#define`, functions $\to$ `{ file, line }`).
-- **Execution Cursor Sync**: Stepping automatically scrolls to and highlights `(c_file, c_line)` in `--state-pc-bg` (with a toggleable `[Follow Execution]` lock so users can browse freely without losing place).
-- **Pinned `lobject.h` & `lstate.h` Tabs**: Dedicated toolbar toggles keep `lobject.h` and `lstate.h` open in split sub-panes or instant-switch tabs with preserved scroll offsets.
+- **Execution Cursor Sync**: With the reader open and **Follow Execution** enabled, scroll to and highlight the matching captured `(c_file, c_line)` in `--state-pc-bg`. Label a static dispatch link separately when no C event is available.
+- **Pinned `lobject.h` & `lstate.h` Tabs**: Reader toolbar toggles keep `lobject.h` and `lstate.h` open in split sub-panes or instant-switch tabs with preserved scroll offsets.
 - **Inline commentary**: Place an expandable explanation immediately after its anchored passage. Preserve original source text, numbering, search results, selection and copy behavior. Expanding one passage keeps its first line in view. Each explanation names the implementation question, the relevant invariant and a linked next use or definition. Collapse all commentary for independent reading.
 - **Guided reading and execution**: Distinguish the selected source location and instruction from the live program counter. Mark each stop as **Read source** or **Run to event**. Reading leaves the VM unchanged; execution runs or replays to a verified state. Report an unmatched stop instead of displaying unrelated trace data.
 - **Verified navigation**: Resolve source anchors from the bundled Lua 5.5.1 sources by file, symbol, and matching text, validating anchors during the build. Back restores the prior file, selection, and scroll position. Manual browsing suspends automatic following until resumed.
@@ -310,11 +358,12 @@ typedef struct VizEvent {
 - **Observed versus derived data**: Label observed runtime values, decoded operands, and explanatory pseudocode separately. Derive register addresses from the matching frame and ABI. Show a C local only when instrumented at that location. Link operands to their stack slot, `TValue` fields, and bytes. Compare snapshots bracketing the same dynamic instruction.
 - **Source-only passages**: When browser WASM cannot faithfully exercise a path, identify the missing facility, build flag or platform condition. Walk through the actual branch and its effects. Disable execution for that passage and show the reason. Never fabricate a trace or require a native exercise.
 
-### 5.6 Investigation controls
+### 5.6 Guide — investigation controls
 
 | Action | Required behavior |
 |---|---|
 | Previous / Next passage | Move the reading cursor only. Show the target file, symbol, stop type and position in the investigation. At a required execution stop, Next waits for verified evidence. |
+| Load example | Identify the fixture and preserve the active Machine draft, breakpoints and position separately. Switching to a fixture requires an explicit action; returning to the user's program offers replay if necessary. |
 | Run to event | Separate button naming the target and whether it will replay. Permit a prediction first. Stop at the requested occurrence and show the matching observation. A breakpoint, cancellation, error or timeout reports the actual stop and leaves the required evidence pending. |
 | Inspect / Back | Follow a symbol, field, byte range or pointer without advancing execution. Return to the prior reading location with the original expansion state. |
 | Step / Reverse | Move the VM independently. Show when the live position differs from the lesson target. Keep earlier evidence labeled with its capture position; offer explicit replay to return. |
@@ -324,7 +373,7 @@ typedef struct VizEvent {
 
 ### 5.7 Local workspace and reading notes
 
-- Save chapter, passage, layout, completed investigations, reading-check responses, experiment code and replay targets locally. On reopening, restore the text and position first. Require an explicit action to run or replay. Revalidate targets against the source and build version.
+- Save the independent Machine draft, breakpoints and layout alongside chapter, passage, completed investigations, reading-check responses, experiment code and replay targets locally. On reopening, restore text and browsing position first. Require an explicit action to run or replay. Revalidate targets against the source and build version.
 - Attach plain-text notes and bookmarks to a selected source range or lesson stop. Index them by chapter, subsystem, file and symbol. Support search, edit, delete and navigation back to context. Store source revision, anchor and excerpt; flag ambiguous or missing matches for manual repair.
 - Provide versioned local export/import and confirmed **Clear local workspace**. Validate imports before applying them; preview conflicts and preserve existing work on failure. Exclude raw heaps, runtime pointers and trace buffers. Warn when saving fails and offer export. Keep private notes, answers and unrelated drafts out of share links. Preview included code before sharing.
 
@@ -332,7 +381,9 @@ typedef struct VizEvent {
 
 ## 6. The 14-Chapter Guided Reading Curriculum (Lua 5.5.1)
 
-**First session: Map of Lua.** Open a layered architecture diagram with a keyboard-navigable text equivalent. Chapter numbers remain stable references for links and citations. All subsystems are directly accessible. Selecting a layer reveals its responsibility, entry points, chapters, files, prerequisites and reading progress. Selecting a connection shows the caller, callee and data crossing that boundary, with links to both ends.
+**Guide entry: Map of Lua.** On first opening Guide, show a layered architecture diagram with a keyboard-navigable text equivalent. Chapter numbers remain stable references for links and citations. All subsystems are directly accessible. Selecting a layer reveals its responsibility, entry points, chapters, files, prerequisites and reading progress. Selecting a connection shows the caller, callee and data crossing that boundary, with links to both ends.
+
+**Reading outcome.** The guide assumes familiarity with C. Start each investigation with a concrete question, show a short passage in its original file, invite a prediction, then check it against execution where available. Trace the result to the decisive expression, branch or invariant. Afterward, the reader should be able to locate the code in an unmodified checkout, follow the control or data flow across files and explain the behavior using the original identifiers.
 
 | Layer | Question and entry points | Chapters | Source ownership |
 |---|---|---|---|
@@ -422,7 +473,7 @@ The release scope is the entire Lua 5.5.1 core, auxiliary API and standard libra
 
 ### 7.1 Directory Structure (`viz/`)
 
-The following is a target organization. The curriculum owns the map, inventory, passages, fixtures and independent checks. The source reader resolves anchors and renders original text with separate annotations. The UI owns reading history and local drafts. The worker owns runtime state and evidence. A lesson can request a stop and describe an expected result; only the worker can report what actually happened.
+The following is a target organization. The worker owns execution, object lifetimes, transitions and evidence. The UI owns inspection, watches, navigation and local drafts. Machine views operate directly on worker observations independently of the curriculum. The curriculum owns the map, inventory, passages, fixtures and independent checks. The source reader resolves anchors and renders original text with separate annotations. A lesson can request a stop and describe an expected result; only the worker can report what actually happened.
 ```text
 viz/
 ├── SPEC.md                       # This specification
@@ -432,7 +483,7 @@ viz/
 ├── index.html
 ├── scripts/
 │   ├── prepare-overlay.mjs       # Clean-overlay copy + #line-accurate trace hook injection
-│   └── bundle-c-sources.mjs      # Indexes root *.c/*.h into generated JSON for Pane E
+│   └── bundle-c-sources.mjs      # Indexes root *.c/*.h into generated JSON for Reference
 ├── native/
 │   ├── Makefile                  # Runs prepare-overlay.mjs + emcc -> ../src/wasm/luaviz.{js,wasm}
 │   ├── luaviz_hooks.h            # Trace macro definitions included into overlay build
@@ -461,7 +512,10 @@ viz/
     │   ├── TimelineBar.tsx
     │   ├── EditorPane.tsx
     │   ├── DisasmPane.tsx
+    │   ├── OperationPane.tsx
     │   ├── StackPane.tsx
+    │   ├── ObjectPane.tsx
+    │   ├── ChangesPane.tsx
     │   ├── RamPane.tsx
     │   ├── SubInspectors.tsx
     │   └── CSourcePane.tsx
@@ -476,12 +530,15 @@ viz/
 - **UI $\to$ Worker Requests**:
   - `RUN_TO_EVENT { stopId, selector, occurrence, budget }` / `CANCEL { requestId }`: Execute or replay in bounded slices; preserve the last verified state on cancellation.
   - `INIT`: Load WASM, return `AbiLayout` + bundled metadata.
-  - `LOAD_SCRIPT { code: string, maxInitialSteps: number, traceCompile: boolean }`: Compile chunk, extract full `Proto` tree immediately (even before running), record initial execution trace up to `maxInitialSteps` or first breakpoint/error.
+  - `LOAD_SCRIPT { code: string, maxInitialSteps: number, traceCompile: boolean }`: Compile chunk and extract the full `Proto` tree. Use zero initial steps for editor compilation and first visit. A positive step budget requires explicit execution consent.
   - `STEP_TO { stepId: number }` / `STEP_DELTA { granularity: 'micro' | 'op' | 'line' | 'gc', direction: 1 | -1 }`: Restore nearest checkpoint, advance to target step, return `StepSnapshot`.
   - `CONTINUE_STEPS { count: number, breakpoints: BreakpointSpec }`
   - `READ_MEMORY { addr: number, length: number }`: Fetch raw slice of `wasmMemory.buffer` for hex scrolling.
+  - `INSPECT_OBJECT` / `QUERY_HISTORY`: Request a bounded page of references, retaining paths, changes or events for a specific run, position and subject. Include coverage limits and continuation information. Read-only queries preserve the visible execution cursor.
+  - `RUN_UNTIL_CHANGED`: Watch a specific binding, upvalue or field within a bounded, cancellable execution request. Report the actual stop reason, including expiry of the watched subject.
   - `TRACE_SYMBEXEC { protoAddr: number, lastPc: number, reg: number }`: Run `ldebug.c` symbolic execution trace on demand.
 - **Worker $\to$ UI `StepSnapshot` Payload**:
+  - Verified execution cursor, transition (§4.4), object identities and available history range. Keep large histories and object graphs paged outside the step payload.
   - Current `VizEvent`, active `Proto` + `pc`, decoded `lua_State` threads + `CallInfo` frames + `StackValue[]`, `global_State` summary + GC lists, `VizBlock[]` allocation map, last-step byte read/write ranges, console output up to `stepId`, and focused 4 KB memory window around `subject_ptr`.
 
 ### 7.3 Performance & Quality Targets
@@ -498,8 +555,8 @@ viz/
    - Build `prepare-overlay.mjs`, `luaviz_hooks.h`, `bridge.c`, and `viz/native/Makefile`.
    - Verify `git status` on root Lua 5.5.1 sources stays untouched.
    - Add headless Vitest suite loading `luaviz.wasm` to validate `viz_get_abi_json()`, `Proto` extraction, `viz_alloc` block tracking against `gettotalbytes(G(L))`, and 64-step checkpoint restore determinism.
-2. **Milestone 2 — mGBA-Light 5-Pane Workbench (`luac.nl++`, Registers/Stack, RAM/Hex, Synced C Source)**
-   - Implement the zero-light-pollution mGBA light theme and resizable 5-pane layout.
+2. **Milestone 2 — Interactive Machine**
+   - Implement the default Machine layout, separate execution and inspection cursors, operation display, shared object references and reversible changes (§2.3–2.6).
    - Ship live editor $\to$ Lua 5.5 85-opcode disassembler + 32-bit bitfield ribbon + jump arcs, unified `L->stack` & `CallInfo` register windows, `<canvas>` RAM tile map + synchronized hex dump + `TValue`/core struct decoder, synced C source reader with pinned `lobject.h`/`lstate.h`, and forward/backward opcode/line stepping.
 3. **Milestone 3 — Sub-Algorithm Micro-Tracing & Hardware Sub-Inspectors**
    - Complete overlay hooks and specialized sub-inspectors for Lua 5.5 `Table` (inverted array + Brent's collision + `rehash` + `flags`), `TString` interning (`strt` + `strcache`), `UpVal` open/close + `<close>` `tbclist` wires, single-pass compiler `expdesc` timeline, `ldebug.c` `findsetreg` symbolic executor, and `lgc.c` incremental/generational `singlestep` + write barriers.
@@ -517,9 +574,31 @@ viz/
 6. **Milestone 6 — Complete the subsystem curriculum**
    - Apply the verified lesson format to all five layers and 14 chapters. Publish an internal coverage report for every required source file and symbol. Review each passage against Lua 5.5.1, including source-only branches. Verify the independent examples differ meaningfully from the guided fixtures.
    - Complete the architecture map, inline commentary, separate experiments, local recovery, searchable notes, bookmarks and self-checks. Validate the full route from a map connection to a cited passage and back.
-7. **Milestone 7 — First release: full curriculum**
-   - Milestones 1–6 are internal checkpoints. Release only when every chapter, required investigation and independent check is complete. Require zero unassigned symbols, unresolved anchors, unreviewed passages or unjustified exclusions. Reviewers must confirm that cited code supports each explanation.
+7. **Milestone 7 — Release: interactive machine and companion curriculum**
+   - Require the independent Machine journeys in §8.1. Verify the same execution remains available when opening Reference and Guide.
+   - Complete every chapter, required investigation and independent check. Require zero unassigned symbols, unresolved anchors, unreviewed passages or unjustified exclusions. Reviewers must confirm that cited code supports each explanation.
    - Run every runnable fixture against the real WASM build. Verify outputs, event order, frame identity and relevant state changes. Check all 85 opcode descriptions and register effects against `lopcodes.h` and `lvm.c`, including conditional writes, variable ranges and non-register fields. Verify source-only paths explain limitations and cannot display stale execution evidence.
    - Run Playwright journeys for every chapter at desktop size and 730 × 705. Exercise map navigation, inline expansion, keyboard access, hints, citations, self-checks and return to source. Check that reading leaves the VM unchanged and execution cannot silently pass a missed stop.
    - Exercise interrupted replay, trace rollover, invalid edits, experiment isolation, reload without execution, offline use, unavailable storage, workspace export/import, clear and share-link privacy. Verify notes and bookmarks survive navigation and stale anchors are reported.
    - From a clean checkout, rebuild the source index, overlay, WASM and static site. Run unit, native, WASM and browser suites. Record bundle size, latency and checkpoint memory against §7.3, including a 10,000-instruction run and reverse seeks inside and outside the retained checkpoint window. Verify root Lua sources remain unchanged.
+
+### 8.1 Independent Machine acceptance
+
+Run these journeys against real WASM at desktop size and 730 × 705 with Guide and Reference closed. Enter programs through the ordinary editor. Verify visible state against runtime observations, including after reverse steps. Repeat with changed inputs and local names to rule out fixture-specific presentation.
+
+| Journey | Required visible evidence |
+|---|---|
+| First visit and shared table (§2.5) | Machine opens ready to step. Two references share one object, the field changes once, reverse restores it, and the independent-table variant returns a different value. |
+| Arithmetic and delegation (§6.1) | Both programs return `30`. Show the integer operation skipping `MMBIN` and the other path entering `__add`, including the actual successor and resulting frame changes. |
+| Shared capture | Return two closures over one mutable local `x = 0`, one incrementing and one reading. Show one shared open upvalue, its closing on return and writes `0 → 1 → 2`. Reverse across closing and recover the stack link. |
+| Table collision and resize | Observe a real collision, displacement and resize. Follow a selected key across the layout change. Reverse the insertion and verify links, keys and values against the prior state. |
+| Inspection and history | Browse another prototype and a suspended thread while paused. Verify the live PC and frame stay fixed. Find a previous field change, seek explicitly, then run until it changes again. Reused storage must not inherit a watch. |
+| Collection | Inspect a strongly held object also referenced by a weak value. Remove the strong path, drive collection and distinguish weak-entry clearing from actual reclamation. A pinned inspector must not retain the object. |
+
+Separately open **View implementation** from a paused instruction, follow a definition, visit **Guide → Map of Lua**, then return to Machine. Verify unchanged program text, breakpoint set, execution position, selected object and history. Repeat the first-visit flow using only the keyboard.
+
+### 8.2 Entry-point decision and companion requirements
+
+The requested change from a source-reading workbench to a directly operable VM replaces “Map of Lua opens on first visit” with “Machine opens on first visit; Map of Lua opens on first entry to Guide.” This lets a Lua programmer inspect a program immediately while preserving the source-reading curriculum. The default five areas now include the current operation and object memory. C source remains available through Reference and Guided Reading.
+
+For this revision, §2.3 governs first entry and the default layout wherever the [v1 companion specifications](specs/README.md) differ. Retain `MAP-001` for Guide entry, `UI-002` for Guided Reading and `UI-003` for the Machine layout. Repeat `AC-MAP` from Guide and `AC-LAYOUT` from Machine, alongside §8.1. Earlier map-first browser evidence does not verify this revision.

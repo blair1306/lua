@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import type { WorkerRequest, WorkerResponse, LuaProto, LuaSnapshot, LuaBlock, LuaTrace, AbiLayout, LuaGcSnapshot, LuaTableInspection, LuaStringInspection, LuaSymbolicTrace, LuaGcListPage, LuaValueEntry, LuaThreadInfo, LuaConsoleLine } from "./protocol";
+import type { WorkerRequest, WorkerResponse, LuaProto, LuaSnapshot, LuaBlock, LuaTrace, AbiLayout, LuaGcSnapshot, LuaTableInspection, LuaStringInspection, LuaSymbolicTrace, LuaGcListPage, LuaValueEntry, LuaThreadInfo, LuaConsoleLine, LuaChange, LuaHistoryEntry, LuaHistoryPage, LuaObjectInspection, LuaObjectRef, LuaObservedValue, LuaTransition, LuaWatch } from "./protocol";
 import { matchesBreakpoint } from "./breakpoints";
 
 type EmscriptenModule = {
@@ -163,6 +163,1621 @@ function restoreCheckpoint(checkpoint: Checkpoint) {
   gcApplied = checkpoint.gcApplied;
 }
 
+
+
+type StructLayout = {
+  size: number;
+  fields: Record<string, number>;
+  fieldSizes: Record<string, number>;
+};
+
+type DecodedHeapValue = {
+  observed: LuaObservedValue;
+  tt: number;
+  objectAddress: number;
+  collectable: boolean;
+  stringKey?: string;
+};
+
+type BlockLedger = {
+  blocks: LuaBlock[];
+  liveByAddress: Map<number, LuaBlock>;
+  liveByObjectAddress: Map<number, LuaBlock>;
+  objectAddressByBlockId: Map<string, number>;
+  byId: Map<string, LuaBlock>;
+  latestByAddress: Map<number, LuaBlock>;
+};
+
+type TableLogicalEntry = {
+  key: LuaObservedValue;
+  value: LuaObservedValue;
+  storage: "array" | "hash";
+  index: number;
+  nodeIndex?: number;
+  rawKeyAddress: number;
+  rawKeyTT: number;
+  rawKeyValueAddress: number;
+  rawValueAddress: number;
+  rawValueTT: number;
+  rawKeyCollectable?: number;
+  rawValueCollectable?: number;
+};
+
+type GraphEdge = {
+  from: number;
+  to: number;
+  relationship: LuaObjectRef["relationship"];
+  label: string;
+  value?: LuaObservedValue;
+};
+
+let abiLayout: AbiLayout | undefined;
+let currentLedger: BlockLedger = {
+  blocks: [], liveByAddress: new Map(), liveByObjectAddress: new Map(),
+  objectAddressByBlockId: new Map(), byId: new Map(), latestByAddress: new Map(),
+};
+let mainThreadAddress: number | undefined;
+
+const MAX_OBJECT_GRAPH_NODES = 512;
+const MAX_OBJECT_REFERENCES = 64;
+const MAX_OBJECT_ENTRIES = 128;
+const MAX_HISTORY_CHANGES = 4096;
+const MAX_HISTORY_EVENTS = 8192;
+
+function requireModule(): EmscriptenModule {
+  if (!moduleInstance)
+    throw new Error("Lua runtime has not initialized");
+  return moduleInstance;
+}
+
+function heapView(): DataView {
+  const module = requireModule();
+  return new DataView(module.HEAPU8.buffer);
+}
+
+function heapInBounds(address: number, length = 1) {
+  const module = requireModule();
+  return Number.isInteger(address) && address >= 0 && length >= 0 &&
+    address + length <= module.HEAPU8.byteLength;
+}
+
+function readU8(address: number): number {
+  return heapInBounds(address) ? requireModule().HEAPU8[address] : 0;
+}
+
+function readI8(address: number): number {
+  if (!heapInBounds(address)) return 0;
+  const value = requireModule().HEAPU8[address];
+  return value >= 0x80 ? value - 0x100 : value;
+}
+
+function readU32(address: number): number {
+  if (!heapInBounds(address, 4)) return 0;
+  return heapView().getUint32(address, true);
+}
+
+function readI64(address: number): bigint {
+  if (!heapInBounds(address, 8)) return 0n;
+  return heapView().getBigInt64(address, true);
+}
+
+function readF64(address: number): number {
+  if (!heapInBounds(address, 8)) return 0;
+  return heapView().getFloat64(address, true);
+}
+
+function readRawValue(address: number): LuaObservedValue {
+  return {
+    tag: "unknown",
+    value: `@0x${address.toString(16).padStart(8, "0")}`,
+    objectAddress: address,
+  };
+}
+
+function structLayout(name: string): StructLayout | undefined {
+  const layout = abiLayout?.structs[name];
+  if (!layout) return undefined;
+  return { size: layout.size, fields: layout.fields, fieldSizes: layout.fieldSizes };
+}
+
+function requireStruct(name: string): StructLayout {
+  const layout = structLayout(name);
+  if (!layout) throw new Error(`ABI layout missing for ${name}`);
+  return layout;
+}
+
+function readCString(address: number, maxLength = 512): { text: string; truncated: boolean } {
+  if (!address) return { text: "", truncated: false };
+  const module = requireModule();
+  const bytes: number[] = [];
+  for (let index = 0; index < maxLength; index++) {
+    const pointer = address + index;
+    if (!heapInBounds(pointer)) break;
+    const byte = module.HEAPU8[pointer];
+    if (byte === 0) return { text: new TextDecoder().decode(Uint8Array.from(bytes)), truncated: false };
+    bytes.push(byte);
+  }
+  return { text: new TextDecoder().decode(Uint8Array.from(bytes)), truncated: true };
+}
+
+function readBytes(address: number, length: number): Uint8Array {
+  const module = requireModule();
+  if (!heapInBounds(address, length) || length <= 0) return new Uint8Array();
+  return module.HEAPU8.slice(address, address + Math.min(length, 512));
+}
+
+function blockIdFor(block: LuaBlock): string {
+  return block.id ?? `blk-${block.address}-${block.born}`;
+}
+
+function buildLedger(blocks: LuaBlock[]): BlockLedger {
+  const ledger: BlockLedger = {
+    blocks,
+    liveByAddress: new Map(),
+    liveByObjectAddress: new Map(),
+    objectAddressByBlockId: new Map(),
+    byId: new Map(),
+    latestByAddress: new Map(),
+  };
+  for (const block of blocks) {
+    const id = blockIdFor(block);
+    ledger.byId.set(id, block);
+    if (block.freed === 0) {
+      ledger.liveByAddress.set(block.address, block);
+      ledger.liveByObjectAddress.set(block.address, block);
+      ledger.objectAddressByBlockId.set(id, block.address);
+      ledger.byId.set(id, block);
+    }
+    ledger.latestByAddress.set(block.address, block);
+  }
+  if (moduleInstance && abiLayout) {
+    try {
+      const threads = decode<{ threads: Array<{ address: number }> }>(
+        moduleInstance._viz_get_threads_json()).threads;
+      for (const thread of threads) {
+        const block = blocks.find((entry) => entry.freed === 0 &&
+          (entry.tag & 0x0f) === 8 &&
+          thread.address >= entry.address && thread.address < entry.address + entry.size);
+        if (!block) continue;
+        const id = blockIdFor(block);
+        ledger.liveByObjectAddress.set(thread.address, block);
+        ledger.objectAddressByBlockId.set(id, thread.address);
+      }
+    } catch {
+      // Thread metadata is optional for ledgers captured before READY.
+    }
+  }
+  return ledger;
+}
+
+function refreshLedger(): BlockLedger {
+  if (!moduleInstance) return currentLedger;
+  try {
+    const blocks = decode<LuaBlock[]>(moduleInstance._viz_get_blocks_all());
+    currentLedger = buildLedger(blocks);
+    mainThreadAddress = undefined;
+    return currentLedger;
+  } catch {
+    return currentLedger;
+  }
+}
+
+function objectIdForAddress(address: number, ledger = currentLedger): string | undefined {
+  const live = ledger.liveByObjectAddress.get(address) ?? ledger.liveByAddress.get(address);
+  if (live) return blockIdFor(live);
+  return undefined;
+}
+
+function objectKindFromBlock(block: LuaBlock | undefined, tt: number): string {
+  const blockTag = block ? block.tag & 0x0f : 0;
+  if (blockTag === 4) return "string";
+  if (blockTag === 5) return "table";
+  if (blockTag === 6) {
+    if ((tt & 0x3f) === 0x26) return "cclosure";
+    if ((tt & 0x3f) === 0x16) return "light-function";
+    return "closure";
+  }
+  if (blockTag === 7) return "userdata";
+  if (blockTag === 8) return "thread";
+  if (blockTag === 9) return "upvalue";
+  if (blockTag === 10) return "proto";
+  return "object";
+}
+
+function tagNameFromTT(tt: number): string {
+  const base = tt & 0x0f;
+  const variant = (tt >> 4) & 0x03;
+  switch (base) {
+    case 0: return "nil";
+    case 1: return "boolean";
+    case 2: return "lightuserdata";
+    case 3: return "integer";
+    case 4: return "string";
+    case 5: return "table";
+    case 6: return variant === 1 ? "C function" : "function";
+    case 7: return "userdata";
+    case 8: return "thread";
+    default: return "unknown";
+  }
+}
+
+function decodeTValueParts(valueAddress: number, tt: number, ledger = currentLedger): DecodedHeapValue {
+  const tvalue = requireStruct("TValue");
+  const valueOff = tvalue.fields.value_ ?? 0;
+  const base = tt & 0x0f;
+  const variant = (tt >> 4) & 0x03;
+  const collectable = (tt & 0x40) !== 0;
+  let objectAddress = 0;
+  let observedValue: string | number | boolean = "nil";
+  let truncated = false;
+  let stringKey: string | undefined;
+  if (base === 0) {
+    observedValue = "nil";
+  }
+  else if (base === 1) {
+    observedValue = variant === 0 ? "false" : "true";
+  }
+  else if (base === 2) {
+    objectAddress = readU32(valueAddress + valueOff);
+    observedValue = `@0x${objectAddress.toString(16).padStart(8, "0")}`;
+  }
+  else if (base === 3) {
+    if (variant === 1) {
+      const number = readF64(valueAddress + valueOff);
+      observedValue = Number.isFinite(number) ? number : Number.isNaN(number) ? "nan" : number < 0 ? "-inf" : "inf";
+    }
+    else {
+      const integer = readI64(valueAddress + valueOff);
+      const numeric = Number(integer);
+      observedValue = Number.isSafeInteger(numeric) ? numeric : integer.toString();
+    }
+  }
+  else if (base === 4) {
+    objectAddress = readU32(valueAddress + valueOff);
+    const stringLayout = requireStruct("TString");
+    const shrlen = readI8(objectAddress + (stringLayout.fields.shrlen ?? 7));
+    const length = shrlen >= 0 ? shrlen : readU32(objectAddress + (stringLayout.fields["u.lnglen"] ?? 12));
+    const contents = shrlen >= 0
+      ? objectAddress + (stringLayout.fields.contents ?? 16)
+      : readU32(objectAddress + (stringLayout.fields.contents ?? 16));
+    const previewLength = Math.min(length, 120);
+    const bytes = readBytes(contents, previewLength);
+    const text = new TextDecoder().decode(bytes);
+    observedValue = text;
+    stringKey = text;
+    truncated = previewLength < length;
+  }
+  else if (base === 5 || base === 7 || base === 8 || (base === 6 && variant !== 1)) {
+    objectAddress = readU32(valueAddress + valueOff);
+    observedValue = `@0x${objectAddress.toString(16).padStart(8, "0")}`;
+  }
+  else if (base === 6 && variant === 1) {
+    objectAddress = readU32(valueAddress + valueOff);
+    observedValue = `@0x${objectAddress.toString(16).padStart(8, "0")}`;
+  }
+  const observed: LuaObservedValue = {
+    tag: tagNameFromTT(tt),
+    value: observedValue,
+  };
+  if (collectable && objectAddress !== 0) {
+    observed.objectAddress = objectAddress;
+    const id = objectIdForAddress(objectAddress, ledger);
+    if (id) observed.objectId = id;
+  }
+  if (base === 2 || (base === 6 && variant === 1)) {
+    observed.objectAddress = objectAddress;
+  }
+  if (truncated) observed.truncated = true;
+  if (stringKey !== undefined && (observed.tag === "string")) observed.value = stringKey;
+  return {
+    observed,
+    tt,
+    objectAddress: collectable ? objectAddress : (base === 2 || (base === 6 && variant === 1) ? objectAddress : 0),
+    collectable,
+    stringKey,
+  };
+}
+
+function decodeTValueAt(address: number, ledger = currentLedger): DecodedHeapValue {
+  const tvalue = requireStruct("TValue");
+  const ttOff = tvalue.fields.tt_ ?? 8;
+  const tt = readU8(address + ttOff);
+  return decodeTValueComponents(address + (tvalue.fields.value_ ?? 0), tt, ledger);
+}
+
+function decodeTValueComponents(valueAddress: number, tt: number, ledger = currentLedger): DecodedHeapValue {
+  return decodeTValueParts(valueAddress, tt, ledger);
+}
+
+function observedObjectValue(address: number, ledger = currentLedger): LuaObservedValue {
+  const block = ledger.liveByObjectAddress.get(address) ??
+    ledger.liveByAddress.get(address) ?? ledger.latestByAddress.get(address);
+  const tt = readU8(address + (structLayout("GCObject")?.fields.tt ?? 4));
+  const kind = objectKindFromBlock(block, tt);
+  const tag = kind === "closure" || kind === "cclosure" || kind === "light-function"
+    ? "function"
+    : kind === "upvalue" || kind === "proto" ? kind : kind;
+  const observed: LuaObservedValue = {
+    tag,
+    value: `@0x${address.toString(16).padStart(8, "0")}`,
+    objectAddress: address,
+  };
+  const id = objectIdForAddress(address, ledger);
+  if (id) observed.objectId = id;
+  return observed;
+}
+
+function tableWeakMode(tableAddress: number, ledger: BlockLedger): "keys" | "values" | "all" | "ephemeron" | undefined {
+  const tableLayout = requireStruct("Table");
+  const metatable = readU32(tableAddress + (tableLayout.fields.metatable ?? 20));
+  if (!metatable) return undefined;
+  const entries = decodeTableEntries(metatable, ledger, 64).entries;
+  const modeEntry = entries.find((entry) =>
+    entry.key.tag === "string" && entry.key.value === "__mode");
+  if (!modeEntry || modeEntry.value.tag !== "string" || typeof modeEntry.value.value !== "string")
+    return undefined;
+  const mode = String(modeEntry.value.value);
+  const weakKeys = mode.includes("k");
+  const weakValues = mode.includes("v");
+  if (weakKeys && weakValues) return "all";
+  if (weakKeys) return "ephemeron";
+  if (weakValues) return "values";
+  return undefined;
+}
+
+function readTableMainPositions(address: number): Map<number, number> {
+  const positions = new Map<number, number>();
+  if (!moduleInstance) return positions;
+  let offset = 0;
+  for (let page = 0; page < 4; page++) {
+    try {
+      const raw = decode<{
+        error?: string;
+        nodes?: { entries?: Array<{ index: number; mainPosition: number }>; truncated: boolean; shown: number };
+      }>(moduleInstance._viz_inspect_table_json(address, 0, offset, 64));
+      if (raw.error || !raw.nodes) break;
+      for (const entry of raw.nodes.entries ?? []) {
+        if (entry.mainPosition >= 0) positions.set(entry.index, entry.mainPosition);
+      }
+      if (!raw.nodes.truncated || raw.nodes.shown <= 0) break;
+      offset += raw.nodes.shown;
+    } catch {
+      break;
+    }
+  }
+  return positions;
+}
+
+function decodeTableEntries(tableAddress: number, ledger: BlockLedger, limit = MAX_OBJECT_ENTRIES): {
+  entries: TableLogicalEntry[];
+  truncated: boolean;
+  asize: number;
+  nodeCount: number;
+} {
+  const tableLayout = requireStruct("Table");
+  const valueLayout = requireStruct("Value");
+  const nodeLayout = requireStruct("Node");
+  const valueSize = valueLayout.size;
+  const nodeSize = nodeLayout.size;
+  const flags = readU8(tableAddress + (tableLayout.fields.flags ?? 6));
+  const lsizenode = readU8(tableAddress + (tableLayout.fields.lsizenode ?? 7));
+  const asize = readU32(tableAddress + (tableLayout.fields.asize ?? 8));
+  const arrayAddress = readU32(tableAddress + (tableLayout.fields.array ?? 12));
+  const nodeAddress = readU32(tableAddress + (tableLayout.fields.node ?? 16));
+  const dummyNode = (flags & 0x40) !== 0;
+  const nodeCount = dummyNode ? 0 : (1 << lsizenode);
+  const entries: TableLogicalEntry[] = [];
+  let truncated = false;
+  const maxArrayScan = Math.min(asize, 4096);
+  const maxNodeScan = Math.min(nodeCount, 4096);
+  if (asize > maxArrayScan) truncated = true;
+  if (nodeCount > maxNodeScan) truncated = true;
+  if (arrayAddress) {
+    for (let index = 0; index < maxArrayScan; index++) {
+      if (entries.length >= limit) { truncated = true; break; }
+      const tagAddress = arrayAddress + 4 + index;
+      const valueAddress = arrayAddress - (index + 1) * valueSize;
+      const tt = readU8(tagAddress);
+      if ((tt & 0x0f) === 0) continue;
+      const keyTValue = encodeObservedInteger(index + 1);
+      const decoded = decodeTValueParts(valueAddress, tt, ledger);
+      const entry: TableLogicalEntry = {
+        key: keyTValue,
+        value: decoded.observed,
+        storage: "array",
+        index,
+        rawKeyAddress: 0,
+        rawKeyTT: 3,
+        rawKeyValueAddress: 0,
+        rawValueAddress: valueAddress,
+        rawValueTT: tt,
+        rawValueCollectable: decoded.collectable ? decoded.objectAddress : undefined,
+      };
+      entries.push(entry);
+    }
+  }
+  if (nodeAddress && maxNodeScan > 0) {
+    const keyTTField = nodeLayout.fields["u.key_tt"] ?? 9;
+    const keyValField = nodeLayout.fields["u.key_val"] ?? 16;
+    const valueField = nodeLayout.fields["i_val.value_"] ?? 0;
+    const valueTTField = nodeLayout.fields["i_val.tt_"] ?? 8;
+    for (let index = 0; index < maxNodeScan; index++) {
+      if (entries.length >= limit) { truncated = true; break; }
+      const node = nodeAddress + index * nodeSize;
+      const valueTT = readU8(node + valueTTField);
+      if ((valueTT & 0x0f) === 0) continue;
+      const keyTT = readU8(node + keyTTField);
+      if (keyTT === 12) continue;
+      if ((keyTT & 0x0f) === 0) continue;
+      const key = decodeTValueParts(node + keyValField, keyTT, ledger);
+      const value = decodeTValueParts(node + valueField, valueTT, ledger);
+      entries.push({
+        key: key.observed,
+        value: value.observed,
+        storage: "hash",
+        index,
+        nodeIndex: index,
+        rawKeyAddress: node + keyValField,
+        rawKeyTT: keyTT,
+        rawKeyValueAddress: node + keyValField,
+        rawValueAddress: node + valueField,
+        rawValueTT: valueTT,
+        rawKeyCollectable: key.collectable ? key.objectAddress : undefined,
+        rawValueCollectable: value.collectable ? value.objectAddress : undefined,
+      });
+    }
+  }
+  return { entries, truncated, asize, nodeCount };
+}
+
+function encodeObservedInteger(value: number): LuaObservedValue {
+  return { tag: "integer", value };
+}
+
+function observedKeyLabel(key: LuaObservedValue): string {
+  if (key.tag === "string") return String(key.value);
+  return String(key.value);
+}
+
+function readTableFieldValue(tableAddress: number, key: string | number, ledger: BlockLedger): {
+  found: boolean;
+  entry?: TableLogicalEntry;
+} {
+  const entries = decodeTableEntries(tableAddress, ledger, MAX_OBJECT_ENTRIES).entries;
+  const expected = String(key);
+  for (const entry of entries) {
+    if (entry.key.value !== undefined && String(entry.key.value) === expected)
+      return { found: true, entry };
+  }
+  return { found: false };
+}
+
+function decodeClosureEdges(address: number, tt: number, ledger: BlockLedger): GraphEdge[] {
+  const edges: GraphEdge[] = [];
+  const variant = (tt & 0x3f);
+  if (variant === 0x26) {
+    const layout = requireStruct("CClosure");
+    const n = readU8(address + (layout.fields.nupvalues ?? 6));
+    const base = layout.fields.upvalue ?? 16;
+    for (let index = 0; index < Math.min(n, 32); index++) {
+      const decoded = decodeTValueAt(address + base + index * requireStruct("TValue").size, ledger);
+      if (decoded.collectable && decoded.objectAddress)
+        edges.push({ from: address, to: decoded.objectAddress, relationship: "capture",
+          label: `C upvalue[${index}]`, value: decoded.observed });
+    }
+    return edges;
+  }
+  if (variant === 0x16) return edges;
+  const layout = requireStruct("LClosure");
+  const n = readU8(address + (layout.fields.nupvalues ?? 6));
+  const proto = readU32(address + (layout.fields.p ?? 12));
+  if (proto) edges.push({ from: address, to: proto, relationship: "prototype",
+    label: "prototype", value: observedObjectValue(proto, ledger) });
+  const upvals = layout.fields.upvals ?? 16;
+  for (let index = 0; index < Math.min(n, 32); index++) {
+    const upvalue = readU32(address + upvals + index * 4);
+    if (upvalue) edges.push({ from: address, to: upvalue, relationship: "capture",
+      label: `upvalue[${index}]`, value: observedObjectValue(upvalue, ledger) });
+  }
+  return edges;
+}
+
+function readUpvalueValue(address: number, ledger: BlockLedger): {
+  observed: LuaObservedValue;
+  open: boolean;
+  stackPointer: number;
+  target?: number;
+} {
+  const layout = requireStruct("UpVal");
+  const vp = readU32(address + (layout.fields["v.p"] ?? 8));
+  const open = vp !== address + (layout.fields["u.value.value_"] ?? 16);
+  if (open) {
+    const decoded = decodeTValueAt(vp, ledger);
+    return { observed: decoded.observed, open: true, stackPointer: vp,
+      target: decoded.collectable ? decoded.objectAddress : undefined };
+  }
+  const valueTT = readU8(address + (layout.fields["u.value.tt_"] ?? 24));
+  const decoded = decodeTValueParts(address + (layout.fields["u.value.value_"] ?? 16), valueTT, ledger);
+  return { observed: decoded.observed, open: false, stackPointer: vp,
+    target: decoded.collectable ? decoded.objectAddress : undefined };
+}
+
+function decodeProtoEdges(address: number, ledger: BlockLedger): GraphEdge[] {
+  const layout = requireStruct("Proto");
+  const edges: GraphEdge[] = [];
+  const source = readU32(address + (layout.fields.source ?? 76));
+  if (source) edges.push({ from: address, to: source, relationship: "strong",
+    label: "source", value: observedObjectValue(source, ledger) });
+  const sizeK = readU32(address + (layout.fields.sizek ?? 16));
+  const kPtr = readU32(address + (layout.fields.k ?? 48));
+  if (kPtr) {
+    const tvalueSize = requireStruct("TValue").size;
+    for (let index = 0; index < Math.min(sizeK, 48); index++) {
+      const decoded = decodeTValueAt(kPtr + index * tvalueSize, ledger);
+      if (decoded.collectable && decoded.objectAddress)
+        edges.push({ from: address, to: decoded.objectAddress, relationship: "strong",
+          label: `K[${index}]`, value: decoded.observed });
+    }
+  }
+  const sizeP = readU32(address + (layout.fields.sizep ?? 28));
+  const pPtr = readU32(address + (layout.fields.p ?? 56));
+  if (pPtr) {
+    for (let index = 0; index < Math.min(sizeP, 32); index++) {
+      const child = readU32(pPtr + index * 4);
+      if (child) edges.push({ from: address, to: child, relationship: "prototype",
+        label: `p[${index}]`, value: observedObjectValue(child, ledger) });
+    }
+  }
+  return edges;
+}
+
+function decodeThreadEdges(address: number, ledger: BlockLedger): GraphEdge[] {
+  const layout = requireStruct("lua_State");
+  const edges: GraphEdge[] = [];
+  const stack = readU32(address + (layout.fields["stack.p"] ?? 24));
+  const top = readU32(address + (layout.fields["top.p"] ?? 8));
+  if (stack && top > stack) {
+    const slots = Math.min(Math.floor((top - stack) / requireStruct("StackValue").size), 256);
+    for (let index = 0; index < slots; index++) {
+      const decoded = decodeTValueAt(stack + index * requireStruct("StackValue").size, ledger);
+      if (decoded.collectable && decoded.objectAddress)
+        edges.push({ from: address, to: decoded.objectAddress, relationship: "strong",
+          label: `stack[${index}]`, value: decoded.observed });
+    }
+  }
+  const open = readU32(address + (layout.fields.openupval ?? 28));
+  if (open) edges.push({ from: address, to: open, relationship: "strong",
+    label: "openupval", value: observedObjectValue(open, ledger) });
+  return edges;
+}
+
+function decodeObjectEdges(address: number, ledger: BlockLedger): {
+  kind: string;
+  references: LuaObjectRef[];
+  edges: GraphEdge[];
+  entries?: LuaObjectInspection["entries"];
+  truncated: boolean;
+  weakMode?: "keys" | "values" | "all" | "ephemeron";
+  value?: LuaObservedValue;
+} {
+  const block = ledger.liveByObjectAddress.get(address) ?? ledger.liveByAddress.get(address);
+  if (!block) throw new Error("object is not live");
+  const layout = structLayout("GCObject");
+  const tt = readU8(address + (layout?.fields.tt ?? 4));
+  const kind = objectKindFromBlock(block, tt);
+  const edges: GraphEdge[] = [];
+  let entries: LuaObjectInspection["entries"] | undefined;
+  let truncated = false;
+  let weakMode: "keys" | "values" | "all" | "ephemeron" | undefined;
+  let value: LuaObservedValue | undefined;
+  if (kind === "table") {
+    weakMode = tableWeakMode(address, ledger);
+    const tableLayout = requireStruct("Table");
+    const metatable = readU32(address + (tableLayout.fields.metatable ?? 20));
+    if (metatable) edges.push({ from: address, to: metatable, relationship: "metatable",
+      label: "metatable", value: observedObjectValue(metatable, ledger) });
+    const decoded = decodeTableEntries(address, ledger, MAX_OBJECT_ENTRIES);
+    const mainPositions = readTableMainPositions(address);
+    entries = [];
+    truncated = decoded.truncated;
+    for (const entry of decoded.entries) {
+      const mainPosition = entry.storage === "hash" ? mainPositions.get(entry.index) : undefined;
+      entries.push({
+        key: entry.key,
+        value: entry.value,
+        storage: entry.storage,
+        ...(entry.nodeIndex !== undefined ? { nodeIndex: entry.nodeIndex } : {}),
+        ...(mainPosition !== undefined ? { mainPosition } : {}),
+      });
+      if (entry.key.objectAddress) {
+        const keyRelationship: LuaObjectRef["relationship"] =
+          weakMode === "keys" || weakMode === "ephemeron" || weakMode === "all" ? "weak" : "strong";
+        edges.push({ from: address, to: entry.key.objectAddress, relationship: keyRelationship,
+          label: `key ${observedKeyLabel(entry.key)}`, value: entry.key });
+      }
+      if (entry.value.objectAddress) {
+        const valueRelationship: LuaObjectRef["relationship"] =
+          weakMode === "values" || weakMode === "all" ? "weak"
+            : weakMode === "keys" || weakMode === "ephemeron" ? "ephemeron" : "strong";
+        edges.push({ from: address, to: entry.value.objectAddress, relationship: valueRelationship,
+          label: `value ${observedKeyLabel(entry.key)}`, value: entry.value });
+      }
+    }
+  }
+  else if (kind === "closure" || kind === "cclosure") {
+    edges.push(...decodeClosureEdges(address, tt, ledger));
+    const layoutL = kind === "closure" ? structLayout("LClosure") : structLayout("CClosure");
+    if (layoutL) {
+      entries = [];
+      const n = readU8(address + (layoutL.fields.nupvalues ?? 6));
+      if (kind === "closure") {
+        const upvals = layoutL.fields.upvals ?? 16;
+        for (let index = 0; index < Math.min(n, 32); index++) {
+          const upvalue = readU32(address + upvals + index * 4);
+          if (upvalue) entries.push({
+            key: { tag: "string", value: `upvalue[${index}]` },
+            value: observedObjectValue(upvalue, ledger),
+            storage: "upvalue",
+          });
+        }
+      }
+      else {
+        const base = layoutL.fields.upvalue ?? 16;
+        const tvalueSize = requireStruct("TValue").size;
+        for (let index = 0; index < Math.min(n, 32); index++) {
+          const decoded = decodeTValueAt(address + base + index * tvalueSize, ledger);
+          entries.push({
+            key: { tag: "string", value: `upvalue[${index}]` },
+            value: decoded.observed,
+            storage: "upvalue",
+          });
+        }
+      }
+    }
+    value = observedObjectValue(address, ledger);
+  }
+  else if (kind === "upvalue") {
+    const upvalue = readUpvalueValue(address, ledger);
+    value = upvalue.observed;
+    if (upvalue.target)
+      edges.push({ from: address, to: upvalue.target, relationship: "strong",
+        label: upvalue.open ? "open stack value" : "closed value", value: upvalue.observed });
+  }
+  else if (kind === "proto") {
+    edges.push(...decodeProtoEdges(address, ledger));
+  }
+  else if (kind === "thread") {
+    edges.push(...decodeThreadEdges(address, ledger));
+    value = observedObjectValue(address, ledger);
+    const layout = requireStruct("lua_State");
+    const stack = readU32(address + (layout.fields["stack.p"] ?? 24));
+    const top = readU32(address + (layout.fields["top.p"] ?? 8));
+    if (stack && top > stack) {
+      const slotSize = requireStruct("StackValue").size;
+      const slots = Math.min(Math.floor((top - stack) / slotSize), 128);
+      entries = [];
+      for (let index = 0; index < slots; index++) {
+        const decoded = decodeTValueAt(stack + index * slotSize, ledger);
+        if (decoded.observed.tag === "nil") continue;
+        entries.push({
+          key: { tag: "integer", value: index },
+          value: decoded.observed,
+          storage: "array",
+        });
+      }
+    }
+  }
+  else if (kind === "string") {
+    const valueDecoded = decodeTValuePartsFromObjectString(address, ledger);
+    value = valueDecoded;
+  }
+  else if (kind === "userdata") {
+    const layout = requireStruct("Udata");
+    const metatable = readU32(address + (layout.fields.metatable ?? 20));
+    if (metatable) edges.push({ from: address, to: metatable, relationship: "metatable",
+      label: "metatable", value: observedObjectValue(metatable, ledger) });
+    value = observedObjectValue(address, ledger);
+  }
+  else {
+    value = observedObjectValue(address, ledger);
+  }
+  const references: LuaObjectRef[] = [];
+  const seen = new Set<string>();
+  for (const edge of edges) {
+    if (references.length >= MAX_OBJECT_REFERENCES) { truncated = true; break; }
+    const key = `${edge.to}:${edge.relationship}:${edge.label}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const targetBlock = ledger.liveByObjectAddress.get(edge.to) ?? ledger.liveByAddress.get(edge.to);
+    const targetTT = readU8(edge.to + (structLayout("GCObject")?.fields.tt ?? 4));
+    const targetKind = objectKindFromBlock(targetBlock, targetTT);
+    references.push({
+      objectId: objectIdForAddress(edge.to, ledger) ?? `mem-${edge.to.toString(16)}`,
+      address: edge.to,
+      kind: targetKind,
+      label: edge.label,
+      relationship: edge.relationship,
+      source: edge.label,
+      ...(edge.value ? { value: edge.value } : {}),
+    });
+  }
+  return { kind, references, edges, entries, truncated, weakMode, value };
+}
+
+function decodeTValuePartsFromObjectString(address: number, ledger: BlockLedger): LuaObservedValue {
+  const layout = requireStruct("TString");
+  const shrlen = readI8(address + (layout.fields.shrlen ?? 7));
+  const length = shrlen >= 0 ? shrlen : readU32(address + (layout.fields["u.lnglen"] ?? 12));
+  const contents = shrlen >= 0
+    ? address + (layout.fields.contents ?? 16)
+    : readU32(address + (layout.fields.contents ?? 16));
+  const preview = Math.min(length, 120);
+  const text = new TextDecoder().decode(readBytes(contents, preview));
+  const observed: LuaObservedValue = {
+    tag: "string",
+    value: text,
+    objectAddress: address,
+    ...(preview < length ? { truncated: true } : {}),
+  };
+  const id = objectIdForAddress(address, ledger);
+  if (id) observed.objectId = id;
+  return observed;
+}
+
+function readMainThread(): number | undefined {
+  if (mainThreadAddress) return mainThreadAddress;
+  if (!moduleInstance) return undefined;
+  try {
+    const threads = decode<{ threads: Array<{ address: number; isMain: boolean }> }>(
+      moduleInstance._viz_get_threads_json()).threads;
+    const main = threads.find((thread) => thread.isMain);
+    if (main) mainThreadAddress = main.address;
+    return mainThreadAddress;
+  } catch {
+    return undefined;
+  }
+}
+
+function rootReferences(ledger: BlockLedger, snapshot: LuaSnapshot): Array<{
+  address: number;
+  label: string;
+  value?: LuaObservedValue;
+}> {
+  const roots: Array<{ address: number; label: string; value?: LuaObservedValue }> = [];
+  const seen = new Set<string>();
+  const push = (address: number, label: string, value?: LuaObservedValue) => {
+    if (!address || seen.has(label + ':' + address)) return;
+    if (!ledger.liveByObjectAddress.has(address) && !ledger.liveByAddress.has(address)) return;
+    seen.add(label + ':' + address);
+    roots.push({ address, label, value });
+  };
+  const liveTop = snapshot.stackTopSlot ?? snapshot.stackDisplayEnd ?? snapshot.stack.length;
+  for (const slot of snapshot.stack) {
+    if (!slot.address || slot.slot >= liveTop) continue;
+    const decoded = decodeTValueAt(slot.address, ledger);
+    if (decoded.collectable && decoded.objectAddress)
+      push(decoded.objectAddress, `stack[${slot.slot}]`, decoded.observed);
+  }
+  const main = readMainThread();
+  if (main) {
+    const stateLayout = structLayout("lua_State");
+    const globalLayout = structLayout("global_State");
+    const g = readU32(main + (stateLayout?.fields.l_G ?? 12));
+    if (g && globalLayout) {
+      const registryAddress = g + (globalLayout.fields.l_registry ?? 40);
+      const registry = decodeTValueAt(registryAddress, ledger);
+      if (registry.collectable && registry.objectAddress)
+        push(registry.objectAddress, "G->l_registry", registry.observed);
+    }
+  }
+  return roots;
+}
+
+function retainingRootPath(
+  targetAddress: number,
+  roots: Array<{ address: number; label: string; value?: LuaObservedValue }>,
+  ledger: BlockLedger,
+): LuaObjectRef[] | undefined {
+  const parent = new Map<number, {
+    previous: number | undefined;
+    edge?: GraphEdge;
+    root?: { label: string; value?: LuaObservedValue };
+  }>();
+  const queue: number[] = [];
+  for (const root of roots) {
+    if (root.address === targetAddress) {
+      const block = ledger.liveByObjectAddress.get(root.address) ?? ledger.liveByAddress.get(root.address);
+      const tt = readU8(root.address + (structLayout("GCObject")?.fields.tt ?? 4));
+      return [{
+        objectId: objectIdForAddress(root.address, ledger) ?? `mem-${root.address.toString(16)}`,
+        address: root.address,
+        kind: objectKindFromBlock(block, tt),
+        label: root.label,
+        relationship: "root",
+        source: root.label,
+        ...(root.value ? { value: root.value } : {}),
+      }];
+    }
+    if (parent.has(root.address)) continue;
+    parent.set(root.address, { previous: undefined, root: { label: root.label, value: root.value } });
+    queue.push(root.address);
+  }
+  let visited = 0;
+  while (queue.length && visited < MAX_OBJECT_GRAPH_NODES) {
+    const address = queue.shift()!;
+    visited++;
+    if (!(ledger.liveByObjectAddress.has(address) || ledger.liveByAddress.has(address))) continue;
+    let decoded: ReturnType<typeof decodeObjectEdges>;
+    try {
+      decoded = decodeObjectEdges(address, ledger);
+    } catch {
+      continue;
+    }
+    for (const edge of decoded.edges) {
+      if (edge.relationship === "weak" || edge.relationship === "ephemeron") continue;
+      if (!(ledger.liveByObjectAddress.has(edge.to) || ledger.liveByAddress.has(edge.to))) continue;
+      if (!parent.has(edge.to)) {
+        parent.set(edge.to, { previous: address, edge });
+        queue.push(edge.to);
+      }
+    }
+  }
+  if (!parent.has(targetAddress)) return undefined;
+  const reversed: LuaObjectRef[] = [];
+  let cursor: number | undefined = targetAddress;
+  let guard = 0;
+  while (cursor !== undefined && guard++ < MAX_OBJECT_GRAPH_NODES + 2) {
+    const info = parent.get(cursor);
+    if (!info) break;
+    if (info.root) {
+      const block = ledger.liveByObjectAddress.get(cursor) ?? ledger.liveByAddress.get(cursor);
+      const tt = readU8(cursor + (structLayout("GCObject")?.fields.tt ?? 4));
+      reversed.push({
+        objectId: objectIdForAddress(cursor, ledger) ?? `mem-${cursor.toString(16)}`,
+        address: cursor,
+        kind: objectKindFromBlock(block, tt),
+        label: info.root.label,
+        relationship: "root",
+        source: info.root.label,
+        ...(info.root.value ? { value: info.root.value } : {}),
+      });
+      break;
+    }
+    const edge = info.edge!;
+    const block = ledger.liveByObjectAddress.get(cursor) ?? ledger.liveByAddress.get(cursor);
+    const tt = readU8(cursor + (structLayout("GCObject")?.fields.tt ?? 4));
+    reversed.push({
+      objectId: objectIdForAddress(cursor, ledger) ?? `mem-${cursor.toString(16)}`,
+      address: cursor,
+      kind: objectKindFromBlock(block, tt),
+      label: edge.label,
+      relationship: edge.relationship,
+      source: edge.label,
+      ...(edge.value ? { value: edge.value } : {}),
+    });
+    cursor = info.previous;
+  }
+  reversed.reverse();
+  if (reversed.length && reversed[reversed.length - 1].address === targetAddress)
+    return reversed;
+  return undefined;
+}
+
+function inspectObjectGraph(targetAddress: number, targetDecoded: ReturnType<typeof decodeObjectEdges>,
+                              snapshot: LuaSnapshot, ledger: BlockLedger) {
+  const roots = rootReferences(ledger, snapshot);
+  const parent = new Map<number, { previous: number | undefined; edge?: GraphEdge; root?: { label: string; value?: LuaObservedValue } }>();
+  const incoming: LuaObjectRef[] = [];
+  const queue: number[] = [];
+  let truncated = false;
+  let rootPath: LuaObjectRef[] | undefined;
+  for (const root of roots) {
+    if (root.address === targetAddress) {
+      const targetBlock = ledger.liveByObjectAddress.get(root.address) ?? ledger.liveByAddress.get(root.address);
+      const rootTT = readU8(root.address + (structLayout("GCObject")?.fields.tt ?? 4));
+      const rootRef: LuaObjectRef = {
+        objectId: objectIdForAddress(root.address, ledger) ?? `mem-${root.address.toString(16)}`,
+        address: root.address,
+        kind: objectKindFromBlock(targetBlock, rootTT),
+        label: root.label,
+        relationship: "root",
+        source: root.label,
+        ...(root.value ? { value: root.value } : {}),
+      };
+      if (incoming.length < MAX_OBJECT_REFERENCES &&
+          !incoming.some((entry) => entry.relationship === "root" && entry.source === root.label))
+        incoming.push(rootRef);
+    }
+    if (parent.has(root.address)) continue;
+    parent.set(root.address, { previous: undefined, root: { label: root.label, value: root.value } });
+    queue.push(root.address);
+  }
+  const visited = new Set<number>();
+  const hierarchyEdges: GraphEdge[] = [];
+  let nodes = 0;
+  while (queue.length) {
+    if (visited.size >= MAX_OBJECT_GRAPH_NODES) { truncated = true; break; }
+    const address = queue.shift()!;
+    if (visited.has(address)) continue;
+    visited.add(address);
+    nodes++;
+    if (nodes > MAX_OBJECT_GRAPH_NODES) { truncated = true; break; }
+    if (address === targetAddress) continue;
+    if (!ledger.liveByObjectAddress.has(address) && !ledger.liveByAddress.has(address)) continue;
+    let decoded: ReturnType<typeof decodeObjectEdges>;
+    try {
+      decoded = decodeObjectEdges(address, ledger);
+    } catch {
+      continue;
+    }
+    for (const edge of decoded.edges) {
+      if (edge.to === targetAddress) {
+        const source = observedObjectValue(address, ledger);
+        hierarchyEdges.push(edge);
+        const sourceRef: LuaObjectRef = {
+          objectId: objectIdForAddress(address, ledger) ?? `mem-${address.toString(16)}`,
+          address,
+          kind: decoded.kind,
+          label: edge.label,
+          relationship: edge.relationship,
+          source: edge.label,
+          ...(source ? { value: source } : {}),
+        };
+        if (incoming.length < MAX_OBJECT_REFERENCES) {
+          if (!incoming.some((entry) => entry.address === address && entry.source === sourceRef.source))
+            incoming.push(sourceRef);
+        }
+        else
+          truncated = true;
+      }
+      if (!parent.has(edge.to) && (ledger.liveByObjectAddress.has(edge.to) || ledger.liveByAddress.has(edge.to))) {
+        parent.set(edge.to, { previous: address, edge });
+        queue.push(edge.to);
+      }
+    }
+  }
+  rootPath = retainingRootPath(targetAddress, roots, ledger);
+  return { rootPath, incoming, truncated, roots };
+}
+
+function inspectObjectAt(address: number, ledger: BlockLedger, snapshot: LuaSnapshot): LuaObjectInspection {
+  const decoded = decodeObjectEdges(address, ledger);
+  const graph = inspectObjectGraph(address, decoded, snapshot, ledger);
+  const gcLayout = structLayout("GCObject");
+  const marked = readU8(address + (gcLayout?.fields.marked ?? 5));
+  const white = (marked & 0x18) !== 0;
+  const black = !white && (marked & 0x20) !== 0;
+  const color: "white" | "gray" | "black" = white ? "white" : black ? "black" : "gray";
+  const ageNames = ["new", "survival", "old0", "old1", "old", "touched1", "touched2", "invalid"];
+  const age = ageNames[marked & 7] ?? "invalid";
+  const block = ledger.liveByObjectAddress.get(address) ?? ledger.liveByAddress.get(address)!;
+  const outgoing = decoded.references;
+  return {
+    objectId: blockIdFor(block),
+    address,
+    kind: decoded.kind,
+    label: `${decoded.kind} @0x${address.toString(16).padStart(8, "0")}`,
+    value: decoded.value ?? observedObjectValue(address, ledger),
+    ...(decoded.entries ? { entries: decoded.entries } : {}),
+    references: outgoing,
+    incoming: graph.incoming,
+    ...(graph.rootPath ? { rootPath: graph.rootPath } : {}),
+    gc: {
+      color,
+      age,
+      marked,
+      ...(decoded.weakMode ? { weakMode: decoded.weakMode } : {}),
+      finalizable: (marked & 0x40) !== 0,
+      ...(block.freed ? { freedStep: block.freed } : {}),
+    },
+    ...(decoded.truncated || graph.truncated ? { truncated: true } : {}),
+  };
+}
+
+function resolveObjectRequest(request: { address?: number; objectId?: string }): {
+  address?: number;
+  error?: string;
+  ledger: BlockLedger;
+} {
+  const ledger = refreshLedger();
+  if (request.objectId !== undefined) {
+    const block = ledger.byId.get(request.objectId);
+    if (!block) return { ledger, error: `unknown object identity ${request.objectId}` };
+    if (block.freed !== 0)
+      return { ledger, error: `object ${request.objectId} was freed at step ${block.freed}; it is no longer inspectable` };
+    return { ledger, address: ledger.objectAddressByBlockId.get(blockIdFor(block)) ?? block.address };
+  }
+  if (request.address !== undefined) {
+    const address = request.address >>> 0;
+    const liveObject = ledger.liveByObjectAddress.get(address);
+    if (liveObject) return { ledger, address };
+    const liveBlock = ledger.liveByAddress.get(address);
+    if (liveBlock) {
+      return {
+        ledger,
+        address: ledger.objectAddressByBlockId.get(blockIdFor(liveBlock)) ?? liveBlock.address,
+      };
+    }
+    const stale = ledger.latestByAddress.get(request.address >>> 0);
+    if (stale)
+      return { ledger, error: `address 0x${(request.address >>> 0).toString(16)} belongs to freed object ${blockIdFor(stale)} (freed step ${stale.freed}); address reuse is a different identity` };
+    return { ledger, error: `address 0x${(request.address >>> 0).toString(16)} is not a live allocation` };
+  }
+  return { ledger, error: "INSPECT_OBJECT requires an address or objectId" };
+}
+
+
+type HistoryRecord = {
+  atStep: number;
+  step: number;
+  seq: number;
+  transitionId?: string;
+  change?: LuaChange;
+  trace?: LuaTrace;
+  subjectIds?: string[];
+  traceCategory?: string;
+  traceName?: string;
+  traceHook?: number;
+};
+
+let historyChanges: HistoryRecord[] = [];
+let historyEvents: HistoryRecord[] = [];
+let historySequence = 0;
+let historyLastTransitionStep: number | undefined;
+let historyLastTransitionId: string | undefined;
+let historyGaps: Array<{ from: number; to: number }> = [];
+let historyEvicted = false;
+let activationByFrame = new Map<number, string>();
+
+function resetHistory() {
+  historyChanges = [];
+  historyEvents = [];
+  historySequence = 0;
+  historyLastTransitionStep = undefined;
+  historyLastTransitionId = undefined;
+  historyGaps = [];
+  historyEvicted = false;
+  activationByFrame = new Map();
+}
+
+function recordActivationMap(transition: LuaTransition | undefined) {
+  if (!transition) return;
+  if (transition.frameAddress !== null && transition.activation) {
+    activationByFrame.set(transition.frameAddress, transition.activation);
+  }
+  for (const change of transition.changes) {
+    if (change.frameAddress !== undefined && change.activation)
+      activationByFrame.set(change.frameAddress, change.activation);
+  }
+}
+
+function truncateHistoryFromStep(step: number) {
+  historyChanges = historyChanges.filter((entry) => entry.atStep < step);
+  historyEvents = historyEvents.filter((entry) => entry.atStep < step);
+  historyGaps = historyGaps.filter((gap) => gap.to < step);
+  const retainedSteps = historyChanges.map((entry) => entry.atStep)
+    .concat(historyEvents.map((entry) => entry.atStep));
+  historyLastTransitionStep = retainedSteps.length ? Math.max(...retainedSteps) : undefined;
+  historyLastTransitionId = undefined;
+}
+
+function appendChangeHistory(transition: LuaTransition | undefined, atStep: number) {
+  if (!transition) return;
+  if (transition.id === historyLastTransitionId && atStep === historyLastTransitionStep)
+    return;
+  historyLastTransitionId = transition.id;
+  const grouped = transition.kind === "line" || transition.kind === "run";
+  const coverageStart = grouped ? transition.fromStep : atStep;
+  if (historyLastTransitionStep !== undefined) {
+    if (atStep < historyLastTransitionStep) {
+      truncateHistoryFromStep(atStep);
+    }
+    else if (coverageStart > historyLastTransitionStep + 1) {
+      historyGaps.push({ from: historyLastTransitionStep + 1, to: coverageStart - 1 });
+      if (historyGaps.length > 64) historyGaps.shift();
+    }
+  }
+  if (historyLastTransitionStep === undefined || atStep > historyLastTransitionStep)
+    historyLastTransitionStep = atStep;
+  for (const change of transition.changes) {
+    historyChanges.push({
+      atStep,
+      step: atStep,
+      seq: ++historySequence,
+      transitionId: transition.id,
+      change,
+    });
+  }
+  while (historyChanges.length > MAX_HISTORY_CHANGES) {
+    historyChanges.shift();
+    historyEvicted = true;
+  }
+  recordActivationMap(transition);
+}
+
+function traceSubjectIds(trace: LuaTrace, ledger: BlockLedger): string[] {
+  const ids = new Set<string>();
+  const isFreeTrace = (trace.category === "alloc" && trace.name === "free") ||
+    (trace.category === "gc" && trace.name === "sweep-free");
+  for (const address of [trace.subject, trace.aux]) {
+    if (!address) continue;
+    if (isFreeTrace) {
+      let best: LuaBlock | undefined;
+      let bestId = -1;
+      for (const block of ledger.blocks) {
+        const numericId = Number(block.id?.replace(/^b/, "") ?? 0);
+        if (block.address === address && block.freed !== 0 &&
+            numericId > bestId) { best = block; bestId = numericId; }
+      }
+      if (best) { ids.add(blockIdFor(best)); continue; }
+    }
+    const block = ledger.liveByAddress.get(address) ?? ledger.latestByAddress.get(address);
+    if (block) ids.add(blockIdFor(block));
+  }
+  return [...ids];
+}
+
+function appendEventHistory(traces: LuaTrace[], atStep: number, ledger: BlockLedger) {
+  for (const trace of traces) {
+    const eventAtStep = trace.step <= atStep ? trace.step : atStep;
+    historyEvents.push({
+      atStep: eventAtStep,
+      step: trace.step,
+      seq: ++historySequence,
+      trace,
+      subjectIds: traceSubjectIds(trace, ledger),
+      traceCategory: trace.category,
+      traceName: trace.name,
+      traceHook: trace.hook,
+    });
+  }
+  while (historyEvents.length > MAX_HISTORY_EVENTS) {
+    historyEvents.shift();
+    historyEvicted = true;
+  }
+}
+
+function historySummary(snapshotStep: number) {
+  const records = historyChanges.concat(historyEvents);
+  const earliestStep = records.length ? Math.min(...records.map((entry) => entry.atStep)) : snapshotStep;
+  const latestStep = records.length ? Math.max(...records.map((entry) => entry.atStep)) : snapshotStep;
+  return {
+    earliestStep,
+    latestStep,
+    changes: historyChanges.length,
+    events: historyEvents.length,
+  };
+}
+
+function historySubjectMatches(record: HistoryRecord, subject: string | number | undefined, isChange: boolean): boolean {
+  if (subject === undefined || subject === "") return true;
+  const text = String(subject);
+  if (isChange) {
+    const change = record.change!;
+    if (typeof subject === "number") {
+      return change.subject === subject || change.register === subject ||
+        change.frameAddress === subject || change.thread === subject;
+    }
+    return String(change.subject) === text || change.objectId === text ||
+      change.local === text || change.field === text;
+  }
+  const trace = record.trace!;
+  if (typeof subject === "number")
+    return trace.subject === subject || trace.aux === subject || trace.hook === subject ||
+      trace.arg0 === subject || trace.arg1 === subject;
+  return (record.subjectIds ?? []).includes(text) || trace.name === text || trace.category === text;
+}
+
+function historyKindMatches(record: HistoryRecord, kind: string | undefined, isChange: boolean): boolean {
+  if (!kind) return true;
+  const normalized = kind.toLowerCase();
+  if (isChange) {
+    const change = record.change!;
+    return change.kind === normalized || change.field === normalized ||
+      change.label.toLowerCase().includes(normalized);
+  }
+  const trace = record.trace!;
+  if (trace.category.toLowerCase() === normalized || trace.name.toLowerCase() === normalized)
+    return true;
+  if (normalized === "allocation" || normalized === "alloc")
+    return trace.category === "alloc" && (trace.name === "alloc" || trace.name === "realloc");
+  if (normalized === "free")
+    return (trace.category === "alloc" && trace.name === "free") ||
+      (trace.category === "gc" && trace.name === "sweep-free");
+  if (normalized === "gc") return trace.category === "gc";
+  if (normalized === "upvalue") return trace.category === "upvalue";
+  if (normalized === "table") return trace.category === "table" || trace.rehash !== undefined;
+  if (normalized === "resize" || normalized === "rehash") return trace.rehash !== undefined;
+  if (normalized === "collision" || normalized === "brent")
+    return trace.category === "table" &&
+      ["brent-displace", "move-collision", "chain-link", "free-position", "main-position"].includes(trace.name);
+  if (normalized === "metamethod") return trace.category === "metamethod";
+  if (normalized === "weak-clear" || normalized === "weak")
+    return trace.name.startsWith("weak-clear") || trace.category === "gc" && trace.name.includes("weak");
+  if (normalized === "call")
+    return trace.category === "call" && (trace.name === "push-frame" || trace.name === "tail-call");
+  if (normalized === "return")
+    return trace.category === "call" && trace.name === "pop-frame";
+  if (normalized === "tail-call" || normalized === "tailcall")
+    return trace.category === "call" && trace.name === "tail-call";
+  if (normalized === "yield" || normalized === "resume")
+    return trace.category === "coroutine" && trace.name === normalized;
+  if (normalized === "error") return trace.category === "error";
+  return trace.name.toLowerCase().includes(normalized) || trace.category.toLowerCase().includes(normalized);
+}
+
+function queryHistory(request: { scope: "changes" | "events"; subject?: string | number; kind?: string; offset: number; limit: number }, snapshotStep: number): LuaHistoryPage {
+  const isChange = request.scope === "changes";
+  const source = isChange ? historyChanges : historyEvents;
+  const filtered = source.filter((record) =>
+    historySubjectMatches(record, request.subject, isChange) &&
+    historyKindMatches(record, request.kind, isChange));
+  const offset = Number.isFinite(request.offset) ? Math.max(0, Math.trunc(request.offset)) : 0;
+  const limit = Number.isFinite(request.limit) ? Math.max(1, Math.min(128, Math.trunc(request.limit))) : 128;
+  const entries: LuaHistoryEntry[] = filtered.slice(offset, offset + limit).map((record) => isChange
+    ? { step: record.step, transitionId: record.transitionId, change: record.change }
+    : { step: record.step, trace: record.trace });
+  let unavailable: string | undefined;
+  if (historyEvicted) unavailable = "older history was evicted by bounded retention";
+  else if (historyGaps.length)
+    unavailable = `history has gaps at steps ${historyGaps.slice(-4).map((gap) => (gap.from === gap.to ? String(gap.from) : `${gap.from}-${gap.to}`)).join(", ")}`;
+  if (offset > filtered.length && filtered.length > 0)
+    unavailable = "requested history offset is beyond retained observations";
+  const records = historyChanges.concat(historyEvents);
+  const earliestStep = records.length ? Math.min(...records.map((entry) => entry.atStep)) : snapshotStep;
+  const latestStep = records.length ? Math.max(...records.map((entry) => entry.atStep)) : snapshotStep;
+  return {
+    scope: request.scope,
+    offset,
+    total: filtered.length,
+    entries,
+    earliestStep,
+    latestStep,
+    ...(unavailable ? { unavailable } : {}),
+  };
+}
+
+function flattenProtos(items: LuaProto[]): LuaProto[] {
+  const result: LuaProto[] = [];
+  const visit = (list: LuaProto[]) => {
+    for (const item of list) {
+      result.push(item);
+      if (item.children) visit(item.children);
+    }
+  };
+  visit(items);
+  return result;
+}
+
+function findProto(address: number | undefined): LuaProto | undefined {
+  if (address === undefined) return undefined;
+  return flattenProtos(proto).find((item) => item.address === address);
+}
+
+function currentLuaFrame(snapshot: LuaSnapshot): LuaSnapshot["callInfos"][number] | undefined {
+  return snapshot.callInfos.find((frame) => frame.current && frame.isLua) ??
+    [...snapshot.callInfos].reverse().find((frame) => frame.isLua);
+}
+
+function activeLocalsAt(proto: LuaProto | undefined, pc: number) {
+  if (!proto) return [];
+  return proto.locals.filter((local) => local.startPc <= pc && pc < local.endPc);
+}
+
+function localRegisterIndex(proto: LuaProto | undefined, pc: number, name: string): number | undefined {
+  const index = activeLocalsAt(proto, pc).findIndex((local) => local.name === name);
+  return index >= 0 ? index : undefined;
+}
+
+type ResolvedWatch =
+  | {
+      kind: "register" | "local";
+      frameAddress: number;
+      activation?: string;
+      protoAddress: number;
+      register: number;
+      local?: string;
+      initial: LuaObservedValue;
+    }
+  | {
+      kind: "upvalue";
+      objectId: string;
+      address: number;
+      initial: LuaObservedValue;
+    }
+  | {
+      kind: "field";
+      objectId: string;
+      address: number;
+      key: string | number;
+      fieldKey: string;
+      initial: LuaObservedValue;
+    };
+
+function resolveNamedUpvalue(
+  snapshot: LuaSnapshot,
+  ledger: BlockLedger,
+  name: string,
+  preferredFrame: LuaSnapshot["callInfos"][number] | undefined,
+  protoAddress: number | undefined,
+): { objectId: string; address: number; observed: LuaObservedValue } | undefined {
+  const candidates: number[] = [];
+  const seenClosures = new Set<number>();
+  const closureLayout = requireStruct("LClosure");
+  const tvalueSize = requireStruct("TValue").size;
+  const considerClosure = (closureAddress: number) => {
+    if (!closureAddress || seenClosures.has(closureAddress)) return;
+    seenClosures.add(closureAddress);
+    const block = ledger.liveByObjectAddress.get(closureAddress) ??
+      ledger.liveByAddress.get(closureAddress);
+    const tt = readU8(closureAddress + (structLayout("GCObject")?.fields.tt ?? 4));
+    if (objectKindFromBlock(block, tt) !== "closure") return;
+    const closureProto = readU32(closureAddress + (closureLayout.fields.p ?? 12));
+    if (protoAddress !== undefined && closureProto !== protoAddress) return;
+    const protoItem = findProto(closureProto);
+    if (!protoItem) return;
+    for (let index = 0; index < protoItem.upvalues.length; index++) {
+      if (protoItem.upvalues[index].name !== name) continue;
+      const upvalueAddress = readU32(closureAddress +
+        (closureLayout.fields.upvals ?? 16) + index * 4);
+      if (!upvalueAddress) continue;
+      const upvalueBlock = ledger.liveByObjectAddress.get(upvalueAddress) ??
+        ledger.liveByAddress.get(upvalueAddress);
+      if (upvalueBlock && upvalueBlock.freed === 0 && (upvalueBlock.tag & 0x0f) === 9)
+        candidates.push(upvalueAddress);
+    }
+  };
+  const frames = snapshot.callInfos.filter((frame) => frame.isLua);
+  if (preferredFrame)
+    frames.sort((left, right) => (left.address === preferredFrame.address ? -1 : 0) -
+      (right.address === preferredFrame.address ? -1 : 0));
+  for (const frame of frames) {
+    const functionSlot = snapshot.stack.find((entry) => entry.slot === frame.funcSlot);
+    if (!functionSlot) continue;
+    const decoded = decodeTValueAt(functionSlot.address, ledger);
+    if (decoded.collectable && decoded.objectAddress) considerClosure(decoded.objectAddress);
+  }
+  const liveTop = snapshot.stackTopSlot ?? snapshot.stackDisplayEnd ?? snapshot.stack.length;
+  for (const slot of snapshot.stack) {
+    if (slot.slot >= liveTop || !slot.address) continue;
+    const decoded = decodeTValueAt(slot.address, ledger);
+    if (decoded.collectable && decoded.objectAddress) considerClosure(decoded.objectAddress);
+  }
+  void tvalueSize;
+  for (const address of candidates) {
+    const block = ledger.liveByObjectAddress.get(address) ?? ledger.liveByAddress.get(address);
+    if (!block || block.freed !== 0 || (block.tag & 0x0f) !== 9) continue;
+    return {
+      objectId: blockIdFor(block),
+      address,
+      observed: readUpvalueValue(address, ledger).observed,
+    };
+  }
+  return undefined;
+}
+
+function resolveWatchAtStart(watch: LuaWatch, snapshot: LuaSnapshot, ledger: BlockLedger): {
+  resolved?: ResolvedWatch;
+  error?: string;
+} {
+  if (watch.kind === "register" || watch.kind === "local") {
+    let frame = watch.frameAddress !== undefined
+      ? snapshot.callInfos.find((entry) => entry.address === watch.frameAddress && entry.isLua)
+      : watch.activation !== undefined
+        ? snapshot.callInfos.find((entry) => entry.isLua &&
+          activationByFrame.get(entry.address) === watch.activation)
+        : currentLuaFrame(snapshot);
+    if (frame && watch.activation !== undefined &&
+        watch.frameAddress !== undefined &&
+        activationByFrame.has(frame.address) &&
+        activationByFrame.get(frame.address) !== watch.activation)
+      frame = undefined;
+    if (!frame) return { error: "watch frame activation is not active at this execution position" };
+    const protoItem = findProto(watch.proto ?? frame.proto);
+    if (!protoItem) return { error: "watch prototype is unavailable" };
+    let register = watch.register;
+    const localName = watch.local;
+    if (register === undefined) {
+      if (!localName) return { error: "register/local watch requires a register or local name" };
+      register = localRegisterIndex(protoItem, frame.pc, localName);
+      if (register === undefined)
+        return { error: `local ${localName} is not active at frame PC ${frame.pc}` };
+    }
+    if (localName) {
+      const active = activeLocalsAt(protoItem, frame.pc);
+      if (active[register]?.name !== localName)
+        return { error: `local ${localName} is not bound to R${register} at this position` };
+    }
+    const slotAddress = frame.baseSlot + register;
+    const slot = snapshot.stack.find((entry) => entry.slot === slotAddress);
+    if (!slot) return { error: `register R${register} is outside the captured stack window` };
+    const decoded = decodeTValueAt(slot.address, ledger);
+    const activation = watch.activation ?? activationByFrame.get(frame.address);
+    return {
+      resolved: {
+        kind: watch.kind,
+        frameAddress: frame.address,
+        activation,
+        protoAddress: protoItem.address,
+        register,
+        local: localName,
+        initial: decoded.observed,
+      },
+    };
+  }
+  if (watch.kind === "upvalue") {
+    let block: LuaBlock | undefined;
+    if (watch.objectId === undefined && watch.objectAddress === undefined && watch.local) {
+      const frame = watch.frameAddress !== undefined
+        ? snapshot.callInfos.find((entry) => entry.address === watch.frameAddress && entry.isLua)
+        : watch.activation !== undefined
+          ? snapshot.callInfos.find((entry) => entry.isLua &&
+            activationByFrame.get(entry.address) === watch.activation)
+          : currentLuaFrame(snapshot);
+      if (!frame) return { error: "upvalue watch frame is not active at this execution position" };
+      const protoItem = findProto(watch.proto ?? frame.proto);
+      if (!protoItem) return { error: "upvalue watch prototype is unavailable" };
+      const upvalueIndex = protoItem.upvalues.findIndex((item) => item.name === watch.local);
+      if (upvalueIndex < 0) {
+        const fallback = resolveNamedUpvalue(snapshot, ledger, watch.local, frame, watch.proto);
+        if (!fallback)
+          return { error: `upvalue ${watch.local} is not declared by the active prototype or reachable closures` };
+        return {
+          resolved: {
+            kind: "upvalue",
+            objectId: fallback.objectId,
+            address: fallback.address,
+            initial: fallback.observed,
+          },
+        };
+      }
+      const functionSlot = snapshot.stack.find((entry) => entry.slot === frame.funcSlot);
+      if (!functionSlot) return { error: "active closure slot is outside the captured stack window" };
+      const closureValue = decodeTValueAt(functionSlot.address, ledger);
+      if (!closureValue.collectable || !closureValue.objectAddress)
+        return { error: "active frame does not reference a collectable closure" };
+      const closureBlock = ledger.liveByObjectAddress.get(closureValue.objectAddress) ??
+        ledger.liveByAddress.get(closureValue.objectAddress);
+      const closureTT = readU8(closureValue.objectAddress + (structLayout("GCObject")?.fields.tt ?? 4));
+      const closureKind = objectKindFromBlock(closureBlock, closureTT);
+      if (closureKind !== "closure")
+        return { error: "upvalue watch requires a Lua closure frame" };
+      const closureLayout = requireStruct("LClosure");
+      const upvalsBase = closureLayout.fields.upvals ?? 16;
+      const upvalueAddress = readU32(closureValue.objectAddress + upvalsBase + upvalueIndex * 4);
+      if (!upvalueAddress)
+        return { error: `upvalue ${watch.local} is not present in the active closure` };
+      block = ledger.liveByObjectAddress.get(upvalueAddress) ?? ledger.liveByAddress.get(upvalueAddress);
+      if (!block || block.freed !== 0 || (block.tag & 0x0f) !== 9)
+        return { error: `upvalue ${watch.local} does not resolve to a live upvalue allocation` };
+      const current = readUpvalueValue(upvalueAddress, ledger);
+      return {
+        resolved: {
+          kind: "upvalue",
+          objectId: blockIdFor(block),
+          address: upvalueAddress,
+          initial: current.observed,
+        },
+      };
+    }
+    if (watch.objectId !== undefined) block = ledger.byId.get(watch.objectId);
+    else if (watch.objectAddress !== undefined) {
+      const objId = objectIdForAddress(watch.objectAddress, ledger);
+      if (objId) block = ledger.byId.get(objId);
+    }
+    if (!block || block.freed !== 0)
+      return { error: "upvalue watch subject is not a live object identity" };
+    if ((block.tag & 0x0f) !== 9)
+      return { error: "upvalue watch subject is not an upvalue allocation" };
+    const current = readUpvalueValue(block.address, ledger);
+    return {
+      resolved: {
+        kind: "upvalue",
+        objectId: blockIdFor(block),
+        address: block.address,
+        initial: current.observed,
+      },
+    };
+  }
+  if (watch.kind === "field") {
+    let block: LuaBlock | undefined;
+    if (watch.objectId !== undefined) block = ledger.byId.get(watch.objectId);
+    else if (watch.objectAddress !== undefined) {
+      const objectId = objectIdForAddress(watch.objectAddress, ledger);
+      if (objectId) block = ledger.byId.get(objectId);
+    }
+    if (!block || block.freed !== 0)
+      return { error: "field watch subject is not a live object identity" };
+    if ((block.tag & 0x0f) !== 5)
+      return { error: "field watch subject is not a table" };
+    if (watch.key === undefined || watch.key === null)
+      return { error: "field watch requires a key" };
+    const found = readTableFieldValue(block.address, watch.key, ledger);
+    const current = found.entry ? found.entry.value : { tag: "nil", value: "nil" };
+    return {
+      resolved: {
+        kind: "field",
+        objectId: blockIdFor(block),
+        address: block.address,
+        key: watch.key,
+        fieldKey: String(watch.key),
+        initial: current,
+      },
+    };
+  }
+  return { error: `unsupported watch kind ${String(watch.kind)}` };
+}
+
+function observedValueDifferent(before: LuaObservedValue | undefined, after: LuaObservedValue | undefined): boolean {
+  if (!before || !after) return before !== after;
+  return before.tag !== after.tag || before.value !== after.value ||
+    before.objectId !== after.objectId || before.objectAddress !== after.objectAddress;
+}
+
+function watchChangeMatches(resolved: ResolvedWatch, change: LuaChange): boolean {
+  if (resolved.kind === "register" || resolved.kind === "local") {
+    if (change.kind !== "register" || change.register !== resolved.register)
+      return false;
+    if (resolved.activation && change.activation && change.activation !== resolved.activation)
+      return false;
+    if (!resolved.activation && change.frameAddress !== undefined &&
+        change.frameAddress !== resolved.frameAddress)
+      return false;
+    if (resolved.local && change.local && change.local !== resolved.local)
+      return false;
+    return observedValueDifferent(change.before, change.after);
+  }
+  if (resolved.kind === "upvalue") {
+    if (change.kind !== "upvalue" || change.objectId !== resolved.objectId)
+      return false;
+    if (!change.before || !change.after) return false;
+    if (!observedValueDifferent(change.before, change.after)) return false;
+    return true;
+  }
+  if (!("fieldKey" in resolved)) return false;
+  return change.kind === "object" && change.objectId === resolved.objectId &&
+    change.field === resolved.fieldKey && observedValueDifferent(change.before, change.after);
+}
+
+function watchExpired(resolved: ResolvedWatch, snapshot: LuaSnapshot, ledger: BlockLedger): string | undefined {
+  if (resolved.kind === "register" || resolved.kind === "local") {
+    const frame = snapshot.callInfos.find((entry) => entry.address === resolved.frameAddress && entry.isLua);
+    if (!frame) return "frame exited and the register binding is no longer active";
+    if (resolved.activation) {
+      const currentActivation = activationByFrame.get(frame.address);
+      if (currentActivation && currentActivation !== resolved.activation)
+        return "frame address was reused by a new activation";
+    }
+    if (resolved.local) {
+      const protoItem = findProto(frame.proto ?? resolved.protoAddress);
+      if (!protoItem) return "frame prototype is no longer available";
+      const active = activeLocalsAt(protoItem, frame.pc);
+      if (active[resolved.register]?.name !== resolved.local)
+        return `local ${resolved.local} left scope`;
+    }
+    return undefined;
+  }
+  if (!("objectId" in resolved)) return undefined;
+  const block = ledger.byId.get(resolved.objectId);
+  if (!block) return "watched object identity is missing";
+  if (block.freed !== 0) return `watched object was freed at step ${block.freed}`;
+  if (resolved.kind === "upvalue" && ((block.tag & 0x0f) !== 9))
+    return "watched upvalue allocation was replaced by a different object";
+  if (resolved.kind === "field" && ((block.tag & 0x0f) !== 5))
+    return "watched table allocation was replaced by a different object";
+  return undefined;
+}
+
+function readSnapshotWithTransition(): { snapshot: LuaSnapshot; transition?: LuaTransition } {
+  const module = requireModule();
+  const raw = decode<LuaSnapshot & { transition?: LuaTransition }>(
+    module._viz_get_snapshot());
+  const transition = raw.transition;
+  delete (raw as { transition?: LuaTransition }).transition;
+  return { snapshot: raw, transition };
+}
+
+
 function postState(
   statusOverride?: number,
   bytes?: number[],
@@ -173,9 +1788,13 @@ function postState(
   microIncomplete?: boolean,
   symbolic?: LuaSymbolicTrace,
   gcReverse?: "reversed" | "none" | "unreachable",
+  transitionOverride?: LuaTransition | LuaTransition["kind"] |
+    ((transition: LuaTransition | undefined, traces: LuaTrace[], snapshot: LuaSnapshot) => LuaTransition | undefined),
 ) {
   if (!moduleInstance) return;
-  const snapshot = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
+  const rawState = readSnapshotWithTransition();
+  const snapshot = rawState.snapshot;
+  let transition: LuaTransition | undefined = rawState.transition;
   const status = statusOverride ?? snapshot.status;
   const runtimeSymbolic = status === 2
     ? decode<LuaSymbolicTrace>(moduleInstance._viz_error_symbolic_json())
@@ -224,14 +1843,30 @@ function postState(
   }
   consoleBaseline = consoleDelta.total;
   forceConsoleReset = false;
+  const blocksAll = decode<LuaBlock[]>(moduleInstance._viz_get_blocks_all());
+  currentLedger = buildLedger(blocksAll);
+  if (typeof transitionOverride === "function")
+    transition = transitionOverride(transition, traceDelta.traces, snapshot);
+  else if (typeof transitionOverride === "string" && transition)
+    transition = { ...transition, kind: transitionOverride };
+  else if (transitionOverride && typeof transitionOverride !== "string")
+    transition = transitionOverride;
+  if ((microTarget ?? activeMicroTarget) !== undefined && transition)
+    transition = { ...transition, kind: "micro" };
+  if (traceReset)
+    historyEvents = [];
+  appendChangeHistory(transition, snapshot.step);
+  appendEventHistory(traceDelta.traces, snapshot.step, currentLedger);
   const response: WorkerResponse = {
     ...responseMeta(),
     type: "STATE",
     status,
     snapshot,
     proto,
-    blocks: decode<LuaBlock[]>(moduleInstance._viz_get_blocks_all()),
+    blocks: blocksAll,
     traces: traceDelta.traces,
+    ...(transition ? { transition } : {}),
+    history: historySummary(snapshot.step),
     traceReset,
     traceTotal: traceDelta.total,
     traceEarliest: traceDelta.earliest,
@@ -281,12 +1916,16 @@ async function initialize() {
   const status = moduleInstance._viz_init();
   if (status !== 0) throw new Error(`lua_newstate failed with status ${status}`);
   const abi = decode<AbiLayout>(moduleInstance._viz_get_abi_json());
+  abiLayout = abi;
   self.postMessage({ type: "READY", abi } satisfies WorkerResponse);
 }
 
 function load(code: string) {
   if (!moduleInstance) throw new Error("Lua runtime has not initialized");
   loadGeneration++;
+  resetHistory();
+  currentLedger = buildLedger([]);
+  mainThreadAddress = undefined;
   if (inMicroReplay && microBaseHeap) {
     restoreHeap(microBaseHeap);
     inMicroReplay = false;
@@ -540,14 +2179,21 @@ async function stepLine(direction: 1 | -1, token: number) {
   };
   if (direction > 0) {
     branchFutureGc();
-    const before = signature(decode<LuaSnapshot>(moduleInstance._viz_get_snapshot()));
-    let status = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot()).status;
+    const startState = readSnapshotWithTransition();
+    const before = signature(startState.snapshot);
+    let status = startState.snapshot.status;
     let count = 0;
     let hooksAtYield = moduleInstance._viz_get_runtime_hook_total();
+    const collected: LuaTransition[] = [];
     while (status === 1 && count++ < 200_000) {
       if (!current()) return;
       status = advanceOnce();
-      const latest = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
+      const latestState = readSnapshotWithTransition();
+      const latest = latestState.snapshot;
+      if (latestState.transition) {
+        collected.push(latestState.transition);
+        if (collected.length > 128) collected.shift();
+      }
       if (status === 1 && latest.event.valid &&
           (!before.valid || latest.event.line !== before.line ||
            latest.event.proto !== before.proto || signature(latest).frame !== before.frame)) break;
@@ -557,11 +2203,18 @@ async function stepLine(direction: 1 | -1, token: number) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
     }
-    if (current()) postState(status);
+    const grouped = mergeConstituentTransitions(collected, "line");
+    const lineOverride = grouped ?? ((transition: LuaTransition | undefined) =>
+      transition ? { ...transition, kind: "line" as const } : transition);
+    if (current()) postState(status, undefined, false, undefined, undefined, undefined, undefined, undefined, undefined, lineOverride);
     return;
   }
   const original = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
-  if (stepNumber <= 0) { postState(original.status); return; }
+  if (stepNumber <= 0) {
+    postState(original.status, undefined, false, undefined, undefined, undefined, undefined, undefined, undefined,
+      (transition) => transition ? { ...transition, kind: "line" } : transition);
+    return;
+  }
   const wanted = signature(original);
   let target = stepNumber - 1;
   let found: number | undefined;
@@ -586,11 +2239,13 @@ async function stepLine(direction: 1 | -1, token: number) {
     await seekToCoordinate(Math.max(0, original.step), targetGcForStep(original.step), current, false);
     if (!current()) return;
     const restored = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
-    postState(restored.status);
+    postState(restored.status, undefined, false, undefined, undefined, undefined, undefined, undefined, undefined,
+      (transition) => transition ? { ...transition, kind: "line" } : transition);
     return;
   }
   const finalStatus = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot()).status;
-  postState(finalStatus);
+  postState(finalStatus, undefined, false, undefined, undefined, undefined, undefined, undefined, undefined,
+    (transition) => transition ? { ...transition, kind: "line" } : transition);
 }
 
 async function runToStop(
@@ -609,7 +2264,9 @@ async function runToStop(
     steps: number,
   ) => {
     if (token !== stopGeneration) return;
-    self.postMessage({ type: "STOP_RESULT", ...responseMeta(requestId), requestId, stopId, outcome, snapshot, steps, proto } satisfies WorkerResponse);
+    const cleanSnapshot = snapshot as LuaSnapshot & { transition?: LuaTransition };
+    delete cleanSnapshot.transition;
+    self.postMessage({ type: "STOP_RESULT", ...responseMeta(requestId), requestId, stopId, outcome, snapshot: cleanSnapshot, steps, proto } satisfies WorkerResponse);
   };
   const current = () => token === stopGeneration;
 
@@ -699,6 +2356,376 @@ async function runToStop(
   reply("exhausted", snapshot, steps);
 }
 
+function mergeConstituentTransitions(
+  transitions: LuaTransition[],
+  kind: "line" | "run",
+): LuaTransition | undefined {
+  const useful = transitions.filter((item) => item !== undefined);
+  if (!useful.length) return undefined;
+  const last = useful[useful.length - 1];
+  const fromStep = useful[0].fromStep;
+  const toStep = last.toStep;
+  const changes: LuaChange[] = [];
+  const eventHooks: number[] = [];
+  for (const transition of useful) {
+    for (const change of transition.changes) changes.push(change);
+    for (const hook of transition.eventHooks) eventHooks.push(hook);
+  }
+  let changesTruncated = useful.some((transition) => transition.changesTruncated);
+  let eventHooksTruncated = useful.some((transition) => transition.eventHooksTruncated);
+  if (changes.length > 48) {
+    changes.splice(0, changes.length - 48);
+    changesTruncated = true;
+  }
+  if (eventHooks.length > 48) {
+    eventHooks.splice(0, eventHooks.length - 48);
+    eventHooksTruncated = true;
+  }
+  return {
+    ...last,
+    id: `${kind}-${fromStep}-${toStep}-${last.id}`,
+    fromStep,
+    toStep,
+    kind,
+    changes,
+    eventHooks,
+    ...(changesTruncated ? { changesTruncated: true } : {}),
+    ...(eventHooksTruncated ? { eventHooksTruncated: true } : {}),
+    description: `${kind === "line" ? "Line step" : "Run"} ${fromStep} → ${toStep} grouped ${useful.length} instruction(s); last: ${last.description}`,
+  };
+}
+
+function traceBlockId(address: number): string | undefined {
+  if (!address) return undefined;
+  const block = currentLedger.liveByObjectAddress.get(address) ??
+    currentLedger.liveByAddress.get(address) ??
+    currentLedger.latestByAddress.get(address);
+  return block ? blockIdFor(block) : undefined;
+}
+
+function freedBlockId(address: number): string | undefined {
+  if (!address) return undefined;
+  let best: LuaBlock | undefined;
+  let bestId = -1;
+  for (const block of currentLedger.blocks) {
+    const numericId = Number(block.id?.replace(/^b/, "") ?? 0);
+    if (block.address === address && block.freed !== 0 &&
+        numericId > bestId) {
+      best = block;
+      bestId = numericId;
+    }
+  }
+  return best ? blockIdFor(best) : undefined;
+}
+
+function buildGcTransition(
+  gcBefore: LuaGcSnapshot | undefined,
+  gcAfter: LuaGcSnapshot | undefined,
+  traces: LuaTrace[],
+  result: number,
+  step: number,
+  status: number,
+  actionLabel = "GC step",
+): LuaTransition {
+  const changes: LuaChange[] = [];
+  let changeIndex = 0;
+  const addChange = (change: Omit<LuaChange, "id">) => {
+    if (changes.length >= 48) return;
+    changes.push({ id: `gc-${step}-${changeIndex++}`, ...change });
+  };
+  if (gcBefore && gcAfter && (gcBefore.stateName !== gcAfter.stateName || gcBefore.kindName !== gcAfter.kindName)) {
+    addChange({
+      kind: "gc",
+      label: `GC phase ${gcBefore.stateName}/${gcBefore.kindName} -> ${gcAfter.stateName}/${gcAfter.kindName}`,
+      subject: "gc",
+      before: { tag: "gc-state", value: `${gcBefore.stateName}/${gcBefore.kindName}` },
+      after: { tag: "gc-state", value: `${gcAfter.stateName}/${gcAfter.kindName}` },
+    });
+  }
+  if (gcBefore && gcAfter && gcBefore.totalBytes !== gcAfter.totalBytes) {
+    addChange({
+      kind: "gc",
+      label: "GC total bytes changed",
+      subject: "gc",
+      before: { tag: "bytes", value: gcBefore.totalBytes },
+      after: { tag: "bytes", value: gcAfter.totalBytes },
+    });
+  }
+  if (gcBefore && gcAfter && gcBefore.marked !== gcAfter.marked) {
+    addChange({
+      kind: "gc",
+      label: "GC marked bytes changed",
+      subject: "gc",
+      before: { tag: "bytes", value: gcBefore.marked },
+      after: { tag: "bytes", value: gcAfter.marked },
+    });
+  }
+  const seenFree = new Set<string>();
+  for (const trace of traces) {
+    if (trace.category === "alloc" && trace.name === "free") {
+      const objectId = freedBlockId(trace.subject) ?? traceBlockId(trace.subject);
+      const key = objectId ?? String(trace.subject);
+      if (seenFree.has(key)) continue;
+      seenFree.add(key);
+      addChange({
+        kind: "free",
+        label: `allocation freed (${trace.arg0} bytes)`,
+        subject: objectId ?? trace.subject,
+        ...(objectId ? { objectId } : {}),
+        ...(trace.subject ? { before: observedObjectValue(trace.subject) } : {}),
+      });
+    }
+    else if (trace.category === "gc" && trace.name === "weak-clear-value") {
+      const tableId = traceBlockId(trace.subject);
+      const clearedAddress = trace.aux;
+      const before = clearedAddress ? observedObjectValue(clearedAddress) : { tag: "nil", value: "nil" };
+      addChange({
+        kind: "object",
+        label: `weak value cleared @0x${clearedAddress.toString(16)}`,
+        subject: tableId ?? trace.subject,
+        ...(tableId ? { objectId: tableId } : {}),
+        field: "weak-clear",
+        before,
+        after: { tag: "nil", value: "nil" },
+      });
+    }
+    else if (trace.category === "gc" && trace.name === "weak-clear-key") {
+      const tableId = traceBlockId(trace.subject);
+      const clearedAddress = trace.arg1 >>> 0;
+      const before = clearedAddress ? observedObjectValue(clearedAddress) : { tag: "nil", value: "nil" };
+      addChange({
+        kind: "object",
+        label: `weak key cleared @0x${clearedAddress.toString(16)}`,
+        subject: tableId ?? trace.subject,
+        ...(tableId ? { objectId: tableId } : {}),
+        field: "weak-clear",
+        before,
+        after: { tag: "nil", value: "nil" },
+      });
+    }
+    else if (trace.category === "gc" && trace.name === "sweep-free") {
+      const objectId = freedBlockId(trace.subject) ?? traceBlockId(trace.subject);
+      if (!objectId || !seenFree.has(objectId)) {
+        if (objectId) seenFree.add(objectId);
+        addChange({
+          kind: "free",
+          label: `GC sweep reclaim @0x${trace.subject.toString(16)}`,
+          subject: objectId ?? trace.subject,
+          ...(objectId ? { objectId } : {}),
+        });
+      }
+    }
+    else if (trace.category === "alloc" && (trace.name === "alloc" || trace.name === "realloc")) {
+      const address = trace.name === "realloc" ? trace.aux : trace.subject;
+      const objectId = traceBlockId(address);
+      addChange({
+        kind: "allocation",
+        label: trace.name === "alloc"
+          ? `allocation (${trace.arg0} bytes)`
+          : `reallocation (${trace.arg0} -> ${trace.arg1} bytes)`,
+        subject: objectId ?? address,
+        ...(objectId ? { objectId } : {}),
+      });
+    }
+  }
+  const eventHooks: number[] = [];
+  for (const trace of traces) {
+    if (eventHooks.length >= 48) break;
+    eventHooks.push(trace.hook);
+  }
+  const beforeName = gcBefore ? `${gcBefore.stateName}/${gcBefore.kindName}` : "unknown";
+  const afterName = gcAfter ? `${gcAfter.stateName}/${gcAfter.kindName}` : "unknown";
+  return {
+    id: `gc-${step}-${result}-${traces[0]?.hook ?? 0}`,
+    step,
+    fromStep: step,
+    toStep: step,
+    kind: "gc",
+    status,
+    thread: null,
+    frameAddress: null,
+    activation: null,
+    proto: null,
+    pc: null,
+    word: null,
+    opcode: null,
+    line: null,
+    operation: "completed",
+    operands: [],
+    branches: [{
+      label: actionLabel,
+      outcome: "taken",
+      detail: `${beforeName} -> ${afterName}${result === 1 ? " (cycle complete)" : result < 0 ? " (collector stopped)" : ""}`,
+      source: "lgc.c",
+    }],
+    changes,
+    eventHooks,
+    ...(traces.length > eventHooks.length ? { eventHooksTruncated: true } : {}),
+    ...(changes.length >= 48 ? { changesTruncated: true } : {}),
+    description: `${actionLabel} at step ${step}: GC ${beforeName} -> ${afterName}; ${changes.length} change(s), ${traces.length} trace event(s)`,
+  };
+}
+
+function buildGcReverseTransition(action: GcAction, actionIndex: number, traces: LuaTrace[], snapshot: LuaSnapshot): LuaTransition {
+  const changes: LuaChange[] = [{
+    id: `gc-rev-${action.atStep}-${actionIndex}-0`,
+    kind: "gc",
+    label: `Reversed explicit GC action at step ${action.atStep}`,
+    subject: "gc",
+  }];
+  const eventHooks = traces.slice(-48).map((trace) => trace.hook);
+  return {
+    id: `gc-rev-${action.atStep}-${actionIndex}`,
+    step: snapshot.step,
+    fromStep: action.atStep,
+    toStep: snapshot.step,
+    kind: "gc",
+    status: snapshot.status,
+    thread: null,
+    frameAddress: null,
+    activation: null,
+    proto: null,
+    pc: null,
+    word: null,
+    opcode: null,
+    line: null,
+    operation: "completed",
+    operands: [],
+    branches: [{
+      label: "GC reversal",
+      outcome: "taken",
+      detail: `restored the position before explicit action ${actionIndex} at step ${action.atStep}`,
+      source: "lgc.c",
+    }],
+    changes,
+    eventHooks,
+    ...(traces.length > eventHooks.length ? { eventHooksTruncated: true } : {}),
+    description: `Reversed explicit GC action ${actionIndex} (result ${action.result}) to step ${action.atStep}`,
+  };
+}
+
+async function runUntilChanged(
+  requestId: number,
+  watch: LuaWatch,
+  maxSteps: number,
+  breakpoints: string[] | undefined,
+  token: number,
+) {
+  if (!moduleInstance) return;
+  leaveMicroReplay();
+  branchFutureGc();
+  const current = () => token === stopGeneration;
+  const budget = Math.max(1, Math.min(200_000, Math.trunc(maxSteps || 20_000)));
+  let state = readSnapshotWithTransition();
+  let snapshot = state.snapshot;
+  let transition = state.transition;
+  let steps = 0;
+  const reply = (
+    outcome: "changed" | "complete" | "error" | "cancelled" | "exhausted",
+    replySnapshot: LuaSnapshot,
+    replyTransition: LuaTransition | undefined,
+    change: LuaChange | undefined,
+    reason: string,
+    stepCount: number,
+  ) => {
+    self.postMessage({
+      type: "WATCH_RESULT",
+      ...responseMeta(requestId),
+      requestId,
+      outcome,
+      snapshot: replySnapshot,
+      ...(replyTransition ? { transition: replyTransition } : {}),
+      ...(change ? { change } : {}),
+      reason,
+      steps: stepCount,
+    } satisfies WorkerResponse);
+  };
+  const finish = (
+    outcome: "changed" | "complete" | "error" | "cancelled" | "exhausted",
+    replySnapshot: LuaSnapshot,
+    replyTransition: LuaTransition | undefined,
+    change: LuaChange | undefined,
+    reason: string,
+    stepCount: number,
+    post = true,
+  ) => {
+    if (post)
+      postState(replySnapshot.status);
+    reply(outcome, replySnapshot, replyTransition, change, reason, stepCount);
+  };
+  if (snapshot.status !== 1) {
+    reply(snapshot.status === 0 ? "complete" : "error", snapshot, transition,
+      undefined, snapshot.status === 0 ? "program-already-complete" : "program-already-errored", 0);
+    return;
+  }
+  const ledger = refreshLedger();
+  const resolvedResult = resolveWatchAtStart(watch, snapshot, ledger);
+  if (!resolvedResult.resolved) {
+    reply("error", snapshot, transition, undefined,
+      resolvedResult.error ?? "watch subject could not be resolved", 0);
+    return;
+  }
+  const resolved = resolvedResult.resolved;
+  let hooksAtYield = moduleInstance._viz_get_runtime_hook_total();
+  while (steps < budget) {
+    if (!current()) {
+      reply("cancelled", snapshot, transition, undefined, "cancelled", steps);
+      return;
+    }
+    const nextStatus = advanceOnce();
+    steps++;
+    state = readSnapshotWithTransition();
+    snapshot = state.snapshot;
+    transition = state.transition;
+    recordActivationMap(transition);
+    appendChangeHistory(transition, snapshot.step);
+    if (transition) {
+      for (const change of transition.changes) {
+        if (watchChangeMatches(resolved, change)) {
+          finish("changed", snapshot, transition, change, "watch-value-changed", steps);
+          return;
+        }
+      }
+      if ("objectId" in resolved) {
+        const freed = transition.changes.find((change) =>
+          change.kind === "free" && change.objectId === resolved.objectId);
+        if (freed) {
+          finish("complete", snapshot, transition, undefined, "watch-object-freed", steps);
+          return;
+        }
+        if (transition.changes.some((change) => change.kind === "free" || change.kind === "gc"))
+          refreshLedger();
+      }
+    }
+    const expired = watchExpired(resolved, snapshot, currentLedger);
+    if (expired) {
+      finish("complete", snapshot, transition, undefined, expired, steps);
+      return;
+    }
+    if (nextStatus !== 1) {
+      finish(nextStatus === 0 ? "complete" : "error", snapshot, transition,
+        undefined, nextStatus === 0 ? "program-complete" : "runtime-error", steps);
+      return;
+    }
+    if (breakpoints?.length && snapshot.event.valid &&
+        matchesBreakpoint(breakpoints, snapshot.event.proto, snapshot.event.pc)) {
+      finish("complete", snapshot, transition, undefined, "breakpoint", steps);
+      return;
+    }
+    const hooksSinceYield = moduleInstance._viz_get_runtime_hook_total() - hooksAtYield;
+    if (steps % 64 === 0 || hooksSinceYield >= MAX_SLICE_HOOKS) {
+      hooksAtYield = moduleInstance._viz_get_runtime_hook_total();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
+  if (!current()) {
+    reply("cancelled", snapshot, transition, undefined, "cancelled", steps);
+    return;
+  }
+  finish("exhausted", snapshot, transition, undefined, "step-budget-exhausted", steps);
+}
+
+
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const request = event.data;
   const executionRequests = new Set([
@@ -710,6 +2737,18 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     const generation = ++microReplayGeneration;
     executionBusy++;
     void seekMicro(request.target, generation).catch((error: unknown) => self.postMessage({
+      type: "ENGINE_ERROR",
+      message: error instanceof Error ? error.message : String(error),
+    } satisfies WorkerResponse)).finally(() => { executionBusy--; });
+    return;
+  }
+  if (request.type === "RUN_UNTIL_CHANGED") {
+    microReplayGeneration++;
+    executionGeneration++;
+    const token = ++stopGeneration;
+    executionBusy++;
+    void runUntilChanged(request.requestId, request.watch, request.maxSteps ?? 20_000,
+      request.breakpoints, token).catch((error: unknown) => self.postMessage({
       type: "ENGINE_ERROR",
       message: error instanceof Error ? error.message : String(error),
     } satisfies WorkerResponse)).finally(() => { executionBusy--; });
@@ -754,6 +2793,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       case "STEP": {
         const token = executionGeneration;
         if (request.direction < 0) {
+          truncateHistoryFromStep(Math.max(0, stepNumber - 1));
           executionBusy++;
           void seekTo(stepNumber - 1, () => token === executionGeneration)
             .catch((error: unknown) => self.postMessage({
@@ -769,6 +2809,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       }
       case "SEEK": {
         const token = executionGeneration;
+        const targetStep = Math.max(0, Math.trunc(request.step));
+        if (targetStep < stepNumber) truncateHistoryFromStep(targetStep);
         executionBusy++;
         void seekTo(request.step, () => token === executionGeneration)
           .catch((error: unknown) => self.postMessage({
@@ -782,20 +2824,26 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         let status = 1;
         let count = 0;
         let hitBreakpoint = false;
+        const collected: LuaTransition[] = [];
         const hooksAtStart = moduleInstance?._viz_get_runtime_hook_total() ?? 0;
         while (count++ < request.count && status === 1) {
           status = advanceOnce();
+          const currentState = readSnapshotWithTransition();
+          if (currentState.transition) {
+            collected.push(currentState.transition);
+            if (collected.length > 128) collected.shift();
+          }
           if ((moduleInstance?._viz_get_runtime_hook_total() ?? 0) - hooksAtStart >= MAX_SLICE_HOOKS) break;
-          if (status === 1 && request.breakpoints?.length) {
-            const current = decode<LuaSnapshot>(moduleInstance!._viz_get_snapshot());
-            if (current.event.valid &&
-                matchesBreakpoint(request.breakpoints, current.event.proto, current.event.pc)) {
-              hitBreakpoint = true;
-              break;
-            }
+          if (status === 1 && request.breakpoints?.length &&
+              currentState.snapshot.event.valid &&
+              matchesBreakpoint(request.breakpoints, currentState.snapshot.event.proto, currentState.snapshot.event.pc)) {
+            hitBreakpoint = true;
+            break;
           }
         }
-        postState(status, undefined, hitBreakpoint);
+        const grouped = mergeConstituentTransitions(collected, "run");
+        postState(status, undefined, hitBreakpoint, undefined, undefined, undefined, undefined, undefined, undefined,
+          grouped ?? ((transition) => transition ? { ...transition, kind: "run" } : transition));
         break;
       }
       case "NEXT_LINE": {
@@ -812,17 +2860,20 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         if ((request.direction ?? 1) < 0) {
           leaveMicroReplay();
           if (gcApplied <= 0 || gcLog.length === 0) {
-            postState(undefined, undefined, false, undefined, undefined, undefined, undefined, undefined, "none");
+            postState(undefined, undefined, false, undefined, undefined, undefined, undefined, undefined, "none",
+              () => undefined);
             break;
           }
           const actionIndex = gcApplied - 1;
           const action = gcLog[actionIndex];
+          truncateHistoryFromStep(action.atStep);
           const token = executionGeneration;
           executionBusy++;
           void seekToCoordinate(action.atStep, actionIndex, () => token === executionGeneration, false)
             .then((status) => {
               if (token !== executionGeneration || status === undefined) return;
-              postState(status, undefined, false, undefined, undefined, undefined, undefined, undefined, "reversed");
+              postState(status, undefined, false, undefined, undefined, undefined, undefined, undefined, "reversed",
+                (transition, traces, snapshot) => buildGcReverseTransition(action, actionIndex, traces, snapshot));
             })
             .catch((error: unknown) => self.postMessage({
               type: "ENGINE_ERROR",
@@ -834,11 +2885,17 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         }
         leaveMicroReplay();
         branchFutureGc(true);
+        const gcBefore = moduleInstance ? decode<LuaGcSnapshot>(moduleInstance._viz_get_gc_json()) : undefined;
         const result = moduleInstance?._viz_gc_step() ?? -1;
         gcLog.push({ atStep: stepNumber, result });
         gcApplied = gcLog.length;
         checkpoints = checkpoints.filter((checkpoint) => checkpoint.step <= stepNumber);
-        postState(undefined, undefined, false, result);
+        postState(undefined, undefined, false, result, undefined, undefined, undefined, undefined, undefined,
+          (transition, traces, snapshot) => buildGcTransition(
+            gcBefore,
+            moduleInstance ? decode<LuaGcSnapshot>(moduleInstance._viz_get_gc_json()) : undefined,
+            traces, result, snapshot.step, snapshot.status,
+          ));
         break;
       }
       case "RESET":
@@ -846,6 +2903,9 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         leaveMicroReplay();
         moduleInstance?._viz_reset();
         if (moduleInstance) moduleInstance._viz_init();
+        resetHistory();
+        currentLedger = buildLedger([]);
+        mainThreadAddress = undefined;
         currentCode = "";
         stepNumber = 0;
         proto = [];
@@ -899,6 +2959,50 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
           } satisfies WorkerResponse);
         }
         break;
+      case "INSPECT_OBJECT": {
+        const resolved = resolveObjectRequest(request);
+        if (resolved.error || resolved.address === undefined) {
+          self.postMessage({
+            ...responseMeta(request.requestId),
+            type: "OBJECT",
+            object: null,
+            error: resolved.error ?? "object is unavailable",
+            snapshotStep: stepNumber,
+          } satisfies WorkerResponse);
+          break;
+        }
+        const snapshot = readSnapshotWithTransition().snapshot;
+        try {
+          const object = inspectObjectAt(resolved.address, resolved.ledger, snapshot);
+          currentLedger = resolved.ledger;
+          self.postMessage({
+            ...responseMeta(request.requestId),
+            type: "OBJECT",
+            object,
+            snapshotStep: stepNumber,
+          } satisfies WorkerResponse);
+        } catch (error) {
+          self.postMessage({
+            ...responseMeta(request.requestId),
+            type: "OBJECT",
+            object: null,
+            error: error instanceof Error ? error.message : String(error),
+            snapshotStep: stepNumber,
+          } satisfies WorkerResponse);
+        }
+        break;
+      }
+      case "QUERY_HISTORY": {
+        const snapshot = readSnapshotWithTransition().snapshot;
+        self.postMessage({
+          ...responseMeta(request.requestId),
+          type: "HISTORY",
+          requestId: request.requestId,
+          snapshotStep: snapshot.step,
+          page: queryHistory(request, snapshot.step),
+        } satisfies WorkerResponse);
+        break;
+      }
       case "SYMBOLIC_EXEC": {
         leaveMicroReplay();
         const symbolic = decode<LuaSymbolicTrace>(moduleInstance!._viz_symbolic_json(
@@ -920,9 +3024,10 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         break;
       }
       case "INSPECT_THREAD": {
-        const result = decode<LuaSnapshot & { error?: string }>(
+        const result = decode<LuaSnapshot & { error?: string; transition?: LuaTransition }>(
           moduleInstance!._viz_get_thread_snapshot_json(request.address >>> 0),
         );
+        delete result.transition;
         self.postMessage(
           result.error
             ? { ...responseMeta(), type: "THREAD_SNAPSHOT", address: request.address, snapshot: null, error: result.error } satisfies WorkerResponse

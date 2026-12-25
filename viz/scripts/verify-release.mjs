@@ -156,6 +156,12 @@ for (const requirement of [
   "src/workbench/SourcePane.tsx",
   "src/workbench/GuidePane.tsx",
   "src/workbench/MachinePane.tsx",
+  "src/workbench/MachineWorkspace.tsx",
+  "src/workbench/OperationPane.tsx",
+  "src/workbench/ObjectPane.tsx",
+  "src/workbench/ChangesPane.tsx",
+  "src/engine/machineModel.ts",
+  "src/engine/sourceBundle.ts",
   "src/workbench/EditorPane.tsx",
   "src/workbench/HeapCanvas.tsx",
   "src/workbench/HexViewer.tsx",
@@ -163,6 +169,8 @@ for (const requirement of [
   "scripts/benchmark-render.mjs",
   "scripts/c-inventory.mjs",
   "tests/browser/acceptance.spec.ts",
+  "tests/browser/machine.spec.ts",
+  "tests/runtime-transitions.mjs",
   "scripts/run-browser-tests.mjs",
 ]) {
   try {

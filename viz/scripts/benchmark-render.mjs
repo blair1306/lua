@@ -69,7 +69,6 @@ const summarize = (samples) => ({
 try {
   await page.goto(`http://127.0.0.1:${port}/`);
   await page.locator(".timeline-event").filter({ hasText: "Lua 5.5.1 runtime ready" }).waitFor({ timeout: 30_000 });
-  await page.getByRole("tab", { name: "Full workbench" }).click();
   await page.locator(".disassembly-row").first().waitFor({ timeout: 15_000 });
   await page.getByLabel("Lua source editor").fill("local total = 0\nfor i = 1, 200 do\n  total = total + i\nend\nreturn total");
   await page.waitForTimeout(700);
@@ -77,7 +76,7 @@ try {
   // Warm caches, layout, fonts and worker messages before recording samples.
   for (let index = 0; index < 5; index++) {
     const before = await stepOf();
-    await page.getByRole("button", { name: "Opcode ▶", exact: true }).click();
+    await page.getByRole("button", { name: "Step forward", exact: true }).click();
     await page.waitForFunction((previous) => {
       const value = Number((document.querySelector(".timeline-current")?.textContent ?? "").match(/(\d+)/)?.[1] ?? -1);
       return value !== previous && value >= 0;
@@ -86,7 +85,7 @@ try {
   const stepSamples = [];
   for (let index = 0; index < 20; index++) {
     const sample = await collect(async () => {
-      await page.getByRole("button", { name: "Opcode ▶", exact: true }).click();
+      await page.getByRole("button", { name: "Step forward", exact: true }).click();
     });
     stepSamples.push(sample);
   }
@@ -116,7 +115,7 @@ try {
     measuredAt: new Date().toISOString(),
     browser: "Google Chrome via Playwright with CDP Tracing",
     viewport: "1440x900",
-    workload: "Full workbench: single VM opcode steps and timeline SEEK scrubs after warm-up",
+    workload: "Machine workspace: single VM instruction steps and timeline SEEK scrubs after warm-up",
     metric: {
       commitMs: "Worker STATE arrival through React commit/layout effect (performance.now)",
       browserFrameMs: "ProxyMain::BeginMainFrame trace duration, full renderer frame lifecycle including style/layout/paint/commit",

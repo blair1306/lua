@@ -23,6 +23,7 @@ const OVERSCAN = 5;
 export function VirtualDisassembly({
   rows,
   activePc,
+  livePc,
   protoAddress,
   breakpoints,
   hoveredLine,
@@ -31,6 +32,8 @@ export function VirtualDisassembly({
 }: {
   rows: VirtualDisassemblyRow[];
   activePc: number;
+  /** Execution cursor when it differs from the viewed/selected instruction. */
+  livePc?: number;
   protoAddress?: number;
   breakpoints: string[];
   hoveredLine?: number | null;
@@ -121,8 +124,9 @@ export function VirtualDisassembly({
         const bpKey = `${protoAddress}:${row.pc}`;
         const hasBreakpoint = breakpoints.includes(bpKey);
         return <div key={row.pc}
-          className={`disassembly-row disassembly-virtual-row ${row.pc === activePc ? "active-instruction" : ""} ${hoveredLine !== null && hoveredLine !== undefined && row.line === hoveredLine ? "disassembly-source-hover" : ""}`}
+          className={`disassembly-row disassembly-virtual-row ${row.pc === activePc ? "active-instruction" : ""} ${livePc !== undefined && row.pc === livePc ? "live-instruction" : ""} ${hoveredLine !== null && hoveredLine !== undefined && row.line === hoveredLine ? "disassembly-source-hover" : ""}`}
           data-pc={row.pc}
+          data-live={livePc !== undefined && row.pc === livePc ? "true" : undefined}
           data-row-index={index}
           style={{ transform: `translateY(${index * ROW_HEIGHT}px)` }}>
           <button className={`breakpoint-cell ${hasBreakpoint ? "breakpoint-on" : ""}`} title={`Toggle breakpoint at PC ${row.pc}`}

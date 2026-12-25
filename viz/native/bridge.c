@@ -21,6 +21,9 @@
 #include "llex.h"
 #include "lstate.h"
 #include "lopcodes.h"
+#include "lopnames.h"
+#include "lfunc.h"
+#include "lvm.h"
 #include "luaviz_hooks.h"
 
 #ifndef LUA_DEBUG
@@ -34,13 +37,13 @@ extern TValue *viz_lua_index2value(lua_State *L, int idx);
 #define VIZ_MAX_BLOCKS 2048
 #define VIZ_MAX_TRACES 4096
 #define VIZ_TRACE_PAGE_SIZE 128
-#define VIZ_JSON_SIZE 131072
+#define VIZ_JSON_SIZE 524288
 #define VIZ_TRACE_JSON_SIZE 4194304
 #define VIZ_GC_JSON_SIZE 32768
 #define VIZ_GC_LIST_LIMIT 32
 #define VIZ_MICRO_CONTINUE -100
 #define VIZ_MICRO_HIT -101
-#define VIZ_INSPECT_JSON_SIZE 131072
+#define VIZ_INSPECT_JSON_SIZE 262144
 #define VIZ_CONSOLE_JSON_SIZE 131072
 #define VIZ_CONSOLE_LINES 128
 #define VIZ_CONSOLE_TEXT 400
@@ -50,8 +53,19 @@ extern TValue *viz_lua_index2value(lua_State *L, int idx);
 #define VIZ_DIFF_WINDOW 64
 #define VIZ_DIFF_BYTES 16
 #define VIZ_DIFFS_PER_TRACE 16
+#define VIZ_TRANSITION_JSON_SIZE 262144
+#define VIZ_MAX_SAVED_FRAMES 16
+#define VIZ_MAX_SAVED_REGS 2048
+#define VIZ_MAX_SAVED_TABLES 4
+#define VIZ_MAX_TABLE_ENTRIES 64
+#define VIZ_MAX_SAVED_UPVALUES 16
+#define VIZ_MAX_TRANSITION_OPERANDS 12
+#define VIZ_MAX_TRANSITION_HOOKS 48
+#define VIZ_MAX_TRANSITION_CHANGES 48
+#define VIZ_MAX_BRANCHES 16
 
 typedef struct VizBlock {
+  uint32_t id;
   uint32_t address;
   uintptr_t native_address;
   uint32_t size;
@@ -95,6 +109,8 @@ typedef struct VizConsoleEntry {
 
 typedef struct VizTrace {
   uint32_t hook;
+  /** One-based runtime hook occurrence (0 for compiler-only traces). */
+  uint32_t runtime_hook;
   uint32_t step;
   uint32_t subject;
   uint32_t aux;
@@ -166,12 +182,14 @@ static int runtime_error_pc;
 static int runtime_error_reg;
 static VizBlock blocks[VIZ_MAX_BLOCKS];
 static size_t block_count;
+static uint32_t next_block_id = 1;
 static VizTrace traces[VIZ_MAX_TRACES];
 static size_t trace_count;
 static VizObjectDiffCache object_diff_cache[VIZ_MAX_BLOCKS];
 static VizStackDiffCache stack_diff_cache;
 static int compiling;
 static int micro_active;
+static int micro_boundary_yield;
 static jmp_buf micro_jmp;
 static char snapshot_json[VIZ_JSON_SIZE];
 static char proto_json[VIZ_JSON_SIZE];
@@ -572,6 +590,7 @@ static void *viz_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
   if (ptr == NULL) {
     VizBlock *b = take_block_slot();
     if (b != NULL) {
+      b->id = next_block_id++;
       b->address = ptr32(next);
       b->native_address = (uintptr_t)next;
       b->size = (uint32_t)nsize;
@@ -591,6 +610,7 @@ static void *viz_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
   else {
     VizBlock *b = take_block_slot();
     if (b != NULL) {
+      b->id = next_block_id++;
       b->address = ptr32(next);
       b->native_address = (uintptr_t)next;
       b->size = (uint32_t)nsize;
@@ -618,6 +638,7 @@ static VizTrace *record_trace(const char *category, const char *name,
   trace = &traces[trace_count % VIZ_MAX_TRACES];
   memset(trace, 0, sizeof(*trace));
   trace->hook = (uint32_t)trace_count;
+  trace->runtime_hook = compiling ? 0U : runtime_hook_total + 1U;
   trace_count++;
   trace->step = compiling ? 0 : steps + (runL != NULL ? 1U : 0U);
   trace->subject = ptr32(subject);
@@ -851,6 +872,2257 @@ void viz_trace_expdesc(const char *file, int line, const void *expdesc_pointer,
   stop_at_trace_hook();
 }
 
+typedef struct VizSavedOperand {
+  char label[32];
+  int hasRegister;
+  int registerIndex;
+  TValue value;
+} VizSavedOperand;
+
+typedef struct VizSavedFrame {
+  uintptr_t ci_native;
+  uintptr_t proto_native;
+  uint32_t ci;
+  uint32_t proto;
+  uint32_t activationId;
+  int isLua;
+  int funcSlot;
+  int baseSlot;
+  int topSlot;
+  int liveTopSlot;
+  int pc;
+  uint32_t word;
+  int line;
+  uint32_t callstatus;
+  int regCount;
+  int regOffset;
+  TValue funcValue;
+} VizSavedFrame;
+
+typedef struct VizTableEntry {
+  TValue key;
+  TValue value;
+  int storage;
+  int index;
+  int mainPosition;
+} VizTableEntry;
+
+typedef struct VizSavedTable {
+  uintptr_t native_table;
+  uint32_t address;
+  int count;
+  int truncated;
+  VizTableEntry entries[VIZ_MAX_TABLE_ENTRIES];
+} VizSavedTable;
+
+typedef struct VizSavedUpval {
+  uintptr_t native_upvalue;
+  uint32_t address;
+  TValue value;
+  int open;
+  int stackSlot;
+} VizSavedUpval;
+
+typedef struct VizBoundary {
+  int valid;
+  uint32_t step;
+  uint32_t traceStart;
+  uint32_t hookStart;
+  int pendingFrameIndex;
+  uint32_t pendingCi;
+  uint32_t pendingProto;
+  uint32_t pendingActivation;
+  int pendingPc;
+  uint32_t pendingWord;
+  int pendingLine;
+  int pendingOpcode;
+  int operandCount;
+  VizSavedOperand operands[VIZ_MAX_TRANSITION_OPERANDS];
+  int frameCount;
+  VizSavedFrame frames[VIZ_MAX_SAVED_FRAMES];
+  int regCount;
+  TValue regs[VIZ_MAX_SAVED_REGS];
+  int tableCount;
+  VizSavedTable tables[VIZ_MAX_SAVED_TABLES];
+  int upvalCount;
+  VizSavedUpval upvals[VIZ_MAX_SAVED_UPVALUES];
+} VizBoundary;
+
+static VizBoundary boundary_state;
+static VizBoundary live_state;
+static uint32_t activation_sequence;
+static char transition_json[VIZ_TRANSITION_JSON_SIZE];
+static int last_transition_valid;
+static uint32_t last_transition_step;
+
+static uint32_t block_id_for_address(uint32_t address) {
+  size_t i;
+  for (i = 0; i < block_count; i++) {
+    if (blocks[i].address == address && blocks[i].freed == 0)
+      return blocks[i].id;
+  }
+  for (i = block_count; i > 0; i--) {
+    if (blocks[i - 1].address == address)
+      return blocks[i - 1].id;
+  }
+  for (i = 0; i < block_count; i++) {
+    if ((blocks[i].tag & 0x0f) == 8 && blocks[i].freed == 0 &&
+        address >= blocks[i].address &&
+        address < blocks[i].address + blocks[i].size)
+      return blocks[i].id;
+  }
+  return 0;
+}
+
+static uint32_t block_id_for_freed_address(uint32_t address) {
+  size_t i;
+  uint32_t best_id = 0;
+  for (i = 0; i < block_count; i++) {
+    if (blocks[i].address == address && blocks[i].freed != 0 &&
+        blocks[i].id > best_id)
+      best_id = blocks[i].id;
+  }
+  return best_id;
+}
+
+static int find_live_block_index_for_object(const void *ptr) {
+  size_t i;
+  uintptr_t native = (uintptr_t)ptr;
+  for (i = 0; i < block_count; i++) {
+    if (blocks[i].native_address == native && blocks[i].freed == 0)
+      return (int)i;
+  }
+  for (i = 0; i < block_count; i++) {
+    if (blocks[i].freed == 0 && (blocks[i].tag & 0x0f) == 8 &&
+        native >= blocks[i].native_address &&
+        native < blocks[i].native_address + blocks[i].size)
+      return (int)i;
+  }
+  return -1;
+}
+
+static const char *object_kind_from_tag(uint32_t tag) {
+  switch (tag & 0x0f) {
+    case 4: return "string";
+    case 5: return "table";
+    case 6: return "function";
+    case 7: return "userdata";
+    case 8: return "thread";
+    case 9: return "upvalue";
+    case 10: return "proto";
+    default: return "object";
+  }
+}
+
+static void append_observed_value(char *buffer, size_t capacity, size_t *used,
+                                  const TValue *value) {
+  appendf(buffer, capacity, used, "{\"tag\":");
+  json_string(buffer, capacity, used, tag_name(value));
+  appendf(buffer, capacity, used, ",\"value\":");
+  if (ttype(value) == LUA_TSTRING) {
+    size_t length;
+    const char *string = getlstr(tsvalue(value), length);
+    size_t preview = length < 120 ? length : 120;
+    json_string_len(buffer, capacity, used, string, preview);
+    if (preview < length)
+      appendf(buffer, capacity, used, ",\"truncated\":true");
+  }
+  else
+    write_value(buffer, capacity, used, value);
+  if (iscollectable(value)) {
+    uint32_t address = ptr32(gcvalue(value));
+    int block_index = find_live_block_index_for_object(gcvalue(value));
+    appendf(buffer, capacity, used, ",\"objectAddress\":%u", address);
+    if (block_index >= 0)
+      appendf(buffer, capacity, used, ",\"objectId\":\"b%u\"",
+              blocks[block_index].id);
+  }
+  appendf(buffer, capacity, used, "}");
+}
+
+static void append_observed_object_value(char *buffer, size_t capacity,
+                                         size_t *used, uint32_t address) {
+  uint32_t kind = 0;
+  int block_index = find_live_block_index_for_object((void *)(uintptr_t)address);
+  if (block_index >= 0)
+    kind = blocks[block_index].tag;
+  else {
+    size_t i;
+    for (i = block_count; i > 0; i--) {
+      if (blocks[i - 1].address == address) {
+        kind = blocks[i - 1].tag;
+        break;
+      }
+    }
+  }
+  appendf(buffer, capacity, used, "{\"tag\":");
+  json_string(buffer, capacity, used, object_kind_from_tag(kind));
+  appendf(buffer, capacity, used,
+          ",\"value\":\"@0x%08x\",\"objectAddress\":%u", address, address);
+  if (block_index >= 0)
+    appendf(buffer, capacity, used, ",\"objectId\":\"b%u\"",
+            blocks[block_index].id);
+  appendf(buffer, capacity, used, "}");
+}
+
+static int viz_raw_value_equal(const TValue *left, const TValue *right) {
+  uint64_t left_bits = 0;
+  uint64_t right_bits = 0;
+  if (left->tt_ != right->tt_)
+    return 0;
+  memcpy(&left_bits, &left->value_, sizeof(left_bits));
+  memcpy(&right_bits, &right->value_, sizeof(right_bits));
+  return left_bits == right_bits;
+}
+
+static void viz_set_nil(TValue *value) {
+  memset(value, 0, sizeof(*value));
+  value->tt_ = LUA_VNIL;
+}
+
+static int viz_is_in_stack(lua_State *L, const TValue *value, int *slot) {
+  const uint8_t *ptr;
+  const uint8_t *start;
+  const uint8_t *limit;
+  if (L == NULL || L->stack.p == NULL || L->stack_last.p == NULL)
+    return 0;
+  ptr = (const uint8_t *)value;
+  start = (const uint8_t *)L->stack.p;
+  limit = (const uint8_t *)(L->stack_last.p + EXTRA_STACK);
+  if (ptr < start || ptr >= limit)
+    return 0;
+  if (slot != NULL)
+    *slot = (int)((ptr - start) / (ptrdiff_t)sizeof(StackValue));
+  return 1;
+}
+
+static int match_saved_frame(const VizBoundary *previous,
+                             const VizSavedFrame *current, int depth,
+                             const uint8_t *used) {
+  int i;
+  if (previous == NULL || !previous->valid)
+    return -1;
+  for (i = 0; i < previous->frameCount; i++) {
+    const VizSavedFrame *candidate = &previous->frames[i];
+    if (used[i])
+      continue;
+    if (candidate->isLua != current->isLua)
+      continue;
+    if (candidate->ci == current->ci && candidate->proto == current->proto &&
+        candidate->funcSlot == current->funcSlot)
+      return i;
+    if (candidate->isLua && current->isLua && candidate->proto == current->proto &&
+        candidate->funcSlot == current->funcSlot &&
+        candidate->baseSlot == current->baseSlot &&
+        (depth == i || candidate->ci != current->ci))
+      return i;
+  }
+  return -1;
+}
+
+static int capture_frames(VizBoundary *destination, lua_State *L,
+                          const VizBoundary *previous,
+                          const uint32_t *tail_call_ci, int tail_call_count) {
+  CallInfo *chain[64];
+  uint8_t used[VIZ_MAX_SAVED_FRAMES];
+  int count = 0;
+  int start;
+  int index;
+  int depth = 0;
+  CallInfo *ci;
+  destination->frameCount = 0;
+  destination->regCount = 0;
+  memset(used, 0, sizeof(used));
+  if (L == NULL)
+    return 0;
+  for (ci = L->ci; ci != NULL; ci = ci->previous) {
+    if (count >= 64)
+      break;
+    chain[count++] = ci;
+    if (ci == &L->base_ci)
+      break;
+  }
+  start = count > VIZ_MAX_SAVED_FRAMES ? count - VIZ_MAX_SAVED_FRAMES : count;
+  for (index = start - 1; index >= 0; index--) {
+    VizSavedFrame *frame;
+    CallInfo *entry = chain[index];
+    int proto = 0;
+    if (destination->frameCount >= VIZ_MAX_SAVED_FRAMES)
+      break;
+    frame = &destination->frames[destination->frameCount];
+    memset(frame, 0, sizeof(*frame));
+    frame->ci_native = (uintptr_t)entry;
+    frame->ci = ptr32(entry);
+    frame->isLua = isLua(entry) ? 1 : 0;
+    frame->funcSlot = (int)(entry->func.p - L->stack.p);
+    frame->topSlot = (int)(entry->top.p - L->stack.p);
+    frame->liveTopSlot = (int)(L->top.p - L->stack.p);
+    frame->callstatus = entry->callstatus;
+    frame->baseSlot = frame->isLua ? frame->funcSlot + 1 : 0;
+    frame->funcValue.tt_ = LUA_VNIL;
+    if (frame->funcSlot >= 0 &&
+        frame->funcSlot < (int)(L->stack_last.p + EXTRA_STACK - L->stack.p))
+      frame->funcValue = *s2v(L->stack.p + frame->funcSlot);
+    if (frame->isLua) {
+      Proto *p = ci_func(entry)->p;
+      proto = ptr32(p);
+      if (p != NULL) {
+        int pc = pcRel(entry->u.l.savedpc, p);
+        frame->proto_native = (uintptr_t)p;
+        frame->proto = proto;
+        frame->pc = pc;
+        if (pc >= 0 && pc < p->sizecode) {
+          frame->word = (uint32_t)p->code[pc];
+          frame->line = luaG_getfuncline(p, pc);
+        }
+        {
+          int maxregs = p->maxstacksize;
+          int available = VIZ_MAX_SAVED_REGS - destination->regCount;
+          int i;
+          if (maxregs > 255)
+            maxregs = 255;
+          if (maxregs > available)
+            maxregs = available;
+          if (maxregs < 0)
+            maxregs = 0;
+          frame->regCount = maxregs;
+          frame->regOffset = destination->regCount;
+          for (i = 0; i < maxregs; i++) {
+            int slot = frame->baseSlot + i;
+            TValue *saved = &destination->regs[destination->regCount++];
+            if (slot >= 0 &&
+                slot < (int)(L->stack_last.p + EXTRA_STACK - L->stack.p))
+              *saved = *s2v(L->stack.p + slot);
+            else
+              viz_set_nil(saved);
+          }
+        }
+      }
+    }
+    {
+      int matched = match_saved_frame(previous, frame, depth, used);
+      int forced_new = 0;
+      if (frame->isLua && tail_call_ci != NULL) {
+        int k;
+        for (k = 0; k < tail_call_count; k++) {
+          if (tail_call_ci[k] == frame->ci)
+            forced_new = 1;
+        }
+      }
+      if (matched >= 0 && !forced_new) {
+        used[matched] = 1;
+        frame->activationId = previous->frames[matched].activationId;
+      }
+      else if (frame->isLua)
+        frame->activationId = ++activation_sequence;
+      destination->frameCount++;
+      depth++;
+    }
+  }
+  return destination->frameCount;
+}
+
+static const TValue *saved_register(const VizBoundary *boundary,
+                                    const VizSavedFrame *frame, int reg) {
+  if (frame == NULL || reg < 0 || reg >= frame->regCount)
+    return NULL;
+  return &boundary->regs[frame->regOffset + reg];
+}
+
+static void local_name_for(const Proto *proto, int pc, int reg,
+                           char *buffer, size_t capacity) {
+  const char *name = NULL;
+  buffer[0] = '\0';
+  if (proto == NULL || reg < 0 || pc < 0)
+    return;
+  name = luaF_getlocalname(proto, reg + 1, pc);
+  if (name != NULL)
+    copy_label(buffer, capacity, name);
+}
+
+static void format_register_label(const Proto *proto, int pc, int reg,
+                                  char *buffer, size_t capacity) {
+  char name[48];
+  local_name_for(proto, pc, reg, name, sizeof(name));
+  if (name[0] != '\0')
+    snprintf(buffer, capacity, "R%d (%s)", reg, name);
+  else
+    snprintf(buffer, capacity, "R%d", reg);
+}
+
+static void add_operand_register(VizBoundary *boundary,
+                                 const VizSavedFrame *frame,
+                                 const Proto *proto, int reg) {
+  const TValue *value;
+  VizSavedOperand *operand;
+  if (boundary->operandCount >= VIZ_MAX_TRANSITION_OPERANDS)
+    return;
+  value = saved_register(boundary, frame, reg);
+  if (value == NULL)
+    return;
+  operand = &boundary->operands[boundary->operandCount++];
+  memset(operand, 0, sizeof(*operand));
+  format_register_label(proto, frame->pc, reg, operand->label,
+                        sizeof(operand->label));
+  operand->hasRegister = 1;
+  operand->registerIndex = reg;
+  operand->value = *value;
+}
+
+static void add_operand_labeled_value(VizBoundary *boundary, const char *label,
+                                      const TValue *value) {
+  VizSavedOperand *operand;
+  if (boundary->operandCount >= VIZ_MAX_TRANSITION_OPERANDS || value == NULL)
+    return;
+  operand = &boundary->operands[boundary->operandCount++];
+  memset(operand, 0, sizeof(*operand));
+  copy_label(operand->label, sizeof(operand->label), label);
+  operand->hasRegister = 0;
+  operand->registerIndex = -1;
+  operand->value = *value;
+}
+
+static void add_operand_immediate(VizBoundary *boundary, const char *label,
+                                  lua_Integer value) {
+  TValue temp;
+  setivalue(&temp, value);
+  add_operand_labeled_value(boundary, label, &temp);
+}
+
+static void add_operand_constant(VizBoundary *boundary, const Proto *proto,
+                                 const char *label, int index) {
+  if (proto == NULL || index < 0 || index >= proto->sizek)
+    return;
+  add_operand_labeled_value(boundary, label, &proto->k[index]);
+}
+
+static int table_entry_for_capture(Table *table, int array_index, int node_index,
+                                   VizTableEntry *entry) {
+  memset(entry, 0, sizeof(*entry));
+  if (array_index >= 0) {
+    TValue key;
+    TValue value;
+    value.value_ = *getArrVal(table, array_index);
+    value.tt_ = *getArrTag(table, array_index);
+    if (ttisnil(&value))
+      return 0;
+    setivalue(&key, (lua_Integer)array_index + 1);
+    entry->key = key;
+    entry->value = value;
+    entry->storage = 0;
+    entry->index = array_index;
+    entry->mainPosition = -1;
+    return 1;
+  }
+  else if (node_index >= 0) {
+    Node *node = gnode(table, node_index);
+    TValue key;
+    if (isempty(gval(node)))
+      return 0;
+    if (keyisdead(node))
+      return 0;
+    key.value_ = node->u.key_val;
+    key.tt_ = node->u.key_tt;
+    entry->key = key;
+    entry->value = *gval(node);
+    entry->storage = 1;
+    entry->index = node_index;
+    {
+      Node *main_position;
+#ifdef LUA_DEBUG
+      main_position = luaH_mainposition(table, &key);
+#else
+      main_position = viz_luaH_mainposition(table, &key);
+#endif
+      entry->mainPosition = (int)(main_position - table->node);
+    }
+    return 1;
+  }
+  return 0;
+}
+
+static void capture_table_entries(VizSavedTable *saved, Table *table) {
+  unsigned int array_count = table->asize;
+  unsigned int node_count = isdummy(table) ? 0 : sizenode(table);
+  unsigned int i;
+  saved->count = 0;
+  saved->truncated = 0;
+  for (i = 0; i < array_count && saved->count < VIZ_MAX_TABLE_ENTRIES; i++) {
+    if (table_entry_for_capture(table, (int)i, -1, &saved->entries[saved->count]))
+      saved->count++;
+  }
+  if (i < array_count)
+    saved->truncated = 1;
+  for (i = 0; i < node_count && saved->count < VIZ_MAX_TABLE_ENTRIES; i++) {
+    if (table_entry_for_capture(table, -1, (int)i, &saved->entries[saved->count]))
+      saved->count++;
+  }
+  if (i < node_count)
+    saved->truncated = 1;
+}
+
+static void boundary_add_table(VizBoundary *boundary, Table *table) {
+  int index;
+  VizSavedTable *saved;
+  if (table == NULL || boundary->tableCount >= VIZ_MAX_SAVED_TABLES)
+    return;
+  {
+    int block_index = find_live_block_index_for_object(table);
+    if (block_index < 0 || (blocks[block_index].tag & 0x0f) != LUA_TTABLE)
+      return;
+  }
+  for (index = 0; index < boundary->tableCount; index++) {
+    if (boundary->tables[index].address == ptr32(table))
+      return;
+  }
+  saved = &boundary->tables[boundary->tableCount++];
+  memset(saved, 0, sizeof(*saved));
+  saved->native_table = (uintptr_t)table;
+  saved->address = ptr32(table);
+  capture_table_entries(saved, table);
+}
+
+static void boundary_add_upval(VizBoundary *boundary, lua_State *L, UpVal *upvalue) {
+  int index;
+  VizSavedUpval *saved;
+  if (upvalue == NULL || boundary->upvalCount >= VIZ_MAX_SAVED_UPVALUES)
+    return;
+  if (find_live_block_index_for_object(upvalue) < 0)
+    return;
+  for (index = 0; index < boundary->upvalCount; index++) {
+    if (boundary->upvals[index].address == ptr32(upvalue))
+      return;
+  }
+  saved = &boundary->upvals[boundary->upvalCount++];
+  memset(saved, 0, sizeof(*saved));
+  saved->native_upvalue = (uintptr_t)upvalue;
+  saved->address = ptr32(upvalue);
+  saved->value.tt_ = LUA_VNIL;
+  saved->open = upisopen(upvalue) ? 1 : 0;
+  saved->stackSlot = -1;
+  if (saved->open) {
+    if (upvalue->v.p != NULL) {
+      saved->value = *upvalue->v.p;
+      if (L != NULL)
+        viz_is_in_stack(L, upvalue->v.p, &saved->stackSlot);
+    }
+  }
+  else
+    saved->value = upvalue->u.value;
+}
+
+static void capture_upvalues(VizBoundary *boundary, lua_State *L) {
+  int frame_index;
+  int reg_index;
+  boundary->upvalCount = 0;
+  for (frame_index = 0; frame_index < boundary->frameCount; frame_index++) {
+    const VizSavedFrame *frame = &boundary->frames[frame_index];
+    if (!frame->isLua)
+      continue;
+    for (reg_index = 0; reg_index < frame->regCount; reg_index++) {
+      const TValue *value = &boundary->regs[frame->regOffset + reg_index];
+      if (ttisLclosure(value)) {
+        LClosure *closure = clLvalue(value);
+        int i;
+        for (i = 0; i < closure->nupvalues; i++)
+          boundary_add_upval(boundary, L, closure->upvals[i]);
+      }
+    }
+  }
+  if (L != NULL) {
+    UpVal *upvalue;
+    int open_count = 0;
+    for (upvalue = L->openupval; upvalue != NULL && open_count < 64;
+         upvalue = upvalue->u.open.next, open_count++)
+      boundary_add_upval(boundary, L, upvalue);
+  }
+}
+
+static void capture_tables(VizBoundary *boundary, lua_State *L,
+                           const VizBoundary *carry) {
+  int i;
+  boundary->tableCount = 0;
+  if (carry != NULL && carry->valid) {
+    for (i = 0; i < carry->tableCount; i++) {
+      int block_index = find_live_block_index_for_object(
+        (void *)(uintptr_t)carry->tables[i].address);
+      if (block_index >= 0 && (blocks[block_index].tag & 0x0f) == LUA_TTABLE)
+        boundary_add_table(boundary,
+          (Table *)carry->tables[i].native_table);
+    }
+  }
+  for (i = 0; i < boundary->regCount; i++) {
+    const TValue *value = &boundary->regs[i];
+    if (ttistable(value))
+      boundary_add_table(boundary, hvalue(value));
+  }
+  for (i = 0; i < boundary->upvalCount; i++) {
+    const TValue *value = &boundary->upvals[i].value;
+    if (ttistable(value))
+      boundary_add_table(boundary, hvalue(value));
+  }
+  (void)L;
+}
+
+static void capture_pending_instruction(VizBoundary *boundary,
+                                        const VizSavedFrame *frame,
+                                        const Proto *proto, lua_State *L,
+                                        CallInfo *ci) {
+  Instruction word;
+  int opcode;
+  (void)L;
+  (void)ci;
+  boundary->pendingFrameIndex = (int)(frame - boundary->frames);
+  boundary->pendingCi = frame->ci;
+  boundary->pendingProto = frame->proto;
+  boundary->pendingActivation = frame->activationId;
+  boundary->pendingPc = frame->pc;
+  boundary->pendingWord = frame->word;
+  boundary->pendingLine = frame->line;
+  boundary->pendingOpcode = -1;
+  boundary->operandCount = 0;
+  if (proto == NULL || frame->pc < 0 || frame->pc >= proto->sizecode)
+    return;
+  word = proto->code[frame->pc];
+  opcode = GET_OPCODE(word);
+  boundary->pendingWord = (uint32_t)word;
+  boundary->pendingOpcode = opcode;
+  {
+    int a = GETARG_A(word);
+    int b = GETARG_B(word);
+    int c = GETARG_C(word);
+    int k = GETARG_k(word);
+    LClosure *closure = NULL;
+    if (ttisLclosure(&frame->funcValue))
+      closure = clLvalue(&frame->funcValue);
+    switch (opcode) {
+      case OP_MOVE:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_LOADI: case OP_LOADF:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_immediate(boundary, "sBx", GETARG_sBx(word));
+        break;
+      case OP_LOADK:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_constant(boundary, proto, "K[Bx]", GETARG_Bx(word));
+        break;
+      case OP_LOADKX:
+        if (frame->pc + 1 < proto->sizecode) {
+          int ax = GETARG_Ax(proto->code[frame->pc + 1]);
+          add_operand_register(boundary, frame, proto, a);
+          add_operand_constant(boundary, proto, "K[Ax]", ax);
+        }
+        break;
+      case OP_LOADFALSE: case OP_LFALSESKIP: case OP_LOADTRUE:
+      case OP_LOADNIL:
+        add_operand_register(boundary, frame, proto, a);
+        if (opcode == OP_LOADNIL)
+          add_operand_immediate(boundary, "B", b);
+        break;
+      case OP_GETUPVAL:
+        add_operand_register(boundary, frame, proto, a);
+        if (closure != NULL && b >= 0 && b < closure->nupvalues &&
+            closure->upvals[b] != NULL)
+          add_operand_labeled_value(boundary, "Up[B]", closure->upvals[b]->v.p);
+        break;
+      case OP_SETUPVAL:
+        add_operand_register(boundary, frame, proto, a);
+        if (closure != NULL && b >= 0 && b < closure->nupvalues &&
+            closure->upvals[b] != NULL)
+          add_operand_labeled_value(boundary, "Up[B]", closure->upvals[b]->v.p);
+        break;
+      case OP_GETTABUP:
+        add_operand_register(boundary, frame, proto, a);
+        if (closure != NULL && b >= 0 && b < closure->nupvalues &&
+            closure->upvals[b] != NULL)
+          add_operand_labeled_value(boundary, "Up[B]", closure->upvals[b]->v.p);
+        add_operand_constant(boundary, proto, "K[C]", c);
+        break;
+      case OP_GETTABLE:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_register(boundary, frame, proto, c);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_GETI:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_immediate(boundary, "C", c);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_GETFIELD:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_constant(boundary, proto, "K[C]", c);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_SETTABUP:
+        if (closure != NULL && a >= 0 && a < closure->nupvalues &&
+            closure->upvals[a] != NULL)
+          add_operand_labeled_value(boundary, "Up[A]", closure->upvals[a]->v.p);
+        add_operand_constant(boundary, proto, "K[B]", b);
+        if (k)
+          add_operand_constant(boundary, proto, "K[C]", c);
+        else
+          add_operand_register(boundary, frame, proto, c);
+        break;
+      case OP_SETTABLE:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_register(boundary, frame, proto, b);
+        if (k)
+          add_operand_constant(boundary, proto, "K[C]", c);
+        else
+          add_operand_register(boundary, frame, proto, c);
+        break;
+      case OP_SETI:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_immediate(boundary, "B", b);
+        if (k)
+          add_operand_constant(boundary, proto, "K[C]", c);
+        else
+          add_operand_register(boundary, frame, proto, c);
+        break;
+      case OP_SETFIELD:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_constant(boundary, proto, "K[B]", b);
+        if (k)
+          add_operand_constant(boundary, proto, "K[C]", c);
+        else
+          add_operand_register(boundary, frame, proto, c);
+        break;
+      case OP_NEWTABLE:
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_SELF:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_constant(boundary, proto, "K[C]", c);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_ADDI:
+      case OP_SHRI:
+      case OP_SHLI:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_immediate(boundary, "sC", GETARG_sC(word));
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_ADDK: case OP_SUBK: case OP_MULK: case OP_MODK:
+      case OP_POWK: case OP_DIVK: case OP_IDIVK: case OP_BANDK:
+      case OP_BORK: case OP_BXORK:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_constant(boundary, proto, "K[C]", c);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_ADD: case OP_SUB: case OP_MUL: case OP_MOD:
+      case OP_POW: case OP_DIV: case OP_IDIV: case OP_BAND:
+      case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_register(boundary, frame, proto, c);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_MMBIN:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_register(boundary, frame, proto, b);
+        break;
+      case OP_MMBINI:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_immediate(boundary, "sB", GETARG_sB(word));
+        break;
+      case OP_MMBINK:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_constant(boundary, proto, "K[B]", b);
+        break;
+      case OP_UNM: case OP_BNOT: case OP_NOT: case OP_LEN:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_CONCAT: {
+        int count = b;
+        int index;
+        if (count > VIZ_MAX_TRANSITION_OPERANDS - 1)
+          count = VIZ_MAX_TRANSITION_OPERANDS - 1;
+        for (index = 0; index < count; index++)
+          add_operand_register(boundary, frame, proto, a + index);
+        break;
+      }
+      case OP_CLOSE: case OP_TBC:
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_EQ: case OP_LT: case OP_LE:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_register(boundary, frame, proto, b);
+        break;
+      case OP_EQK:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_constant(boundary, proto, "K[B]", b);
+        break;
+      case OP_EQI: case OP_LTI: case OP_LEI: case OP_GTI: case OP_GEI:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_immediate(boundary, "sB", GETARG_sB(word));
+        break;
+      case OP_TEST:
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_TESTSET:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_CALL: case OP_TAILCALL: {
+        int arg_count = b > 0 ? b : (frame->liveTopSlot - a);
+        int index;
+        add_operand_register(boundary, frame, proto, a);
+        if (arg_count > 1) {
+          arg_count--;
+          if (arg_count > VIZ_MAX_TRANSITION_OPERANDS - 2)
+            arg_count = VIZ_MAX_TRANSITION_OPERANDS - 2;
+          for (index = 0; index < arg_count; index++)
+            add_operand_register(boundary, frame, proto, a + 1 + index);
+        }
+        break;
+      }
+      case OP_RETURN: {
+        int result_count = b > 0 ? b - 1 : (frame->liveTopSlot - a);
+        int index;
+        if (result_count < 0)
+          result_count = 0;
+        if (result_count > VIZ_MAX_TRANSITION_OPERANDS)
+          result_count = VIZ_MAX_TRANSITION_OPERANDS;
+        for (index = 0; index < result_count; index++)
+          add_operand_register(boundary, frame, proto, a + index);
+        break;
+      }
+      case OP_RETURN0:
+        break;
+      case OP_RETURN1:
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_FORLOOP: case OP_FORPREP:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_register(boundary, frame, proto, a + 1);
+        add_operand_register(boundary, frame, proto, a + 2);
+        break;
+      case OP_TFORPREP:
+        add_operand_register(boundary, frame, proto, a + 2);
+        add_operand_register(boundary, frame, proto, a + 3);
+        break;
+      case OP_TFORCALL:
+        add_operand_register(boundary, frame, proto, a);
+        add_operand_register(boundary, frame, proto, a + 1);
+        add_operand_register(boundary, frame, proto, a + 2);
+        break;
+      case OP_TFORLOOP:
+        add_operand_register(boundary, frame, proto, a + 3);
+        break;
+      case OP_SETLIST:
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_CLOSURE:
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_VARARG:
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_GETVARG:
+        add_operand_register(boundary, frame, proto, b);
+        add_operand_register(boundary, frame, proto, c);
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      case OP_ERRNNIL:
+        add_operand_register(boundary, frame, proto, a);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+static void capture_boundary(VizBoundary *destination, lua_State *L,
+                             const VizBoundary *previous, uint32_t step_value,
+                             int include_pending) {
+  const VizSavedFrame *active_lua = NULL;
+  memset(destination, 0, sizeof(*destination));
+  destination->valid = 1;
+  destination->step = step_value;
+  destination->traceStart = (uint32_t)trace_count;
+  destination->hookStart = runtime_hook_total;
+  destination->pendingFrameIndex = -1;
+  if (L == NULL)
+    return;
+  {
+    uint32_t tail_call_ci[8];
+    int tail_call_count = 0;
+    if (previous != NULL && previous->valid && trace_count > previous->traceStart) {
+      uint32_t hook;
+      uint32_t end_hook = (uint32_t)trace_count;
+      uint32_t start_hook = previous->traceStart;
+      uint32_t available = end_hook - start_hook;
+      if (available > VIZ_MAX_TRACES) {
+        start_hook = end_hook - VIZ_MAX_TRACES;
+        available = VIZ_MAX_TRACES;
+      }
+      for (hook = start_hook; hook < end_hook; hook++) {
+        const VizTrace *trace = &traces[hook % VIZ_MAX_TRACES];
+        if (trace->hook != hook)
+          continue;
+        if (strcmp(trace->category, "call") == 0 &&
+            strcmp(trace->name, "tail-call") == 0 &&
+            tail_call_count < 8)
+          tail_call_ci[tail_call_count++] = trace->subject;
+      }
+    }
+    capture_frames(destination, L, previous, tail_call_ci, tail_call_count);
+  }
+  {
+    int index;
+    for (index = destination->frameCount - 1; index >= 0; index--) {
+      if (destination->frames[index].isLua) {
+        active_lua = &destination->frames[index];
+        break;
+      }
+    }
+  }
+  if (include_pending && active_lua != NULL && active_lua->proto_native != 0) {
+    const Proto *proto = (const Proto *)active_lua->proto_native;
+    capture_pending_instruction(destination, active_lua, proto, L, L->ci);
+  }
+  capture_upvalues(destination, L);
+  capture_tables(destination, L, previous);
+}
+
+static int find_live_frame_by_activation(const VizBoundary *state,
+                                         uint32_t activation) {
+  int i;
+  if (activation == 0)
+    return -1;
+  for (i = 0; i < state->frameCount; i++) {
+    if (state->frames[i].isLua && state->frames[i].activationId == activation)
+      return i;
+  }
+  return -1;
+}
+
+static int find_live_frame_by_ci(const VizBoundary *state, uint32_t ci) {
+  int i;
+  for (i = 0; i < state->frameCount; i++) {
+    if (state->frames[i].ci == ci)
+      return i;
+  }
+  return -1;
+}
+
+static void format_activation(char *buffer, size_t capacity, uint32_t activation) {
+  snprintf(buffer, capacity, "act%u", activation);
+}
+
+static void format_object_id(char *buffer, size_t capacity, uint32_t address) {
+  uint32_t id = block_id_for_address(address);
+  if (id != 0)
+    snprintf(buffer, capacity, "b%u", id);
+  else
+    snprintf(buffer, capacity, "mem@0x%08x", address);
+}
+
+static void format_freed_object_id(char *buffer, size_t capacity, uint32_t address) {
+  uint32_t id = block_id_for_freed_address(address);
+  if (id != 0)
+    snprintf(buffer, capacity, "b%u", id);
+  else
+    snprintf(buffer, capacity, "mem@0x%08x", address);
+}
+
+static void format_key_field(const TValue *key, char *buffer, size_t capacity) {
+  switch (ttype(key)) {
+    case LUA_TSTRING: {
+      size_t length;
+      const char *text = getlstr(tsvalue(key), length);
+      size_t copy = length < capacity - 1 ? length : capacity - 1;
+      memcpy(buffer, text, copy);
+      buffer[copy] = '\0';
+      break;
+    }
+    case LUA_TNUMBER:
+      if (ttisinteger(key))
+        snprintf(buffer, capacity, "%lld", (long long)ivalue(key));
+      else
+        snprintf(buffer, capacity, "%.17g", (double)fltvalue(key));
+      break;
+    case LUA_TBOOLEAN:
+      snprintf(buffer, capacity, "%s", l_isfalse(key) ? "false" : "true");
+      break;
+    case LUA_TNIL:
+      snprintf(buffer, capacity, "nil");
+      break;
+    default:
+      snprintf(buffer, capacity, "@0x%08x",
+               ptr32(iscollectable(key) ? gcvalue(key) : pvalue(key)));
+      break;
+  }
+}
+
+static void append_change_json(char *buffer, size_t capacity, size_t *used,
+                               int *count, const char *transition_id,
+                               const char *kind, const char *label,
+                               int subject_is_text, const char *subject_text,
+                               int subject_number,
+                               uint32_t thread, uint32_t frame_address,
+                               uint32_t activation, int register_index,
+                               const char *local_name, const char *field,
+                               const char *object_id,
+                               const TValue *before, const TValue *after) {
+  char id[96];
+  if (*count >= VIZ_MAX_TRANSITION_CHANGES)
+    return;
+  snprintf(id, sizeof(id), "%s:c%d", transition_id, *count);
+  appendf(buffer, capacity, used, "%s{\"id\":", *count == 0 ? "" : ",");
+  json_string(buffer, capacity, used, id);
+  appendf(buffer, capacity, used, ",\"kind\":");
+  json_string(buffer, capacity, used, kind);
+  appendf(buffer, capacity, used, ",\"label\":");
+  json_string(buffer, capacity, used, label);
+  appendf(buffer, capacity, used, ",\"subject\":");
+  if (subject_is_text)
+    json_string(buffer, capacity, used, subject_text != NULL ? subject_text : "");
+  else
+    appendf(buffer, capacity, used, "%d", subject_number);
+  if (thread != 0)
+    appendf(buffer, capacity, used, ",\"thread\":%u", thread);
+  if (frame_address != 0)
+    appendf(buffer, capacity, used, ",\"frameAddress\":%u", frame_address);
+  if (activation != 0) {
+    char activation_text[32];
+    format_activation(activation_text, sizeof(activation_text), activation);
+    appendf(buffer, capacity, used, ",\"activation\":");
+    json_string(buffer, capacity, used, activation_text);
+  }
+  if (register_index >= 0)
+    appendf(buffer, capacity, used, ",\"register\":%d", register_index);
+  if (local_name != NULL && local_name[0] != '\0') {
+    appendf(buffer, capacity, used, ",\"local\":");
+    json_string(buffer, capacity, used, local_name);
+  }
+  if (field != NULL && field[0] != '\0') {
+    appendf(buffer, capacity, used, ",\"field\":");
+    json_string(buffer, capacity, used, field);
+  }
+  if (object_id != NULL && object_id[0] != '\0') {
+    appendf(buffer, capacity, used, ",\"objectId\":");
+    json_string(buffer, capacity, used, object_id);
+  }
+  if (before != NULL) {
+    appendf(buffer, capacity, used, ",\"before\":");
+    append_observed_value(buffer, capacity, used, before);
+  }
+  if (after != NULL) {
+    appendf(buffer, capacity, used, ",\"after\":");
+    append_observed_value(buffer, capacity, used, after);
+  }
+  appendf(buffer, capacity, used, "}");
+  (*count)++;
+}
+
+static void append_branch_json(char *buffer, size_t capacity, size_t *used,
+                               int *count, const char *label,
+                               const char *outcome, const char *detail,
+                               const char *source) {
+  if (*count >= VIZ_MAX_BRANCHES)
+    return;
+  appendf(buffer, capacity, used, "%s{\"label\":", *count == 0 ? "" : ",");
+  json_string(buffer, capacity, used, label);
+  appendf(buffer, capacity, used, ",\"outcome\":");
+  json_string(buffer, capacity, used, outcome);
+  if (detail != NULL && detail[0] != '\0') {
+    appendf(buffer, capacity, used, ",\"detail\":");
+    json_string(buffer, capacity, used, detail);
+  }
+  if (source != NULL && source[0] != '\0') {
+    appendf(buffer, capacity, used, ",\"source\":");
+    json_string(buffer, capacity, used, source);
+  }
+  appendf(buffer, capacity, used, "}");
+  (*count)++;
+}
+
+static int is_arithmetic_fast_opcode(int opcode) {
+  switch (opcode) {
+    case OP_ADDI: case OP_ADDK: case OP_SUBK: case OP_MULK:
+    case OP_MODK: case OP_POWK: case OP_DIVK: case OP_IDIVK:
+    case OP_BANDK: case OP_BORK: case OP_BXORK:
+    case OP_SHLI: case OP_SHRI:
+    case OP_ADD: case OP_SUB: case OP_MUL: case OP_MOD:
+    case OP_POW: case OP_DIV: case OP_IDIV:
+    case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHR:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+static int is_comparison_or_test_opcode(int opcode) {
+  switch (opcode) {
+    case OP_EQ: case OP_LT: case OP_LE: case OP_EQK: case OP_EQI:
+    case OP_LTI: case OP_LEI: case OP_GTI: case OP_GEI:
+    case OP_TEST: case OP_TESTSET:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+static int is_return_opcode(int opcode) {
+  return opcode == OP_RETURN || opcode == OP_RETURN0 ||
+         opcode == OP_RETURN1;
+}
+
+static int pending_skip_count(const VizBoundary *before, int opcode) {
+  if (opcode == OP_LFALSESKIP)
+    return 1;
+  if (is_arithmetic_fast_opcode(opcode) || is_comparison_or_test_opcode(opcode) ||
+      opcode == OP_TESTSET)
+    return 1;
+  (void)before;
+  return 0;
+}
+
+static int find_trace_in_range(const VizBoundary *before, const char *category,
+                               const char *name, uint32_t end_trace,
+                               uint32_t *first_hook) {
+  uint32_t start = before->traceStart;
+  uint32_t hook;
+  if (end_trace > (uint32_t)trace_count)
+    end_trace = (uint32_t)trace_count;
+  if (end_trace - start > VIZ_MAX_TRACES)
+    start = end_trace - VIZ_MAX_TRACES;
+  for (hook = start; hook < end_trace; hook++) {
+    const VizTrace *trace = &traces[hook % VIZ_MAX_TRACES];
+    if (trace->hook != hook)
+      continue;
+    if ((category == NULL || strcmp(trace->category, category) == 0) &&
+        (name == NULL || strcmp(trace->name, name) == 0)) {
+      if (first_hook != NULL)
+        *first_hook = hook;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+typedef struct TransitionEmitContext {
+  char *buffer;
+  size_t capacity;
+  size_t used;
+  int change_count;
+  int hook_count;
+  int hooks_truncated;
+  const char *transition_id;
+  uint32_t end_trace;
+  uint32_t thread;
+} TransitionEmitContext;
+
+static void emit_change(TransitionEmitContext *context,
+                        const char *kind, const char *label,
+                        int subject_is_text, const char *subject_text,
+                        int subject_number, uint32_t frame_address,
+                        uint32_t activation, int register_index,
+                        const char *local_name, const char *field,
+                        const char *object_id,
+                        const TValue *before, const TValue *after) {
+  append_change_json(context->buffer, context->capacity, &context->used,
+                     &context->change_count, context->transition_id,
+                     kind, label, subject_is_text, subject_text,
+                     subject_number, context->thread, frame_address,
+                     activation, register_index, local_name, field,
+                     object_id, before, after);
+}
+
+static void emit_table_differences(TransitionEmitContext *context,
+                                   const VizBoundary *before,
+                                   const VizBoundary *live) {
+  int table_index;
+  for (table_index = 0; table_index < before->tableCount; table_index++) {
+    const VizSavedTable *old_table = &before->tables[table_index];
+    const VizSavedTable *new_table = NULL;
+    char object_id[32];
+    int i;
+    int j;
+    uint32_t table_block_id = block_id_for_address(old_table->address);
+    if (table_block_id == 0)
+      continue;
+    for (i = 0; i < live->tableCount; i++) {
+      if (live->tables[i].address == old_table->address) {
+        new_table = &live->tables[i];
+        break;
+      }
+    }
+    if (new_table == NULL)
+      continue;
+    {
+      int matched_flags[VIZ_MAX_TABLE_ENTRIES];
+      memset(matched_flags, 0, sizeof(matched_flags));
+      snprintf(object_id, sizeof(object_id), "b%u", table_block_id);
+      for (i = 0; i < old_table->count; i++) {
+        const VizTableEntry *old_entry = &old_table->entries[i];
+        int found = -1;
+        char field[64];
+        for (j = 0; j < new_table->count; j++) {
+          if (luaV_equalobj(NULL, &old_entry->key, &new_table->entries[j].key)) {
+            found = j;
+            break;
+          }
+        }
+        format_key_field(&old_entry->key, field, sizeof(field));
+        if (found < 0) {
+          TValue nil_value;
+          char label[160];
+          viz_set_nil(&nil_value);
+          snprintf(label, sizeof(label), "table field %s removed", field);
+          emit_change(context, "object", label,
+                      1, object_id, 0, 0, 0, -1, NULL, field, object_id,
+                      &old_entry->value, &nil_value);
+        }
+        else {
+          const VizTableEntry *new_entry = &new_table->entries[found];
+          matched_flags[found] = 1;
+          if (!viz_raw_value_equal(&old_entry->value, &new_entry->value)) {
+            char label[160];
+            snprintf(label, sizeof(label), "table field %s changed", field);
+            emit_change(context, "object", label,
+                        1, object_id, 0, 0, 0, -1, NULL, field, object_id,
+                        &old_entry->value, &new_entry->value);
+          }
+        }
+      }
+      for (j = 0; j < new_table->count; j++) {
+        const VizTableEntry *new_entry = &new_table->entries[j];
+        char field[64];
+        int found = 0;
+        if (matched_flags[j])
+          continue;
+        for (i = 0; i < old_table->count; i++) {
+          if (luaV_equalobj(NULL, &old_table->entries[i].key, &new_entry->key)) {
+            found = 1;
+            break;
+          }
+        }
+        if (found)
+          continue;
+        format_key_field(&new_entry->key, field, sizeof(field));
+        {
+          TValue nil_value;
+          char label[160];
+          viz_set_nil(&nil_value);
+          snprintf(label, sizeof(label), "table field %s added", field);
+          emit_change(context, "object", label,
+                      1, object_id, 0, 0, 0, -1, NULL, field, object_id,
+                      &nil_value, &new_entry->value);
+        }
+      }
+    }
+  }
+}
+
+static void find_upvalue_local_name(const VizBoundary *before,
+                                    const VizBoundary *live,
+                                    uint32_t upvalue_address,
+                                    char *buffer, size_t capacity) {
+  const VizBoundary *states[2];
+  int state_index;
+  buffer[0] = '\0';
+  states[0] = live;
+  states[1] = before;
+  for (state_index = 0; state_index < 2; state_index++) {
+    const VizBoundary *state = states[state_index];
+    int frame_index;
+    if (state == NULL)
+      continue;
+    for (frame_index = 0; frame_index < state->frameCount; frame_index++) {
+      const VizSavedFrame *frame = &state->frames[frame_index];
+      int reg_index;
+      int pass;
+      if (!frame->isLua)
+        continue;
+      for (pass = 0; pass < 2; pass++) {
+        int start = pass == 0 ? -1 : 0;
+        int end = pass == 0 ? 0 : frame->regCount;
+        for (reg_index = start; reg_index < end; reg_index++) {
+          const TValue *value = reg_index < 0 ? &frame->funcValue
+            : &state->regs[frame->regOffset + reg_index];
+          if (!ttisLclosure(value))
+            continue;
+          {
+            LClosure *closure = clLvalue(value);
+            Proto *proto = closure->p;
+            int upvalue_index;
+            for (upvalue_index = 0;
+                 upvalue_index < closure->nupvalues &&
+                 proto != NULL && upvalue_index < proto->sizeupvalues;
+                 upvalue_index++) {
+              if (closure->upvals[upvalue_index] != NULL &&
+                  ptr32(closure->upvals[upvalue_index]) == upvalue_address &&
+                  proto->upvalues[upvalue_index].name != NULL) {
+                snprintf(buffer, capacity, "%s",
+                         getstr(proto->upvalues[upvalue_index].name));
+                return;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+static void emit_upvalue_differences(TransitionEmitContext *context,
+                                     const VizBoundary *before,
+                                     const VizBoundary *live) {
+  int i;
+  int j;
+  for (i = 0; i < before->upvalCount; i++) {
+    const VizSavedUpval *old_upvalue = &before->upvals[i];
+    const VizSavedUpval *new_upvalue = NULL;
+    char object_id[32];
+    uint32_t id = block_id_for_address(old_upvalue->address);
+    if (id == 0)
+      continue;
+    for (j = 0; j < live->upvalCount; j++) {
+      if (live->upvals[j].address == old_upvalue->address) {
+        new_upvalue = &live->upvals[j];
+        break;
+      }
+    }
+    {
+      static VizSavedUpval carried_upvalue;
+      if (new_upvalue == NULL && old_upvalue->native_upvalue != 0 &&
+          find_live_block_index_for_object(
+            (const void *)old_upvalue->native_upvalue) >= 0) {
+        UpVal *live_upvalue = (UpVal *)old_upvalue->native_upvalue;
+        memset(&carried_upvalue, 0, sizeof(carried_upvalue));
+        carried_upvalue.address = old_upvalue->address;
+        carried_upvalue.native_upvalue = old_upvalue->native_upvalue;
+        carried_upvalue.open = upisopen(live_upvalue) ? 1 : 0;
+        if (carried_upvalue.open)
+          carried_upvalue.value = *live_upvalue->v.p;
+        else
+          carried_upvalue.value = live_upvalue->u.value;
+        new_upvalue = &carried_upvalue;
+      }
+    }
+    if (new_upvalue == NULL)
+      continue;
+    char local_name[64];
+    snprintf(object_id, sizeof(object_id), "b%u", id);
+    find_upvalue_local_name(before, live, old_upvalue->address,
+                            local_name, sizeof(local_name));
+    if (old_upvalue->open && !new_upvalue->open) {
+      emit_change(context, "upvalue", "upvalue closed",
+                  1, object_id, 0, 0, 0, -1,
+                  local_name[0] ? local_name : NULL,
+                  "binding", object_id,
+                  &old_upvalue->value, &new_upvalue->value);
+    }
+    else if (!old_upvalue->open && new_upvalue->open) {
+      emit_change(context, "upvalue", "upvalue reopened",
+                  1, object_id, 0, 0, 0, -1,
+                  local_name[0] ? local_name : NULL,
+                  "binding", object_id,
+                  &old_upvalue->value, &new_upvalue->value);
+    }
+    if (!viz_raw_value_equal(&old_upvalue->value, &new_upvalue->value)) {
+      emit_change(context, "upvalue", "upvalue write",
+                  1, object_id, 0, 0, 0, -1,
+                  local_name[0] ? local_name : NULL,
+                  "value", object_id,
+                  &old_upvalue->value, &new_upvalue->value);
+    }
+  }
+  for (j = 0; j < live->upvalCount; j++) {
+    const VizSavedUpval *new_upvalue = &live->upvals[j];
+    int found = 0;
+    char object_id[32];
+    uint32_t id = block_id_for_address(new_upvalue->address);
+    if (id == 0)
+      continue;
+    for (i = 0; i < before->upvalCount; i++) {
+      if (before->upvals[i].address == new_upvalue->address) {
+        found = 1;
+        break;
+      }
+    }
+    if (found)
+      continue;
+    char local_name[64];
+    snprintf(object_id, sizeof(object_id), "b%u", id);
+    find_upvalue_local_name(before, live, new_upvalue->address,
+                            local_name, sizeof(local_name));
+    emit_change(context, "upvalue", "upvalue opened",
+                1, object_id, 0, 0, 0, -1,
+                local_name[0] ? local_name : NULL,
+                "binding", object_id,
+                NULL, &new_upvalue->value);
+  }
+}
+
+static void emit_frame_and_register_differences(TransitionEmitContext *context,
+                                                const VizBoundary *before,
+                                                const VizBoundary *live,
+                                                const void *summary_placeholder) {
+  int i;
+  (void)summary_placeholder;
+  for (i = 0; i < before->frameCount; i++) {
+    const VizSavedFrame *old_frame = &before->frames[i];
+    const VizSavedFrame *new_frame;
+    int live_index;
+    if (!old_frame->isLua)
+      continue;
+    live_index = find_live_frame_by_activation(live, old_frame->activationId);
+    new_frame = live_index >= 0 ? &live->frames[live_index] : NULL;
+    if (new_frame == NULL) {
+      char label[160];
+      snprintf(label, sizeof(label), "frame exited (Proto @0x%08x)",
+               old_frame->proto);
+      emit_change(context, "return", label,
+                  0, NULL, (int)old_frame->activationId,
+                  old_frame->ci, 0, -1, NULL, NULL, NULL, NULL, NULL);
+      continue;
+    }
+    {
+      int count = old_frame->regCount < new_frame->regCount
+        ? old_frame->regCount : new_frame->regCount;
+      int reg;
+      const Proto *proto = old_frame->proto_native != 0
+        ? (const Proto *)old_frame->proto_native : NULL;
+      for (reg = 0; reg < count; reg++) {
+        const TValue *old_value = &before->regs[old_frame->regOffset + reg];
+        const TValue *new_value = &live->regs[new_frame->regOffset + reg];
+        if (!viz_raw_value_equal(old_value, new_value)) {
+          char local_name[48];
+          char label[192];
+          local_name_for(proto, old_frame->pc, reg, local_name,
+                         sizeof(local_name));
+          if (local_name[0] != '\0')
+            snprintf(label, sizeof(label), "register R%d (%s) changed", reg,
+                     local_name);
+          else
+            snprintf(label, sizeof(label), "register R%d changed", reg);
+          emit_change(context, "register", label,
+                      0, NULL, reg, old_frame->ci,
+                      old_frame->activationId, reg,
+                      local_name, NULL, NULL, old_value, new_value);
+        }
+      }
+    }
+  }
+  for (i = 0; i < live->frameCount; i++) {
+    const VizSavedFrame *new_frame = &live->frames[i];
+    if (!new_frame->isLua)
+      continue;
+    if (find_live_frame_by_activation(before, new_frame->activationId) >= 0)
+      continue;
+    {
+      char label[160];
+      snprintf(label, sizeof(label), "frame entered (Proto @0x%08x)",
+               new_frame->proto);
+      emit_change(context, "frame", label,
+                  0, NULL, (int)new_frame->activationId,
+                  new_frame->ci, new_frame->activationId, -1,
+                  NULL, NULL, NULL, NULL, &new_frame->funcValue);
+    }
+  }
+}
+
+static int is_driver_coroutine_trace(const VizTrace *trace) {
+  if (runL == NULL) return 0;
+  if (strcmp(trace->category, "coroutine") == 0 &&
+      trace->subject == ptr32(runL) &&
+      (strcmp(trace->name, "resume") == 0 || strcmp(trace->name, "yield") == 0))
+    return 1;
+  if (strcmp(trace->category, "error") == 0 &&
+      strcmp(trace->name, "throw") == 0 &&
+      trace->subject == ptr32(runL) && trace->arg0 == LUA_YIELD)
+    return 1;
+  return 0;
+}
+
+typedef struct VizTraceSummary {
+  int has_tail_call;
+  int has_call;
+  int has_return;
+  int has_yield;
+  int has_error;
+  int has_metamethod;
+  int has_binary_fallback;
+  int has_weak_clear;
+  int has_rehash;
+  int has_alloc;
+  int has_free;
+  uint32_t tail_ci;
+} VizTraceSummary;
+
+static void summarize_traces(const VizBoundary *before, uint32_t end_trace,
+                             VizTraceSummary *summary) {
+  uint32_t start = before->traceStart;
+  uint32_t hook;
+  memset(summary, 0, sizeof(*summary));
+  if (end_trace > (uint32_t)trace_count)
+    end_trace = (uint32_t)trace_count;
+  if (end_trace - start > VIZ_MAX_TRACES)
+    start = end_trace - VIZ_MAX_TRACES;
+  for (hook = start; hook < end_trace; hook++) {
+    const VizTrace *trace = &traces[hook % VIZ_MAX_TRACES];
+    if (trace->hook != hook)
+      continue;
+    if (is_driver_coroutine_trace(trace))
+      continue;
+    if (strcmp(trace->category, "call") == 0) {
+      if (strcmp(trace->name, "tail-call") == 0) {
+        summary->has_tail_call = 1;
+        summary->tail_ci = trace->subject;
+      }
+      else if (strcmp(trace->name, "push-frame") == 0)
+        summary->has_call = 1;
+      else if (strcmp(trace->name, "pop-frame") == 0)
+        summary->has_return = 1;
+    }
+    else if (strcmp(trace->category, "coroutine") == 0 &&
+             strcmp(trace->name, "yield") == 0)
+      summary->has_yield = 1;
+    else if (strcmp(trace->category, "error") == 0 &&
+             strcmp(trace->name, "throw") == 0)
+      summary->has_error = 1;
+    else if (strcmp(trace->category, "metamethod") == 0) {
+      summary->has_metamethod = 1;
+      if (strcmp(trace->name, "binary-fallback") == 0)
+        summary->has_binary_fallback = 1;
+    }
+    else if (strcmp(trace->category, "gc") == 0) {
+      if (trace->name[0] == 'w' && strncmp(trace->name, "weak-clear", 10) == 0)
+        summary->has_weak_clear = 1;
+    }
+    else if (trace->has_rehash)
+      summary->has_rehash = 1;
+    else if (strcmp(trace->category, "alloc") == 0) {
+      if (strcmp(trace->name, "free") == 0)
+        summary->has_free = 1;
+      else
+        summary->has_alloc = 1;
+    }
+  }
+}
+
+static void emit_trace_changes(TransitionEmitContext *context,
+                               const VizBoundary *before, uint32_t end_trace) {
+  uint32_t start = before->traceStart;
+  uint32_t hook;
+  if (end_trace > (uint32_t)trace_count)
+    end_trace = (uint32_t)trace_count;
+  if (end_trace - start > VIZ_MAX_TRACES)
+    start = end_trace - VIZ_MAX_TRACES;
+  for (hook = start; hook < end_trace; hook++) {
+    const VizTrace *trace = &traces[hook % VIZ_MAX_TRACES];
+    if (trace->hook != hook)
+      continue;
+    if (is_driver_coroutine_trace(trace))
+      continue;
+    if (strcmp(trace->category, "alloc") == 0) {
+      if (strcmp(trace->name, "free") == 0) {
+        char object_id[32];
+        char label[160];
+        format_freed_object_id(object_id, sizeof(object_id), trace->subject);
+        snprintf(label, sizeof(label), "allocation freed (%d bytes)",
+                 trace->arg0);
+        emit_change(context, "free", label,
+                    1, object_id, 0, 0, 0, -1, NULL, NULL, object_id,
+                    NULL, NULL);
+      }
+      else if (strcmp(trace->name, "alloc") == 0) {
+        char object_id[32];
+        char label[160];
+        format_object_id(object_id, sizeof(object_id), trace->subject);
+        snprintf(label, sizeof(label), "allocation (%d bytes, tag %d)",
+                 trace->arg0, trace->arg1);
+        emit_change(context, "allocation", label,
+                    1, object_id, 0, 0, 0, -1, NULL, NULL, object_id,
+                    NULL, NULL);
+      }
+      else if (strcmp(trace->name, "realloc") == 0) {
+        char object_id[32];
+        char label[192];
+        format_object_id(object_id, sizeof(object_id), trace->aux);
+        snprintf(label, sizeof(label),
+                 "reallocation @0x%08x -> @0x%08x (%d -> %d bytes)",
+                 trace->subject, trace->aux, trace->arg0, trace->arg1);
+        emit_change(context, "allocation", label,
+                    1, object_id, 0, 0, 0, -1, NULL, NULL, object_id,
+                    NULL, NULL);
+      }
+    }
+    else if (trace->has_rehash) {
+      char object_id[32];
+      char label[192];
+      format_object_id(object_id, sizeof(object_id), trace->subject);
+      snprintf(label, sizeof(label),
+               "table rehash array %u -> %u, hash %u -> %u",
+               trace->old_asize, trace->new_asize,
+               trace->old_hsize, trace->new_hsize);
+      emit_change(context, "object", label,
+                  1, object_id, 0, 0, 0, -1, NULL, "layout", object_id,
+                  NULL, NULL);
+    }
+    else if (strcmp(trace->category, "gc") == 0 &&
+             strncmp(trace->name, "weak-clear", 10) == 0) {
+      char object_id[32];
+      char label[192];
+      uint32_t cleared = strcmp(trace->name, "weak-clear-key") == 0
+        ? (uint32_t)trace->arg1 : trace->aux;
+      format_object_id(object_id, sizeof(object_id), trace->subject);
+      snprintf(label, sizeof(label),
+               "%s from weak table @0x%08x (cleared @0x%08x)",
+               trace->name, trace->subject, cleared);
+      emit_change(context, "object", label,
+                  1, object_id, 0, 0, 0, -1, NULL, "weak-clear", object_id,
+                  NULL, NULL);
+    }
+    else if (strcmp(trace->category, "gc") == 0 &&
+             strcmp(trace->name, "state-transition") == 0) {
+      char label[160];
+      snprintf(label, sizeof(label), "GC state %d -> %d",
+               trace->arg0, trace->arg1);
+      emit_change(context, "gc", label,
+                  1, "gc", 0, 0, 0, -1, NULL, NULL, NULL,
+                  NULL, NULL);
+    }
+    else if (strcmp(trace->category, "error") == 0 &&
+             strcmp(trace->name, "throw") == 0) {
+      char label[160];
+      snprintf(label, sizeof(label), "Lua error thrown (status %d)",
+               trace->arg0);
+      emit_change(context, "other", label,
+                  1, "error", 0, 0, 0, -1, NULL, NULL, NULL,
+                  NULL, NULL);
+    }
+    else if (strcmp(trace->category, "coroutine") == 0) {
+      char label[160];
+      snprintf(label, sizeof(label), "coroutine %s (%d)",
+               trace->name, trace->arg0);
+      emit_change(context, "frame", label,
+                  1, "coroutine", 0, trace->subject, 0, -1, NULL, NULL, NULL,
+                  NULL, NULL);
+    }
+    else if (strcmp(trace->category, "metamethod") == 0 &&
+             (strcmp(trace->name, "binary-fallback") == 0 ||
+              strcmp(trace->name, "index-call") == 0 ||
+              strcmp(trace->name, "newindex-call") == 0)) {
+      char label[192];
+      snprintf(label, sizeof(label), "metamethod %s on @0x%08x",
+               trace->name, trace->subject);
+      emit_change(context, "other", label,
+                  1, "metamethod", 0, 0, 0, -1, NULL, NULL, NULL,
+                  NULL, NULL);
+    }
+  }
+}
+
+static void emit_return_result_changes(TransitionEmitContext *context,
+                                       const VizBoundary *before,
+                                       const VizBoundary *live,
+                                       int status, int terminal) {
+  const VizSavedFrame *pending = NULL;
+  int pending_index = before->pendingFrameIndex;
+  int popped;
+  int opcode = before->pendingOpcode;
+  if (pending_index >= 0 && pending_index < before->frameCount)
+    pending = &before->frames[pending_index];
+  if (pending == NULL)
+    return;
+  popped = find_live_frame_by_activation(live, pending->activationId) < 0;
+  if (terminal && status == 0) {
+    int i;
+    char label[160];
+    snprintf(label, sizeof(label), "chunk completed with %d result(s)",
+             run_result_count);
+    emit_change(context, "return", label,
+                1, "chunk", 0, 0, 0, -1, NULL, NULL, NULL,
+                NULL, NULL);
+    for (i = 0; i < run_result_count && i < 4; i++) {
+      int slot = run_result_start + i;
+      if (slot >= 0 && runL != NULL && runL->stack.p != NULL &&
+          slot < (int)(runL->stack_last.p + EXTRA_STACK - runL->stack.p)) {
+        char result_label[96];
+        snprintf(result_label, sizeof(result_label), "chunk result %d", i);
+        emit_change(context, "return", result_label,
+                    1, "chunk", 0, 0, 0, -1, NULL, NULL, NULL,
+                    NULL, s2v(runL->stack.p + slot));
+      }
+    }
+    return;
+  }
+  if (terminal && status == 2) {
+    char label[160];
+    snprintf(label, sizeof(label), "chunk ended with runtime error");
+    emit_change(context, "other", label,
+                1, "error", 0, 0, 0, -1, NULL, NULL, NULL,
+                NULL, NULL);
+    return;
+  }
+  if (!popped || !is_return_opcode(opcode) || pending->proto == 0)
+    return;
+  {
+    int count = 0;
+    int a = GETARG_A(before->pendingWord);
+    int b = GETARG_B(before->pendingWord);
+    int index;
+    if (opcode == OP_RETURN1)
+      count = 1;
+    else if (opcode == OP_RETURN0)
+      count = 0;
+    else if (b > 0)
+      count = b - 1;
+    else
+      count = pending->liveTopSlot - (pending->baseSlot + a);
+    if (count > 4)
+      count = 4;
+    for (index = 0; index < count; index++) {
+      int reg = a + index;
+      const TValue *value = saved_register(before, pending, reg);
+      char label[96];
+      if (value == NULL)
+        continue;
+      snprintf(label, sizeof(label), "return value %d", index);
+      emit_change(context, "return", label,
+                  0, NULL, (int)pending->activationId,
+                  pending->ci, pending->activationId, reg,
+                  NULL, NULL, NULL, NULL, value);
+    }
+  }
+}
+
+static void build_transition_json(lua_State *L, int status,
+                                  int terminal, int in_progress,
+                                  int successor_valid, uint32_t successor_proto,
+                                  uint32_t successor_pc, int successor_line) {
+  VizTraceSummary summary;
+  TransitionEmitContext context;
+  uint32_t end_trace = (uint32_t)trace_count;
+  uint32_t from_step;
+  uint32_t to_step = (uint32_t)steps;
+  int operation_kind;
+  const VizSavedFrame *pending = NULL;
+  const char *opcode_name = NULL;
+  char transition_id[96];
+  char activation_text[32];
+  char description[768];
+  int branch_count = 0;
+  int skipped_count = 0;
+  int opcode;
+  int pending_frame_active = 0;
+  int new_lua_frames = 0;
+  int has_metamethod_fallback = 0;
+  int is_fast_arith = 0;
+  int is_conditional = 0;
+  int skipped_pc = -1;
+  uint32_t skipped_proto = 0;
+  uint32_t skipped_word = 0;
+  const char *skipped_opcode = NULL;
+  int i;
+  if (L == NULL || !boundary_state.valid)
+    return;
+  from_step = boundary_state.step;
+  if (terminal)
+    to_step = (uint32_t)steps;
+  else if (!in_progress)
+    to_step = (uint32_t)steps;
+  opcode = boundary_state.pendingOpcode;
+  if (boundary_state.pendingFrameIndex >= 0 &&
+      boundary_state.pendingFrameIndex < boundary_state.frameCount)
+    pending = &boundary_state.frames[boundary_state.pendingFrameIndex];
+  if (opcode >= 0 && opcode < NUM_OPCODES)
+    opcode_name = opnames[opcode];
+  if (opcode_name == NULL)
+    opcode_name = "?";
+  if (in_progress)
+    snprintf(transition_id, sizeof(transition_id), "t%u-m%u",
+             from_step, (unsigned int)(end_trace - boundary_state.traceStart));
+  else
+    snprintf(transition_id, sizeof(transition_id), "t%u-%u",
+             from_step, to_step);
+  memset(&summary, 0, sizeof(summary));
+  if (boundary_state.pendingFrameIndex >= 0 && boundary_state.pendingFrameIndex < boundary_state.frameCount)
+    pending_frame_active = boundary_state.frames[boundary_state.pendingFrameIndex].activationId;
+  if (!in_progress && !terminal) {
+    summarize_traces(&boundary_state, end_trace, &summary);
+    if (terminal)
+      summary.has_return = 1;
+  }
+  else if (terminal)
+    summarize_traces(&boundary_state, end_trace, &summary);
+  if (pending != NULL) {
+    if (!in_progress && !terminal)
+      pending_frame_active = find_live_frame_by_activation(&live_state,
+        pending->activationId) >= 0;
+    else
+      pending_frame_active = 0;
+    for (i = 0; i < live_state.frameCount; i++) {
+      if (live_state.frames[i].isLua &&
+          find_live_frame_by_activation(&boundary_state,
+                                        live_state.frames[i].activationId) < 0)
+        new_lua_frames++;
+    }
+  }
+  if (is_return_opcode(opcode)) {
+    if (!in_progress && !terminal && pending != NULL && !pending_frame_active)
+      operation_kind = 1; /* returned */
+    else
+      operation_kind = 0;
+  }
+  else
+    operation_kind = 0;
+  if (in_progress)
+    operation_kind = 4; /* in-progress */
+  else if (terminal) {
+    if (status == 2)
+      operation_kind = 5; /* errored */
+    else
+      operation_kind = 6; /* terminal */
+  }
+  else if (status == 2 || summary.has_error)
+    operation_kind = 5;
+  else if (new_lua_frames > 0 || summary.has_tail_call ||
+           (opcode == OP_MMBIN || opcode == OP_MMBINI || opcode == OP_MMBINK) &&
+           (summary.has_binary_fallback || new_lua_frames > 0))
+    operation_kind = 2; /* called */
+  else if (summary.has_yield)
+    operation_kind = 3; /* yielded */
+  is_fast_arith = is_arithmetic_fast_opcode(opcode);
+  is_conditional = is_comparison_or_test_opcode(opcode);
+  has_metamethod_fallback = summary.has_binary_fallback ||
+    (is_fast_arith && new_lua_frames > 0);
+  if (!in_progress && !terminal && successor_valid &&
+      successor_proto == boundary_state.pendingProto &&
+      successor_pc == (uint32_t)boundary_state.pendingPc + 2 &&
+      pending_skip_count(&boundary_state, opcode) &&
+      pending != NULL && pending->proto_native != 0) {
+    const Proto *proto = (const Proto *)pending->proto_native;
+    int next_pc = boundary_state.pendingPc + 1;
+    if (next_pc >= 0 && next_pc < proto->sizecode) {
+      Instruction skipped = proto->code[next_pc];
+      int skipped_op = GET_OPCODE(skipped);
+      skipped_pc = next_pc;
+      skipped_proto = pending->proto;
+      skipped_word = (uint32_t)skipped;
+      if (skipped_op >= 0 && skipped_op < NUM_OPCODES)
+        skipped_opcode = opnames[skipped_op];
+    }
+  }
+  memset(&context, 0, sizeof(context));
+  context.buffer = transition_json;
+  context.capacity = sizeof(transition_json);
+  context.used = 0;
+  context.transition_id = transition_id;
+  context.end_trace = end_trace;
+  context.thread = L != NULL ? ptr32(L) : 0;
+  transition_json[0] = '\0';
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          "{\"id\":");
+  json_string(transition_json, sizeof(transition_json), &context.used,
+              transition_id);
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"step\":%u,\"fromStep\":%u,\"toStep\":%u,\"kind\":",
+          to_step, from_step, to_step);
+  json_string(transition_json, sizeof(transition_json), &context.used,
+              in_progress ? "micro" : (terminal ? "terminal" : "instruction"));
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"status\":%d,\"thread\":", status);
+  if (L != NULL)
+    appendf(transition_json, sizeof(transition_json), &context.used, "%u",
+            ptr32(L));
+  else
+    appendf(transition_json, sizeof(transition_json), &context.used, "null");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"frameAddress\":");
+  if (pending != NULL && pending->ci != 0)
+    appendf(transition_json, sizeof(transition_json), &context.used, "%u",
+            pending->ci);
+  else
+    appendf(transition_json, sizeof(transition_json), &context.used, "null");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"activation\":");
+  if (pending != NULL && pending->activationId != 0) {
+    format_activation(activation_text, sizeof(activation_text),
+                      pending->activationId);
+    json_string(transition_json, sizeof(transition_json), &context.used,
+                activation_text);
+  }
+  else
+    appendf(transition_json, sizeof(transition_json), &context.used, "null");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"proto\":");
+  if (boundary_state.pendingProto != 0)
+    appendf(transition_json, sizeof(transition_json), &context.used, "%u",
+            boundary_state.pendingProto);
+  else
+    appendf(transition_json, sizeof(transition_json), &context.used, "null");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"pc\":");
+  if (opcode >= 0)
+    appendf(transition_json, sizeof(transition_json), &context.used, "%d",
+            boundary_state.pendingPc);
+  else
+    appendf(transition_json, sizeof(transition_json), &context.used, "null");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"word\":");
+  if (opcode >= 0)
+    appendf(transition_json, sizeof(transition_json), &context.used, "%u",
+            boundary_state.pendingWord);
+  else
+    appendf(transition_json, sizeof(transition_json), &context.used, "null");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"opcode\":");
+  if (opcode >= 0)
+    json_string(transition_json, sizeof(transition_json), &context.used,
+                opcode_name);
+  else
+    appendf(transition_json, sizeof(transition_json), &context.used, "null");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"line\":");
+  if (opcode >= 0)
+    appendf(transition_json, sizeof(transition_json), &context.used, "%d",
+            boundary_state.pendingLine);
+  else
+    appendf(transition_json, sizeof(transition_json), &context.used, "null");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"operation\":");
+  switch (operation_kind) {
+    case 1: json_string(transition_json, sizeof(transition_json), &context.used, "returned"); break;
+    case 2: json_string(transition_json, sizeof(transition_json), &context.used, "called"); break;
+    case 3: json_string(transition_json, sizeof(transition_json), &context.used, "yielded"); break;
+    case 4: json_string(transition_json, sizeof(transition_json), &context.used, "in-progress"); break;
+    case 5: json_string(transition_json, sizeof(transition_json), &context.used, "errored"); break;
+    case 6: json_string(transition_json, sizeof(transition_json), &context.used, "terminal"); break;
+    default: json_string(transition_json, sizeof(transition_json), &context.used, "completed"); break;
+  }
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"operands\":[");
+  for (i = 0; i < boundary_state.operandCount; i++) {
+    const VizSavedOperand *operand = &boundary_state.operands[i];
+    if (i > 0)
+      appendf(transition_json, sizeof(transition_json), &context.used, ",");
+    appendf(transition_json, sizeof(transition_json), &context.used,
+            "{\"label\":");
+    json_string(transition_json, sizeof(transition_json), &context.used,
+                operand->label);
+    if (operand->hasRegister)
+      appendf(transition_json, sizeof(transition_json), &context.used,
+              ",\"register\":%d", operand->registerIndex);
+    appendf(transition_json, sizeof(transition_json), &context.used,
+            ",\"value\":");
+    append_observed_value(transition_json, sizeof(transition_json),
+                          &context.used, &operand->value);
+    appendf(transition_json, sizeof(transition_json), &context.used, "}");
+  }
+  appendf(transition_json, sizeof(transition_json), &context.used, "]");
+  if (!in_progress && !terminal && successor_valid) {
+    appendf(transition_json, sizeof(transition_json), &context.used,
+            ",\"successor\":{\"proto\":%u,\"pc\":%u,\"line\":%d}",
+            successor_proto, successor_pc, successor_line);
+  }
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"skipped\":[");
+  if (skipped_pc >= 0) {
+    appendf(transition_json, sizeof(transition_json), &context.used,
+            "{\"proto\":%u,\"pc\":%d,\"opcode\":\"%s\",\"word\":%u}",
+            skipped_proto, skipped_pc, skipped_opcode != NULL ? skipped_opcode : "?",
+            skipped_word);
+    skipped_count = 1;
+  }
+  appendf(transition_json, sizeof(transition_json), &context.used, "]");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"branches\":[");
+  if (!in_progress && !terminal && successor_valid) {
+    if (is_fast_arith) {
+      int dest_register = GETARG_A(boundary_state.pendingWord);
+      int live_frame_index = pending != NULL
+        ? find_live_frame_by_activation(&live_state, pending->activationId) : -1;
+      const TValue *dest_value = NULL;
+      if (live_frame_index >= 0)
+        dest_value = saved_register(&live_state, &live_state.frames[live_frame_index],
+                                    dest_register);
+      if (skipped_pc >= 0) {
+        const char *type_name = dest_value != NULL ? tag_name(dest_value) : "unknown";
+        if (dest_value != NULL && ttisinteger(dest_value)) {
+          append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                             &branch_count, "integer fast path", "taken",
+                             "destination holds an integer", "lvm.c");
+          append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                             &branch_count, "float fast path", "skipped",
+                             "integer result observed", "lvm.c");
+        }
+        else {
+          append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                             &branch_count, "float fast path", "taken",
+                             "destination holds a float number", "lvm.c");
+          append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                             &branch_count, "integer fast path", "skipped",
+                             "float result observed", "lvm.c");
+        }
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "MMBIN fallback", "skipped",
+                           "next fallback instruction was skipped", "lvm.c");
+        (void)type_name;
+      }
+      else if (has_metamethod_fallback) {
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "integer fast path", "skipped",
+                           "fallback path selected", "lvm.c");
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "float fast path", "skipped",
+                           "fallback path selected", "lvm.c");
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "metamethod fallback", "taken",
+                           summary.has_binary_fallback ? "metamethod fallback trace observed"
+                                                       : "execution entered fallback path",
+                           "lvm.c");
+      }
+      else if (successor_proto == boundary_state.pendingProto &&
+               successor_pc == (uint32_t)boundary_state.pendingPc + 1) {
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "integer fast path", "skipped",
+                           "fallback path selected", "lvm.c");
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "float fast path", "skipped",
+                           "fallback path selected", "lvm.c");
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "MMBIN fallback", "taken",
+                           "next instruction is the fallback path", "lvm.c");
+      }
+    }
+    else if (is_conditional || opcode == OP_TESTSET) {
+      if (has_metamethod_fallback && new_lua_frames > 0) {
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "condition fast path", "skipped",
+                           "fallback path selected", "lvm.c");
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "metamethod fallback", "taken",
+                           "comparison/test invoked a metamethod", "lvm.c");
+      }
+      else if (skipped_pc >= 0) {
+        char taken_detail[128];
+        char skipped_detail[128];
+        int k = GETARG_k(boundary_state.pendingWord);
+        int condition = !k;
+        snprintf(taken_detail, sizeof(taken_detail),
+                 "condition result %s (k=%d); following jump instruction skipped",
+                 condition ? "true" : "false", k);
+        snprintf(skipped_detail, sizeof(skipped_detail),
+                 "condition result %s (k=%d)", condition ? "true" : "false", k);
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "condition skipped following jump",
+                           "taken", taken_detail, "lvm.c");
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "condition followed jump", "skipped",
+                           skipped_detail, "lvm.c");
+      }
+      else if (successor_proto == boundary_state.pendingProto &&
+               successor_pc != (uint32_t)boundary_state.pendingPc + 1) {
+        char detail[128];
+        char skipped_detail[128];
+        int k = GETARG_k(boundary_state.pendingWord);
+        int condition = k;
+        snprintf(detail, sizeof(detail),
+                 "condition result %s (k=%d); jump target PC %u",
+                 condition ? "true" : "false", k, successor_pc);
+        snprintf(skipped_detail, sizeof(skipped_detail),
+                 "condition result %s (k=%d)", condition ? "true" : "false", k);
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "condition followed jump", "taken",
+                           detail, "lvm.c");
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "condition skipped following jump",
+                           "skipped", skipped_detail, "lvm.c");
+      }
+      else {
+        char detail[128];
+        int k = GETARG_k(boundary_state.pendingWord);
+        int condition = successor_proto == boundary_state.pendingProto &&
+          successor_pc == (uint32_t)boundary_state.pendingPc + 1 ? k : !k;
+        snprintf(detail, sizeof(detail),
+                 "condition result %s (k=%d); successor is the following instruction",
+                 condition ? "true" : "false", k);
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "condition path", "taken",
+                           detail, "lvm.c");
+      }
+    }
+    if (opcode == OP_MMBIN || opcode == OP_MMBINI || opcode == OP_MMBINK) {
+      char detail[160];
+      if (summary.has_binary_fallback)
+        snprintf(detail, sizeof(detail), "metamethod fallback trace observed%s",
+                 new_lua_frames > 0 ? "; entered Lua frame" : "");
+      else if (new_lua_frames > 0)
+        snprintf(detail, sizeof(detail), "entered metamethod Lua frame");
+      else
+        snprintf(detail, sizeof(detail), "fallback instruction executed");
+      append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                         &branch_count, "metamethod fallback", "taken",
+                         detail, "lvm.c");
+    }
+    if (opcode == OP_JMP) {
+      char detail[96];
+      snprintf(detail, sizeof(detail), "successor PC %u", successor_pc);
+      append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                         &branch_count, "jump", "taken", detail, "lvm.c");
+    }
+    if (opcode == OP_CALL || opcode == OP_TAILCALL) {
+      char detail[160];
+      const char *label = opcode == OP_TAILCALL ? "tail call" : "call";
+      if (summary.has_tail_call)
+        snprintf(detail, sizeof(detail), "tail call hook observed");
+      else if (new_lua_frames > 0)
+        snprintf(detail, sizeof(detail), "entered Lua frame");
+      else if (summary.has_call)
+        snprintf(detail, sizeof(detail), "call hook observed");
+      else
+        snprintf(detail, sizeof(detail), "call completed");
+      append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                         &branch_count, label, "taken", detail, "lvm.c");
+      if (opcode == OP_TAILCALL && summary.has_tail_call)
+        append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                           &branch_count, "tail-call frame reuse", "taken",
+                           "tail-call trace hook observed", "ldo.c");
+    }
+    if (is_return_opcode(opcode)) {
+      append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                         &branch_count, "return", "taken",
+                         pending_frame_active ? "return in progress"
+                           : "returned to caller", "lvm.c");
+    }
+    if (opcode == OP_FORLOOP || opcode == OP_TFORLOOP || opcode == OP_FORPREP) {
+      int loop_back = successor_proto == boundary_state.pendingProto &&
+                      successor_pc <= (uint32_t)boundary_state.pendingPc;
+      append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                         &branch_count, loop_back ? "loop continue" : "loop exit",
+                         "taken", loop_back ? "control transferred backward"
+                                            : "control continued forward",
+                         "lvm.c");
+    }
+    if (has_metamethod_fallback && !is_fast_arith && !is_conditional &&
+        opcode != OP_MMBIN && opcode != OP_MMBINI && opcode != OP_MMBINK &&
+        !summary.has_error) {
+      append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                         &branch_count, "metamethod fallback", "taken",
+                         "metamethod trace observed", "lvm.c");
+    }
+  }
+  if (summary.has_error || status == 2) {
+    append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                       &branch_count, "error", "taken",
+                       "error trace or runtime status observed", "ldo.c");
+  }
+  if (summary.has_yield) {
+    append_branch_json(transition_json, sizeof(transition_json), &context.used,
+                       &branch_count, "yield", "taken",
+                       "coroutine yield trace observed", "ldo.c");
+  }
+  appendf(transition_json, sizeof(transition_json), &context.used, "]");
+  appendf(transition_json, sizeof(transition_json), &context.used,
+          ",\"changes\":[");
+  if (!in_progress) {
+    emit_frame_and_register_differences(&context, &boundary_state, &live_state, NULL);
+    emit_return_result_changes(&context, &boundary_state, &live_state, status,
+                               terminal);
+    emit_table_differences(&context, &boundary_state, &live_state);
+    emit_upvalue_differences(&context, &boundary_state, &live_state);
+    emit_trace_changes(&context, &boundary_state, end_trace);
+  }
+  else {
+    emit_frame_and_register_differences(&context, &boundary_state, &live_state, NULL);
+    emit_trace_changes(&context, &boundary_state, end_trace);
+    emit_table_differences(&context, &boundary_state, &live_state);
+    emit_upvalue_differences(&context, &boundary_state, &live_state);
+  }
+  appendf(transition_json, sizeof(transition_json), &context.used, "],\"eventHooks\":[");
+  /* event hooks list was already appended into a side area during changes;
+     emit it now with a new bounded pass over the same hook window. */
+  {
+    uint32_t start = boundary_state.traceStart;
+    uint32_t hook;
+    int emitted = 0;
+    if (end_trace > (uint32_t)trace_count)
+      end_trace = (uint32_t)trace_count;
+    if (end_trace - start > VIZ_MAX_TRACES)
+      start = end_trace - VIZ_MAX_TRACES;
+    for (hook = start; hook < end_trace; hook++) {
+      const VizTrace *trace = &traces[hook % VIZ_MAX_TRACES];
+      if (trace->hook != hook)
+        continue;
+      if (emitted >= VIZ_MAX_TRANSITION_HOOKS)
+        break;
+      if (emitted > 0)
+        appendf(transition_json, sizeof(transition_json), &context.used, ",");
+      appendf(transition_json, sizeof(transition_json), &context.used, "%u",
+              trace->hook);
+      emitted++;
+    }
+    context.hook_count = emitted;
+    context.hooks_truncated = (end_trace - start) > VIZ_MAX_TRANSITION_HOOKS;
+  }
+  appendf(transition_json, sizeof(transition_json), &context.used, "]");
+  if (context.hooks_truncated)
+    appendf(transition_json, sizeof(transition_json), &context.used,
+            ",\"eventHooksTruncated\":true");
+  if (context.change_count >= VIZ_MAX_TRANSITION_CHANGES)
+    appendf(transition_json, sizeof(transition_json), &context.used,
+            ",\"changesTruncated\":true");
+  if (terminal) {
+    appendf(transition_json, sizeof(transition_json), &context.used,
+            ",\"description\":");
+    snprintf(description, sizeof(description),
+             "%s at Proto @0x%08x PC %d (line %d): %s; %d change(s), %d trace hook(s)",
+             summary.has_error || status == 2 ? "Runtime error" : "Chunk terminal state",
+             boundary_state.pendingProto, boundary_state.pendingPc,
+             boundary_state.pendingLine,
+             summary.has_error || status == 2 ? "errored" : "terminal",
+             context.change_count, context.hook_count);
+    json_string(transition_json, sizeof(transition_json), &context.used,
+                description);
+  }
+  else if (in_progress) {
+    appendf(transition_json, sizeof(transition_json), &context.used,
+            ",\"description\":");
+    snprintf(description, sizeof(description),
+             "OP_%s at Proto @0x%08x PC %d (line %d) in progress; %d trace hook(s) observed so far",
+             opcode_name, boundary_state.pendingProto,
+             boundary_state.pendingPc, boundary_state.pendingLine,
+             context.hook_count);
+    json_string(transition_json, sizeof(transition_json), &context.used,
+                description);
+  }
+  else {
+    char successor_text[96];
+    if (!successor_valid)
+      snprintf(successor_text, sizeof(successor_text), "no successor");
+    else if (successor_proto != boundary_state.pendingProto)
+      snprintf(successor_text, sizeof(successor_text),
+               "entered Proto @0x%08x PC %u", successor_proto, successor_pc);
+    else
+      snprintf(successor_text, sizeof(successor_text), "successor PC %u",
+               successor_pc);
+    appendf(transition_json, sizeof(transition_json), &context.used,
+            ",\"description\":");
+    snprintf(description, sizeof(description),
+             "OP_%s at Proto @0x%08x PC %d (line %d): %s; %s; %d change(s), %d trace hook(s)",
+             opcode_name, boundary_state.pendingProto,
+             boundary_state.pendingPc, boundary_state.pendingLine,
+             operation_kind == 1 ? "returned" :
+             operation_kind == 2 ? "called" :
+             operation_kind == 3 ? "yielded" :
+             operation_kind == 5 ? "errored" : "completed",
+             successor_text, context.change_count, context.hook_count);
+    json_string(transition_json, sizeof(transition_json), &context.used,
+                description);
+  }
+  appendf(transition_json, sizeof(transition_json), &context.used, "}");
+  last_transition_valid = 1;
+  last_transition_step = to_step;
+}
+
+
 static void count_hook(lua_State *L, lua_Debug *ar) {
   CallInfo *ci = L->ci;
   (void)ar;
@@ -871,6 +3143,24 @@ static void count_hook(lua_State *L, lua_Debug *ar) {
     }
   }
   steps++;
+  capture_boundary(&live_state, L, &boundary_state, steps, 1);
+  {
+    int successor_index = live_state.pendingFrameIndex;
+    int successor_valid = successor_index >= 0 &&
+      successor_index < live_state.frameCount &&
+      live_state.frames[successor_index].isLua;
+    uint32_t successor_proto = successor_valid
+      ? live_state.frames[successor_index].proto : 0;
+    uint32_t successor_pc = successor_valid
+      ? (uint32_t)live_state.frames[successor_index].pc : 0;
+    int successor_line = successor_valid
+      ? live_state.frames[successor_index].line : 0;
+    if (boundary_state.valid)
+      build_transition_json(L, 1, 0, 0, successor_valid, successor_proto,
+                            successor_pc, successor_line);
+    boundary_state = live_state;
+  }
+  micro_boundary_yield = 1;
   (void)lua_yield(L, 0);
 }
 
@@ -988,6 +3278,13 @@ void viz_reset(void) {
   runtime_error_reg = -1;
   compiling = 0;
   block_count = 0;
+  next_block_id = 1;
+  activation_sequence = 0;
+  memset(&boundary_state, 0, sizeof(boundary_state));
+  memset(&live_state, 0, sizeof(live_state));
+  last_transition_valid = 0;
+  last_transition_step = 0;
+  transition_json[0] = '\0';
   trace_count = 0;
   reset_console();
   reset_object_diff_cache();
@@ -1033,6 +3330,12 @@ int viz_load(const char *source, size_t length) {
   stack_diff_cache.initialized = 0;
   micro_replay_started = 0;
   micro_active = 0;
+  activation_sequence = 0;
+  memset(&boundary_state, 0, sizeof(boundary_state));
+  memset(&live_state, 0, sizeof(live_state));
+  last_transition_valid = 0;
+  last_transition_step = 0;
+  transition_json[0] = '\0';
   compiling = 1;
   status = luaL_loadbufferx(runL, source, length, "=editor", "t");
   compiling = 0;
@@ -1042,6 +3345,29 @@ int viz_load(const char *source, size_t length) {
   }
   lua_sethook(runL, count_hook, LUA_MASKCOUNT, 1);
   runstatus = LUA_YIELD;
+  {
+    const TValue *chunk = (runL->top.p > runL->stack.p)
+      ? s2v(runL->top.p - 1) : NULL;
+    if (chunk != NULL && ttisLclosure(chunk)) {
+      const Proto *p = clLvalue(chunk)->p;
+      memset(&boundary_state, 0, sizeof(boundary_state));
+      boundary_state.valid = 1;
+      boundary_state.step = 0;
+      boundary_state.traceStart = (uint32_t)trace_count;
+      boundary_state.hookStart = runtime_hook_total;
+      boundary_state.pendingFrameIndex = -1;
+      boundary_state.pendingProto = ptr32(p);
+      boundary_state.pendingPc = 0;
+      boundary_state.pendingOpcode = p != NULL && p->sizecode > 0
+        ? GET_OPCODE(p->code[0]) : -1;
+      boundary_state.pendingWord = p != NULL && p->sizecode > 0
+        ? (uint32_t)p->code[0] : 0;
+      boundary_state.pendingLine = p != NULL && p->sizecode > 0
+        ? luaG_getfuncline(p, 0) : 0;
+      boundary_state.pendingCi = 0;
+      boundary_state.pendingActivation = 0;
+    }
+  }
   return LUA_OK;
 }
 
@@ -1089,6 +3415,7 @@ int viz_step(void) {
   event_valid = 0;
   event_proto = 0;
   nresults = 0;
+  micro_boundary_yield = 0;
   runstatus = lua_resume(runL, mainL, 0, &nresults);
   if (runstatus == LUA_OK) {
     /* Results of the resumed main chunk sit immediately above the base
@@ -1101,6 +3428,15 @@ int viz_step(void) {
   }
   if (runstatus == LUA_ERRRUN)
     capture_runtime_error_frame();
+  if (runstatus != LUA_YIELD) {
+    if (boundary_state.valid) {
+      capture_boundary(&live_state, runL, &boundary_state, steps, 0);
+      build_transition_json(runL, runstatus, 1, 0, 0, 0, 0, 0);
+    }
+    else
+      last_transition_valid = 0;
+    boundary_state.valid = 0;
+  }
   return runstatus;
 }
 
@@ -1140,6 +3476,19 @@ int viz_micro_replay(unsigned int target, unsigned int instruction_budget,
   }
   micro_active = 0;
   micro_replay_started = 0;
+  if (boundary_state.valid && boundary_state.frameCount > 0 &&
+      !micro_boundary_yield) {
+    capture_boundary(&live_state, runL, &boundary_state, steps, 0);
+    build_transition_json(runL, 1, 0, 1, 0, 0, 0, 0);
+    if (boundary_state.pendingOpcode >= 0) {
+      event_valid = 1;
+      event_proto = boundary_state.pendingProto;
+      event_pc = (uint32_t)boundary_state.pendingPc;
+      event_word = boundary_state.pendingWord;
+      event_line = boundary_state.pendingLine;
+    }
+  }
+  micro_boundary_yield = 0;
   return VIZ_MICRO_HIT;
 }
 
@@ -1238,8 +3587,8 @@ const char *viz_get_blocks(void) {
     if (b->freed != 0)
       continue;
     appendf(blocks_json, sizeof(blocks_json), &used,
-            "%s{\"address\":%u,\"size\":%u,\"tag\":%u,\"born\":%u,\"freed\":%u}",
-            first ? "" : ",", b->address, b->size, b->tag, b->born,
+            "%s{\"id\":\"b%u\",\"address\":%u,\"size\":%u,\"tag\":%u,\"born\":%u,\"freed\":%u}",
+            first ? "" : ",", b->id, b->address, b->size, b->tag, b->born,
             b->freed);
     first = 0;
   }
@@ -1257,8 +3606,8 @@ const char *viz_get_blocks_all(void) {
   for (i = 0; i < block_count; i++) {
     VizBlock *b = &blocks[i];
     appendf(blocks_json, sizeof(blocks_json), &used,
-            "%s{\"address\":%u,\"size\":%u,\"tag\":%u,\"born\":%u,\"freed\":%u}",
-            first ? "" : ",", b->address, b->size, b->tag, b->born,
+            "%s{\"id\":\"b%u\",\"address\":%u,\"size\":%u,\"tag\":%u,\"born\":%u,\"freed\":%u}",
+            first ? "" : ",", b->id, b->address, b->size, b->tag, b->born,
             b->freed);
     first = 0;
   }
@@ -1269,8 +3618,8 @@ const char *viz_get_blocks_all(void) {
 static void append_trace_json_entry(const VizTrace *trace, int first,
                                     size_t *used) {
   appendf(trace_json, sizeof(trace_json), used,
-          "%s{\"hook\":%u,\"step\":%u,\"category\":", first ? "" : ",",
-          trace->hook, trace->step);
+          "%s{\"hook\":%u,\"runtimeHook\":%u,\"step\":%u,\"category\":", first ? "" : ",",
+          trace->hook, trace->runtime_hook, trace->step);
   json_string(trace_json, sizeof(trace_json), used, trace->category);
   appendf(trace_json, sizeof(trace_json), used, ",\"name\":");
   json_string(trace_json, sizeof(trace_json), used, trace->name);
@@ -2192,7 +4541,10 @@ static const char *build_snapshot_json(lua_State *L, char *buffer,
               frame_proto != NULL ? ptr32(frame_proto) : 0U, frame_pc);
     }
   }
-  appendf(buffer, capacity, &used, "]}");
+  appendf(buffer, capacity, &used, "]");
+  if (active && last_transition_valid && transition_json[0] != '\0')
+    appendf(buffer, capacity, &used, ",\"transition\":%s", transition_json);
+  appendf(buffer, capacity, &used, "}");
   return buffer;
 }
 
@@ -2264,6 +4616,10 @@ static void append_abi_struct(size_t *used, int first, const char *name,
 }
 
 const char *viz_get_abi_json(void) {
+  static const AbiField valueFields[] = {
+    ABI_FIELD(Value, gc), ABI_FIELD(Value, p), ABI_FIELD(Value, i),
+    ABI_FIELD(Value, n), ABI_FIELD(Value, ub)
+  };
   static const AbiField tvalue[] = {
     ABI_FIELD(TValue, value_), ABI_FIELD(TValue, tt_)
   };
@@ -2381,6 +4737,7 @@ const char *viz_get_abi_json(void) {
   first = 0
   {
     int first = 1;
+    APPEND_ABI("Value", Value, valueFields);
     APPEND_ABI("TValue", TValue, tvalue);
     APPEND_ABI("StackValue", StackValue, stackvalue);
     APPEND_ABI("GCObject", GCObject, gcobject);

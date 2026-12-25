@@ -2,7 +2,7 @@ export const WORKSPACE_VERSION = 2 as const;
 export const WORKSPACE_STORAGE_KEY = "lua-internals-lab.workspace.v2";
 export const LEGACY_WORKSPACE_STORAGE_KEYS = ["lua-internals-lab.workspace.v1"] as const;
 
-export type WorkspaceView = "map" | "guided" | "workbench";
+export type WorkspaceView = "machine" | "reference" | "map" | "guided" | "workbench";
 export type LayoutPreset = "default" | "compiler" | "table" | "guided" | "gc" | "custom";
 
 export type ReadingNote = {
@@ -41,6 +41,26 @@ export type WorkspaceLayout = {
   rowWeights: [number, number];
 };
 
+export type MachineWatchKind = "local" | "upvalue" | "field" | "object";
+export type MachineWatchKey = string | number;
+
+/**
+ * Stable user intent for a pinned Machine watch. Live values, run-local
+ * identity, addresses and history are resolved from the runtime and are never
+ * persisted or exported.
+ */
+export type MachineWatch = {
+  id: string;
+  kind: MachineWatchKind;
+  label?: string;
+  /** Stable prototype label/path within the chunk, not a runtime address. */
+  proto?: string;
+  local?: string;
+  upvalue?: string;
+  key?: MachineWatchKey;
+  path?: MachineWatchKey[];
+};
+
 export type WorkspaceData = {
   version: typeof WORKSPACE_VERSION;
   view: WorkspaceView;
@@ -49,6 +69,8 @@ export type WorkspaceData = {
   sourceFile: string;
   sourceLine: number;
   code: string;
+  /** Independent Machine editor draft; chapter fixtures/experiments never replace it. */
+  machineCode?: string;
   /** Current and historical experiments keyed by 0-based chapter index. */
   experimentsByChapter: Record<string, string>;
   experimentHistoryByChapter: Record<string, string[]>;
@@ -63,11 +85,16 @@ export type WorkspaceData = {
   editorTab?: "editor" | "compiler";
   pins: string[];
   breakpoints: number[];
+  /** Independent Machine breakpoint lines, kept apart from chapter/source breakpoints. */
+  machineBreakpoints?: number[];
+  /** Optional validated stable watch intent for the Machine view. */
+  machineWatches?: MachineWatch[];
   updatedAt: string;
 };
 
 export type ImportConflict = {
-  kind: "code" | "note" | "bookmark" | "check" | "draft" | "progress" | "layout";
+  kind: "code" | "note" | "bookmark" | "check" | "draft" | "progress" | "layout"
+    | "machine-draft" | "machine-breakpoints" | "watch";
   message: string;
 };
 
@@ -89,12 +116,13 @@ function defaultLocalStorage(): Storage | undefined {
 export function createEmptyWorkspace(): WorkspaceData {
   return {
     version: WORKSPACE_VERSION,
-    view: "map",
+    view: "machine",
     chapterIndex: -1,
     lessonStop: 0,
     sourceFile: "lvm.c",
     sourceLine: 1204,
     code: "",
+    machineCode: "",
     experimentsByChapter: {},
     experimentHistoryByChapter: {},
     completedStops: [],
@@ -107,8 +135,25 @@ export function createEmptyWorkspace(): WorkspaceData {
     editorTab: "editor",
     pins: ["lobject.h", "lstate.h"],
     breakpoints: [],
+    machineBreakpoints: [],
+    machineWatches: [],
     updatedAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Legacy v2 workspaces have only `code`/`breakpoints`. Read through these
+ * helpers so old saved work remains usable in the Machine view without
+ * inventing independent fields during migration.
+ */
+export function resolveMachineCode(data: Pick<WorkspaceData, "code" | "machineCode">): string {
+  return data.machineCode ?? data.code;
+}
+
+export function resolveMachineBreakpoints(
+  data: Pick<WorkspaceData, "breakpoints" | "machineBreakpoints">,
+): number[] {
+  return data.machineBreakpoints ?? data.breakpoints;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -147,10 +192,55 @@ function validDate(value: unknown) {
   return isString(value) && !Number.isNaN(Date.parse(value));
 }
 
+function validView(value: unknown): value is WorkspaceView {
+  return value === "machine" || value === "reference" || value === "map" || value === "guided" || value === "workbench";
+}
+
+function validCode(value: unknown) {
+  return isString(value) && value.length <= 1_000_000;
+}
+
+function validBreakpointLines(value: unknown) {
+  return Array.isArray(value) && value.length <= 10_000 && value.every(validLine);
+}
+
 function validWeights(value: unknown, length: number) {
   return Array.isArray(value) && value.length === length &&
     value.every((entry) => isNumber(entry) && entry > 0 && entry <= 100) &&
     value.reduce((sum, entry) => sum + (entry as number), 0) > 0;
+}
+
+const MACHINE_WATCH_KEYS = new Set(["id", "kind", "label", "proto", "local", "upvalue", "key", "path"]);
+const MACHINE_WATCH_KINDS: readonly MachineWatchKind[] = ["local", "upvalue", "field", "object"];
+
+function validWatchKey(value: unknown): value is MachineWatchKey {
+  return (isString(value) && value.length <= 1000) || isNumber(value);
+}
+
+function validateMachineWatch(value: unknown): value is MachineWatch {
+  if (!isObject(value) || !Object.keys(value).every((key) => MACHINE_WATCH_KEYS.has(key))) return false;
+  if (!validIdentifier(value.id) || !MACHINE_WATCH_KINDS.includes(value.kind as MachineWatchKind)) return false;
+  if (value.label !== undefined && (!isString(value.label) || value.label.length > 500)) return false;
+  if (value.proto !== undefined && (!isString(value.proto) || value.proto.length > 200)) return false;
+  if (value.local !== undefined && !validIdentifier(value.local)) return false;
+  if (value.upvalue !== undefined && !validIdentifier(value.upvalue)) return false;
+  if (value.key !== undefined && !validWatchKey(value.key)) return false;
+  if (value.path !== undefined &&
+      (!Array.isArray(value.path) || value.path.length > 32 || !value.path.every(validWatchKey))) return false;
+  const pathLength = Array.isArray(value.path) ? value.path.length : 0;
+  if (value.kind === "local" && value.local === undefined) return false;
+  if (value.kind === "upvalue" && value.upvalue === undefined) return false;
+  if (value.kind === "object" &&
+      value.local === undefined && value.upvalue === undefined && pathLength === 0) return false;
+  if (value.kind === "field" &&
+      (value.key === undefined && pathLength === 0 ||
+       value.local === undefined && value.upvalue === undefined && pathLength === 0)) return false;
+  return true;
+}
+
+function validMachineWatches(value: unknown): value is MachineWatch[] {
+  return Array.isArray(value) && value.length <= 1000 && value.every(validateMachineWatch) &&
+    new Set(value.map((watch) => watch.id)).size === value.length;
 }
 
 function validateNote(value: unknown): value is ReadingNote {
@@ -173,15 +263,17 @@ function validateBookmark(value: unknown): value is Bookmark {
 
 export function validateWorkspace(value: unknown): value is WorkspaceData {
   if (!isObject(value) || value.version !== WORKSPACE_VERSION) return false;
-  if (!["map", "guided", "workbench"].includes(value.view as string)) return false;
+  if (!validView(value.view)) return false;
   if (!validChapter(value.chapterIndex) || !isInteger(value.lessonStop) ||
       value.lessonStop < 0 || value.lessonStop > 1000) return false;
   if (!isString(value.sourceFile) || value.sourceFile.length > 200 ||
-      !isString(value.code) || value.code.length > 1_000_000) return false;
+      !validCode(value.code)) return false;
   if (!isInteger(value.sourceLine) || value.sourceLine < 0 || value.sourceLine > 1_000_000) return false;
   if (!validDate(value.updatedAt)) return false;
   if (!Array.isArray(value.completedStops) || !value.completedStops.every(validIdentifier) ||
       new Set(value.completedStops).size !== value.completedStops.length) return false;
+
+  if (value.machineCode !== undefined && !validCode(value.machineCode)) return false;
 
   if (!isObject(value.experimentsByChapter) ||
       !Object.entries(value.experimentsByChapter).every(([key, entry]) =>
@@ -221,15 +313,142 @@ export function validateWorkspace(value: unknown): value is WorkspaceData {
       !validWeights(value.layout.colWeights, 3) || !validWeights(value.layout.rowWeights, 2)) return false;
   if (value.editorTab !== undefined && value.editorTab !== "editor" && value.editorTab !== "compiler") return false;
   if (!isStringArray(value.pins) || value.pins.length > 32 || value.pins.some((pin) => pin.length > 200)) return false;
-  if (!Array.isArray(value.breakpoints) || value.breakpoints.length > 10_000 ||
-      !value.breakpoints.every((line) => isInteger(line) && line >= 1 && line <= 1_000_000)) return false;
+  if (!validBreakpointLines(value.breakpoints)) return false;
+  if (value.machineBreakpoints !== undefined && !validBreakpointLines(value.machineBreakpoints)) return false;
+  if (value.machineWatches !== undefined && !validMachineWatches(value.machineWatches)) return false;
   return true;
+}
+
+function canonicalWatch(watch: MachineWatch): MachineWatch {
+  return {
+    id: watch.id,
+    kind: watch.kind,
+    ...(watch.label !== undefined ? { label: watch.label } : {}),
+    ...(watch.proto !== undefined ? { proto: watch.proto } : {}),
+    ...(watch.local !== undefined ? { local: watch.local } : {}),
+    ...(watch.upvalue !== undefined ? { upvalue: watch.upvalue } : {}),
+    ...(watch.key !== undefined ? { key: watch.key } : {}),
+    ...(watch.path !== undefined ? { path: [...watch.path] } : {}),
+  };
+}
+
+function canonicalNote(note: ReadingNote): ReadingNote {
+  return {
+    id: note.id,
+    chapterIndex: note.chapterIndex,
+    file: note.file,
+    line: note.line,
+    ...(note.symbol !== undefined ? { symbol: note.symbol } : {}),
+    text: note.text,
+    createdAt: note.createdAt,
+    updatedAt: note.updatedAt,
+    ...(note.sourceRevision !== undefined ? { sourceRevision: note.sourceRevision } : {}),
+    ...(note.excerpt !== undefined ? { excerpt: note.excerpt } : {}),
+  };
+}
+
+function canonicalBookmark(bookmark: Bookmark): Bookmark {
+  return {
+    id: bookmark.id,
+    chapterIndex: bookmark.chapterIndex,
+    file: bookmark.file,
+    line: bookmark.line,
+    label: bookmark.label,
+    ...(bookmark.sourceRevision !== undefined ? { sourceRevision: bookmark.sourceRevision } : {}),
+    ...(bookmark.excerpt !== undefined ? { excerpt: bookmark.excerpt } : {}),
+  };
+}
+
+/**
+ * Copy only known persistent fields so runtime observations or extension
+ * properties supplied by callers never reach storage or export files.
+ */
+function canonicalizeWorkspace(data: WorkspaceData): WorkspaceData {
+  return {
+    version: WORKSPACE_VERSION,
+    view: data.view,
+    chapterIndex: data.chapterIndex,
+    lessonStop: data.lessonStop,
+    sourceFile: data.sourceFile,
+    sourceLine: data.sourceLine,
+    code: data.code,
+    ...(data.machineCode !== undefined ? { machineCode: data.machineCode } : {}),
+    experimentsByChapter: { ...data.experimentsByChapter },
+    experimentHistoryByChapter: Object.fromEntries(
+      Object.entries(data.experimentHistoryByChapter).map(([key, entries]) => [key, [...entries]])),
+    ...(data.activeExperimentChapter !== undefined ? { activeExperimentChapter: data.activeExperimentChapter } : {}),
+    completedStops: [...data.completedStops],
+    stopEvidence: { ...data.stopEvidence },
+    predictions: { ...data.predictions },
+    checkResponses: Object.fromEntries(Object.entries(data.checkResponses).map(([key, response]) => [key, {
+      answer: response.answer,
+      citations: response.citations,
+      completed: response.completed,
+    }])),
+    notes: data.notes.map(canonicalNote),
+    bookmarks: data.bookmarks.map(canonicalBookmark),
+    layout: {
+      preset: data.layout.preset,
+      colWeights: [data.layout.colWeights[0], data.layout.colWeights[1], data.layout.colWeights[2]],
+      rowWeights: [data.layout.rowWeights[0], data.layout.rowWeights[1]],
+    },
+    ...(data.editorTab !== undefined ? { editorTab: data.editorTab } : {}),
+    pins: [...data.pins],
+    breakpoints: [...data.breakpoints],
+    ...(data.machineBreakpoints !== undefined ? { machineBreakpoints: [...data.machineBreakpoints] } : {}),
+    ...(data.machineWatches !== undefined ? { machineWatches: data.machineWatches.map(canonicalWatch) } : {}),
+    updatedAt: data.updatedAt,
+  };
+}
+
+/**
+ * Repair malformed optional Machine fields while preserving every unrelated
+ * valid workspace field. Returns undefined when nothing needed repair.
+ */
+function repairMachineFields(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  let changed = false;
+  const repaired: Record<string, unknown> = { ...value };
+  if ("machineCode" in repaired && !validCode(repaired.machineCode)) {
+    delete repaired.machineCode;
+    changed = true;
+  }
+  if ("machineBreakpoints" in repaired && !validBreakpointLines(repaired.machineBreakpoints)) {
+    delete repaired.machineBreakpoints;
+    changed = true;
+  }
+  if ("machineWatches" in repaired) {
+    const watches = repaired.machineWatches;
+    if (!Array.isArray(watches)) {
+      delete repaired.machineWatches;
+      changed = true;
+    } else {
+      const seen = new Set<string>();
+      const valid: MachineWatch[] = [];
+      for (const watch of watches) {
+        if (validateMachineWatch(watch) && !seen.has(watch.id)) {
+          seen.add(watch.id);
+          valid.push(canonicalWatch(watch));
+        }
+      }
+      if (valid.length !== watches.length) changed = true;
+      if (valid.length === 0 && watches.length > 0) delete repaired.machineWatches;
+      else if (valid.length !== watches.length) repaired.machineWatches = valid;
+    }
+  }
+  return changed ? repaired : undefined;
+}
+
+function normalizeWorkspace(value: unknown): WorkspaceData | undefined {
+  if (!isObject(value) || value.version !== WORKSPACE_VERSION) return undefined;
+  if (validateWorkspace(value)) return canonicalizeWorkspace(value);
+  const repaired = repairMachineFields(value);
+  return repaired && validateWorkspace(repaired) ? canonicalizeWorkspace(repaired) : undefined;
 }
 
 export function migrateWorkspace(value: unknown): WorkspaceData | undefined {
   if (!isObject(value)) return undefined;
-  if (value.version === WORKSPACE_VERSION && validateWorkspace(value)) return value;
-  if (value.version !== 1 || !isObject(value)) return undefined;
+  if (value.version === WORKSPACE_VERSION) return normalizeWorkspace(value);
+  if (value.version !== 1) return undefined;
   // Version 1 had a single experiment string. Preserve it for the saved
   // chapter while filling independently defaulted layout and anchors.
   const base = createEmptyWorkspace();
@@ -238,7 +457,7 @@ export function migrateWorkspace(value: unknown): WorkspaceData | undefined {
   if (chapterIndex >= 0 && isString(value.experiment)) experimentsByChapter[String(chapterIndex)] = value.experiment;
   const candidate: Record<string, unknown> = {
     ...base,
-    view: ["map", "guided", "workbench"].includes(value.view as string) ? value.view : base.view,
+    view: validView(value.view) ? value.view : base.view,
     chapterIndex,
     lessonStop: isInteger(value.lessonStop) && value.lessonStop >= 0 ? value.lessonStop : 0,
     sourceFile: isString(value.sourceFile) ? value.sourceFile : base.sourceFile,
@@ -254,7 +473,12 @@ export function migrateWorkspace(value: unknown): WorkspaceData | undefined {
     bookmarks: Array.isArray(value.bookmarks) ? value.bookmarks : [],
     updatedAt: validDate(value.updatedAt) ? value.updatedAt : base.updatedAt,
   };
-  return validateWorkspace(candidate) ? candidate : undefined;
+  // Do not fabricate an independent Machine draft from a legacy single-code
+  // workspace; consumers read old work through resolveMachineCode/Breakpoints.
+  delete candidate.machineCode;
+  delete candidate.machineBreakpoints;
+  delete candidate.machineWatches;
+  return validateWorkspace(candidate) ? canonicalizeWorkspace(candidate) : undefined;
 }
 
 export function loadWorkspace(storage?: Pick<Storage, "getItem">): { data: WorkspaceData; restored: boolean; error?: string } {
@@ -286,8 +510,10 @@ export function loadWorkspace(storage?: Pick<Storage, "getItem">): { data: Works
 export function saveWorkspace(data: WorkspaceData, storage?: Pick<Storage, "setItem">): { ok: boolean; error?: string } {
   const store = storage ?? defaultLocalStorage();
   if (!store) return { ok: false, error: "Local storage is unavailable." };
+  const normalized = normalizeWorkspace(data);
+  if (!normalized) return { ok: false, error: "Workspace data is invalid and was not saved." };
   try {
-    store.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify({ ...data, updatedAt: new Date().toISOString() }));
+    store.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify({ ...normalized, updatedAt: new Date().toISOString() }));
     return { ok: true };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -307,7 +533,8 @@ export function clearWorkspace(storage?: Pick<Storage, "removeItem">): { ok: boo
 }
 
 export function exportWorkspace(data: WorkspaceData): string {
-  return JSON.stringify(data, null, 2);
+  const normalized = normalizeWorkspace(data);
+  return JSON.stringify(normalized ?? data, null, 2);
 }
 
 export function importWorkspace(raw: string): { data?: WorkspaceData; error?: string } {
@@ -319,10 +546,17 @@ export function importWorkspace(raw: string): { data?: WorkspaceData; error?: st
       return { error: `Unsupported workspace version ${String(parsed.version)}; expected version ${WORKSPACE_VERSION}.` };
     if (!validateWorkspace(parsed))
       return { error: "Invalid workspace shape: check collections, identifiers, ranges and required fields." };
-    return { data: parsed };
+    return { data: canonicalizeWorkspace(parsed) };
   } catch (error) {
     return { error: `Workspace import failed: ${error instanceof Error ? error.message : String(error)}` };
   }
+}
+
+function sameBreakpoints(left: readonly number[], right: readonly number[]) {
+  if (left.length !== right.length) return false;
+  const leftSorted = [...left].sort((a, b) => a - b);
+  const rightSorted = [...right].sort((a, b) => a - b);
+  return leftSorted.every((value, index) => value === rightSorted[index]);
 }
 
 export function planWorkspaceImport(current: WorkspaceData, raw: string): ImportPlan {
@@ -332,6 +566,20 @@ export function planWorkspaceImport(current: WorkspaceData, raw: string): Import
   const conflicts: ImportConflict[] = [];
   const summary: string[] = [];
   if (current.code !== next.code) conflicts.push({ kind: "code", message: "The editor text will be replaced." });
+
+  const currentMachineCode = resolveMachineCode(current);
+  const nextMachineCode = resolveMachineCode(next);
+  if (currentMachineCode !== nextMachineCode) {
+    if (currentMachineCode.length)
+      conflicts.push({
+        kind: "machine-draft",
+        message: nextMachineCode.length
+          ? "The independent Machine draft will be replaced."
+          : "The saved independent Machine draft will be cleared.",
+      });
+    else if (nextMachineCode.length) summary.push("Adds an independent Machine draft.");
+  }
+
   if (current.notes.length) conflicts.push({
     kind: "note",
     message: `${current.notes.length} existing note${current.notes.length === 1 ? "" : "s"} will be replaced by ${next.notes.length}.`,
@@ -355,7 +603,41 @@ export function planWorkspaceImport(current: WorkspaceData, raw: string): Import
     conflicts.push({ kind: "progress", message: "Completed lesson evidence identifiers will be replaced." });
   if (JSON.stringify(current.layout) !== JSON.stringify(next.layout) && current.layout.preset !== "default")
     conflicts.push({ kind: "layout", message: "Saved pane sizes and layout preset will be replaced." });
-  if (next.view === "guided" || next.view === "workbench") summary.push("No code will run after import; restore requires an explicit action.");
+
+  const currentMachineBreakpoints = resolveMachineBreakpoints(current);
+  const nextMachineBreakpoints = resolveMachineBreakpoints(next);
+  if (!sameBreakpoints(currentMachineBreakpoints, nextMachineBreakpoints)) {
+    if (currentMachineBreakpoints.length) {
+      const count = currentMachineBreakpoints.length;
+      conflicts.push({
+        kind: "machine-breakpoints",
+        message: nextMachineBreakpoints.length
+          ? `${count} saved Machine breakpoint${count === 1 ? "" : "s"} will be replaced by ${nextMachineBreakpoints.length}.`
+          : `Saved Machine breakpoint${count === 1 ? "" : "s"} will be removed.`,
+      });
+    } else if (nextMachineBreakpoints.length) {
+      summary.push(`Adds ${nextMachineBreakpoints.length} Machine breakpoint${nextMachineBreakpoints.length === 1 ? "" : "s"}.`);
+    }
+  }
+
+  const currentWatches = current.machineWatches ?? [];
+  const nextWatches = next.machineWatches ?? [];
+  if (JSON.stringify(currentWatches) !== JSON.stringify(nextWatches)) {
+    if (currentWatches.length) {
+      const count = currentWatches.length;
+      conflicts.push({
+        kind: "watch",
+        message: nextWatches.length
+          ? `${count} saved Machine watch${count === 1 ? "" : "es"} will be replaced by ${nextWatches.length}.`
+          : `Saved Machine watch${count === 1 ? "" : "es"} will be removed.`,
+      });
+    } else if (nextWatches.length) {
+      summary.push(`Adds ${nextWatches.length} Machine watch${nextWatches.length === 1 ? "" : "es"}.`);
+    }
+  }
+
+  if (next.view === "machine" || next.view === "guided" || next.view === "workbench")
+    summary.push("No code will run after import; restore requires an explicit action.");
   return { data: next, conflicts, summary };
 }
 

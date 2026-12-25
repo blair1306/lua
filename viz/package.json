@@ -10,7 +10,7 @@
     "sources": "node scripts/bundle-c-sources.mjs && node scripts/build-coverage.mjs",
     "review:locks": "node scripts/update-review-locks.mjs",
     "test": "npm run sources && vitest run && make -C native test-overlay",
-    "test:wasm": "npm run build:wasm && node tests/wasm-smoke.mjs && node tests/chapter-examples.mjs && node tests/investigation-examples.mjs && node tests/check-examples.mjs",
+    "test:wasm": "npm run build:wasm && node tests/wasm-smoke.mjs && node tests/runtime-transitions.mjs && node tests/chapter-examples.mjs && node tests/investigation-examples.mjs && node tests/check-examples.mjs",
     "benchmark": "npm run build:wasm && node scripts/benchmark.mjs",
     "benchmark:render": "node scripts/benchmark-render.mjs",
     "test:browser": "npm run build && node scripts/run-browser-tests.mjs",
@@ -31,6 +31,9 @@
     "@types/node": "^26.6.12",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
+    "lightningcss": "^1.33.0",
+    "node-zopfli": "^2.1.4",
+    "terser": "^5.51.4",
     "typescript": "^5.7.2",
     "vitest": "^5.1.2"
   }

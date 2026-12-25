@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { AbiLayout, LuaBlock, LuaGcObject, LuaTrace } from "../worker/protocol";
 import { allocationKind } from "./kinds";
 
@@ -87,7 +87,7 @@ export function HeapCanvas({
     return result;
   }, [activeTrace]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = wrapRef.current;
     if (!element) return;
     const measure = () => setWidth(Math.max(120, Math.floor(element.clientWidth)));
@@ -97,7 +97,7 @@ export function HeapCanvas({
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = Math.max(1, window.devicePixelRatio || 1);

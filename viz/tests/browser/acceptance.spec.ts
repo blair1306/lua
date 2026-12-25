@@ -4,6 +4,35 @@ import { chapters } from "../../src/curriculum/chapters";
 import { lessonStopsFor } from "../../src/curriculum/chapterLessons";
 import { chapterInvestigations } from "../../src/curriculum/investigations";
 
+async function waitRuntimeReady(page: Page) {
+  await expect(page.locator(".timeline-event")).toContainText(
+    /Lua 5\.5\.1 runtime ready|local reading workspace restored|VM step 0/,
+    { timeout: 30_000 },
+  );
+}
+
+function viewTab(page: Page, name: string) {
+  return page.locator(".main-view-tabs").getByRole("tab", { name, exact: true });
+}
+
+async function openGuideMap(page: Page) {
+  await viewTab(page, "Guide").click();
+  await expect(page.locator(".map-view")).toBeVisible();
+  await expect(page.locator(".workspace-select select")).toBeVisible();
+}
+
+async function startAdditionLesson(page: Page) {
+  await openGuideMap(page);
+  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await expect(page.locator(".study-grid")).toBeVisible();
+}
+
+async function openGuideChapter(page: Page, chapter: number | string) {
+  await openGuideMap(page);
+  await page.locator(".workspace-select select").selectOption(String(chapter));
+  await expect(page.locator(".study-grid")).toBeVisible();
+}
+
 async function walkChapterLesson(page: Page, checkOverflow = false) {
   const stop = page.locator(".guide-lesson");
   const next = page.locator(".lesson-actions button", { hasText: "Next" });
@@ -53,8 +82,21 @@ async function goToLessonStop(page: Page, stopId: string) {
   throw new Error(`Could not reach lesson stop ${stopId}`);
 }
 
-test("Map of Lua opens first with layers, connections and coverage", async ({ page }) => {
+test("Machine opens first and Guide opens Map of Lua with layers, connections and coverage", async ({ page }) => {
   await page.goto("/");
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
+  await expect(page.locator(".main-view-tabs [role=tab]")).toHaveText([
+    "Machine", "Compiler", "Memory", "GC", "Reference", "Guide",
+  ]);
+  await expect(page.locator(".main-view-tabs [aria-selected=true]")).toHaveText("Machine");
+  await expect(page.locator(".timeline-current")).toHaveText("Step 00000");
+  await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".workspace-select")).toHaveCount(0);
+  await expect(page.locator(".study-grid")).toHaveCount(0);
+  await expect(page.locator(".reference-pane")).toHaveCount(0);
+  await expect(page.locator(".source-pane")).toHaveCount(0);
+
+  await openGuideMap(page);
   await expect(page.getByRole("heading", { name: "Map of Lua" })).toBeVisible();
   await expect(page.locator(".map-layer")).toHaveCount(5);
   await expect(page.locator(".map-coverage")).toContainText("Coverage inventory");
@@ -70,8 +112,8 @@ test("Map of Lua opens first with layers, connections and coverage", async ({ pa
 test("Chapter 06 reference lesson verifies execution, macros, notes, checks and experiments", async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await waitRuntimeReady(page);
+  await startAdditionLesson(page);
   await expect(page.locator(".source-jump-line .line-number")).toHaveText("1325");
   await expect(page.locator(".inline-annotation").first()).toBeVisible();
 
@@ -149,17 +191,18 @@ test("Chapter 06 reference lesson verifies execution, macros, notes, checks and 
   await page.getByLabel("Mark complete").check();
 
   await page.reload();
-  await expect(page.locator(".timeline-event")).toContainText("local reading workspace restored", { timeout: 30_000 });
-  await expect(page.locator(".study-grid")).toBeVisible();
+  await expect(page.locator(".study-grid")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".workspace-select select")).toHaveValue("5");
   await expect(page.locator(".timeline-current")).toContainText("Step 00000");
+  await expect(page.locator(".timeline-event")).toContainText(/runtime ready|local reading workspace restored|VM step 0/, { timeout: 30_000 });
   await page.getByRole("tab", { name: /Notes/ }).click();
   await expect(page.locator(".notes-list")).toContainText("fast path skips the fallback");
 });
 
 test("check example opens a separate experiment and returns to the lesson draft", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await waitRuntimeReady(page);
+  await startAdditionLesson(page);
   await expect(page.locator(".lesson-progress")).toContainText("STEP 1 /");
   await page.getByRole("tab", { name: "Check" }).click();
   await page.getByRole("button", { name: "Open check example as an experiment" }).click();
@@ -176,13 +219,13 @@ test("check example opens a separate experiment and returns to the lesson draft"
 
 test("workspace export, clear and import preserve notes and reading state", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await waitRuntimeReady(page);
+  await startAdditionLesson(page);
   await page.getByRole("tab", { name: /Notes/ }).click();
   await page.getByLabel("New note").fill("Portable note");
   await page.getByRole("button", { name: "Add note" }).click();
   await expect(page.locator(".notes-list")).toContainText("Portable note");
-  await page.getByRole("tab", { name: "Map" }).click();
+  await openGuideMap(page);
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export" }).click();
   const download = await downloadPromise;
@@ -192,12 +235,15 @@ test("workspace export, clear and import preserve notes and reading state", asyn
   expect(exported.notes[0].text).toBe("Portable note");
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Clear" }).click();
-  await expect(page.locator(".map-view")).toBeVisible();
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
+  await expect(page.locator(".map-view")).toHaveCount(0);
+  await openGuideMap(page);
   await page.locator(".map-file-button input[type=file]").setInputFiles(exportedPath!);
   await expect(page.getByRole("dialog", { name: "Import preview" })).toBeVisible();
   await page.getByRole("button", { name: "Apply imported workspace" }).click();
-  await expect(page.locator(".map-actions")).toContainText("Resume last passage");
-  await page.getByRole("button", { name: "Resume last passage" }).click();
+  await expect(page.locator(".workspace-notice")).toContainText("Workspace imported");
+  if (await page.getByRole("button", { name: "Resume last passage" }).count())
+    await page.getByRole("button", { name: "Resume last passage" }).click();
   await expect(page.locator(".study-grid")).toBeVisible();
   await page.getByRole("tab", { name: /Notes/ }).click();
   await expect(page.locator(".notes-list")).toContainText("Portable note");
@@ -206,8 +252,8 @@ test("workspace export, clear and import preserve notes and reading state", asyn
 test("source-only passage explains the browser limitation instead of running", async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.locator(".workspace-select select").selectOption("10");
+  await waitRuntimeReady(page);
+  await openGuideChapter(page, 10);
   await expect(page.locator(".guide-head strong")).toContainText("11 · The API, again");
   const stop = page.locator(".guide-lesson");
   const next = page.locator(".lesson-actions button", { hasText: "Next" });
@@ -240,11 +286,11 @@ test("source-only passage explains the browser limitation instead of running", a
 test("every chapter lesson runs its investigation fixtures and verifies the outcome", async ({ page }) => {
   test.setTimeout(360_000);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
   for (let chapter = 0; chapter < 14; chapter++) {
     await page.goto("/");
-    await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-    await page.locator(".workspace-select select").selectOption(String(chapter));
+    await expect(page.locator(".main-view-tabs")).toBeVisible({ timeout: 30_000 });
+    await openGuideChapter(page, chapter);
     const stops = lessonStopsFor(chapter);
     expect(stops.length).toBeGreaterThan(0);
     const firstFixture = stops[0].fixture ?? chapters[chapter].example;
@@ -262,11 +308,11 @@ test("every chapter lesson runs at 730x705 without horizontal overflow", async (
   test.setTimeout(360_000);
   await page.setViewportSize({ width: 730, height: 705 });
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.waitForTimeout(500);
   for (let chapter = 0; chapter < 14; chapter++) {
     await page.goto("/");
-    await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-    await page.locator(".workspace-select select").selectOption(String(chapter));
+    await expect(page.locator(".main-view-tabs")).toBeVisible({ timeout: 30_000 });
+    await openGuideChapter(page, chapter);
     await expect(page.locator(".guide-head strong")).toContainText(`${String(chapter + 1).padStart(2, "0")} ·`);
     await expect(page.locator(".study-grid")).toBeVisible();
     await expect(page.locator(".lesson-actions button", { hasText: "Next" })).toBeVisible();
@@ -278,8 +324,8 @@ test("Chapter 01 investigations load the math, reverse-buffer and capture fixtur
   test.setTimeout(120_000);
   expect(chapterInvestigations[0].map((item) => item.id)).toEqual(["math-paths", "reverse-buffer", "captures"]);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.locator(".workspace-select select").selectOption("0");
+  await waitRuntimeReady(page);
+  await openGuideChapter(page, 0);
   await expect(page.locator(".lesson-investigation")).toContainText("Math paths");
   const mathFixture = chapterInvestigations[0][0].fixture!;
   await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", mathFixture);
@@ -307,15 +353,16 @@ test("Chapter 01 investigations load the math, reverse-buffer and capture fixtur
 test("F10 steps one VM opcode while Shift+F10 steps to the next Lua source line", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("tab", { name: "Guided source" }).click();
+  await waitRuntimeReady(page);
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
   await page.getByLabel("Lua source editor").fill(
     "local t = {1, 2, 3, 4}\nlocal s = 0\nfor i = 1, #t do\n  s = s + t[i]\nend\nreturn s",
   );
-  await page.waitForTimeout(700);
-  await page.locator(".timeline-current").click();
+  await page.waitForTimeout(800);
+  await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
+  await page.locator(".machine-v2-position-strip").click();
   const stepNumber = async () => Number((await page.locator(".timeline-current").innerText()).match(/(\d+)/)?.[1] ?? -1);
-  const lineOf = async () => Number((await page.locator(".machine-current .instruction-title").innerText()).match(/line (\d+)/)?.[1] ?? -1);
+  const lineOf = async () => Number((await page.locator(".machine-v2-next-instruction").innerText()).match(/line (\d+)/)?.[1] ?? -1);
   await expect.poll(stepNumber).toBe(0);
   await page.keyboard.press("F10");
   await expect.poll(stepNumber).toBe(1);
@@ -331,8 +378,8 @@ test("F10 steps one VM opcode while Shift+F10 steps to the next Lua source line"
 
 test("direct share link previews code without running it or overwriting the local workspace", async ({ page, context }) => {
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await waitRuntimeReady(page);
+  await startAdditionLesson(page);
   await page.getByRole("tab", { name: /Notes/ }).click();
   await page.getByLabel("New note").fill("My local note");
   await page.getByRole("button", { name: "Add note" }).click();
@@ -362,11 +409,12 @@ test("direct share link previews code without running it or overwriting the loca
 
 test("CodeMirror editor marks breakpoints, highlights syntax, and keeps stale disassembly on compile error", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await waitRuntimeReady(page);
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
   await expect(page.locator(".cm-editor")).toBeVisible();
   await expect(page.locator(".cm-lineNumbers")).toContainText("1");
   await expect(page.locator(".tok-keyword").first()).toBeVisible();
+  await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
   await page.locator(".cm-breakpoint-gutter [data-line=\"1\"]").click();
   await expect(page.locator(".cm-breakpoint-marker")).toHaveCount(1);
   const beforeRows = await page.locator(".disassembly-row").count();
@@ -387,10 +435,11 @@ test("CodeMirror editor marks breakpoints, highlights syntax, and keeps stale di
   await expect(page.locator(".timeline-event")).toContainText(/Finished at PC|Chunk completed/, { timeout: 15_000 });
 });
 
-test("canvas heap map is keyboard accessible and the workbench exposes all saved presets", async ({ page }) => {
+test("canvas heap map is keyboard accessible and Memory exposes all saved presets", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await waitRuntimeReady(page);
+  await viewTab(page, "Memory").click();
+  await expect(page.locator(".workbench-grid")).toBeVisible({ timeout: 15_000 });
   const canvas = page.locator("canvas.heap-canvas");
   await expect(canvas).toBeVisible();
   const size = await canvas.evaluate((element: HTMLCanvasElement) => ({ width: element.width, height: element.height }));
@@ -418,8 +467,8 @@ test("canvas heap map is keyboard accessible and the workbench exposes all saved
 
 test("experiment drafts survive chapter changes and map connections disclose both endpoints", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await waitRuntimeReady(page);
+  await startAdditionLesson(page);
   const editor = page.getByLabel("Lua source editor");
   await editor.fill("return 99 -- chapter five experiment");
   await expect(page.locator(".experiment-banner")).toContainText("Experiment draft");
@@ -429,7 +478,7 @@ test("experiment drafts survive chapter changes and map connections disclose bot
   await expect(page.locator(".experiment-paused")).toContainText("Saved experiment draft");
   await page.locator(".experiment-paused button", { hasText: "Resume draft" }).click();
   await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", /chapter five experiment/);
-  await page.getByRole("tab", { name: "Map" }).click();
+  await openGuideMap(page);
   await page.locator(".map-layer").filter({ hasText: "Loading and compilation" }).click();
   await page.locator(".map-connection-select").first().click();
   await expect(page.locator(".map-connection-detail")).toContainText("Caller");
@@ -439,14 +488,14 @@ test("experiment drafts survive chapter changes and map connections disclose bot
 
 test("workspace import validates before applying, previews conflicts, and preserves work on cancel or failure", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("button", { name: /Start addition lesson/ }).click();
+  await waitRuntimeReady(page);
+  await startAdditionLesson(page);
   await page.getByRole("tab", { name: /Notes/ }).click();
   await page.getByLabel("New note").fill("Keep this existing note");
   await page.getByRole("button", { name: "Add note" }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("lua-internals-lab.workspace.v2") ?? ""))
     .toContain("Keep this existing note");
-  await page.getByRole("tab", { name: "Map" }).click();
+  await openGuideMap(page);
   const input = page.locator(".map-file-button input[type=file]");
   await input.setInputFiles({ name: "bad.json", mimeType: "application/json", buffer: Buffer.from("{\"version\":99}") });
   await expect(page.locator(".workspace-notice")).toContainText("Unsupported workspace version");
@@ -468,7 +517,7 @@ test("workspace import validates before applying, previews conflicts, and preser
   await page.getByRole("button", { name: "Resume last passage" }).click();
   await page.getByRole("tab", { name: /Notes/ }).click();
   await expect(page.locator(".notes-list")).toContainText("Keep this existing note");
-  await page.getByRole("tab", { name: "Map" }).click();
+  await openGuideMap(page);
   await input.setInputFiles({ name: "incoming.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(incoming)) });
   await page.getByRole("button", { name: "Apply imported workspace" }).click();
   await expect(page.locator(".workspace-notice")).toContainText("Workspace imported");
@@ -482,16 +531,18 @@ test("workspace import validates before applying, previews conflicts, and preser
 test("installed offline service worker serves a fresh chapter and worker runtime without network", async ({ page, context }) => {
   test.setTimeout(120_000);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await waitRuntimeReady(page);
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 15_000 });
   await context.setOffline(true);
   await page.reload();
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.locator(".workspace-select select").selectOption("7");
+  await expect(page.locator(".machine-v2-machine")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".timeline-event")).toContainText(/runtime ready|local reading workspace restored|VM step 0/, { timeout: 30_000 });
+  await openGuideChapter(page, 7);
   await expect(page.locator(".guide-head strong")).toContainText("08 ·");
   await expect(page.locator(".disassembly-row, .bytecode-row").first()).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("tab", { name: "Map" }).click();
+  await openGuideMap(page);
   await expect(page.locator(".map-coverage")).toContainText("symbols");
   await context.setOffline(false);
 });
@@ -499,52 +550,61 @@ test("installed offline service worker serves a fresh chapter and worker runtime
 test("reverse line and GC stepping restore earlier positions through replay", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("tab", { name: "Guided source" }).click();
+  await waitRuntimeReady(page);
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
   await page.getByLabel("Lua source editor").fill("local a = 1\nlocal b = 2\nreturn a + b");
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(800);
+  await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
+  const unit = page.getByLabel("Step unit");
   const stepNumber = async () => Number((await page.locator(".timeline-current").innerText()).match(/(\d+)/)?.[1] ?? -1);
-  for (let index = 0; index < 4; index++) {
-    const before = await stepNumber();
-    await page.getByRole("button", { name: "Opcode ▶", exact: true }).click();
-    await page.waitForFunction((previous) => Number((document.querySelector(".timeline-current")?.textContent ?? "").match(/(\d+)/)?.[1] ?? -1) !== previous, before);
-  }
-  const lineOf = async () => Number((await page.locator(".machine-current .instruction-title").innerText()).match(/line (\d+)/)?.[1] ?? -1);
+  const lineOf = async () => Number((await page.locator(".machine-v2-position-strip").innerText()).match(/line (\d+)/)?.[1] ?? -1);
+  const stepForward = page.getByRole("button", { name: "Step forward" });
+  const stepBack = page.getByRole("button", { name: "Step back" });
+
+  await unit.selectOption("line");
+  await stepForward.click();
+  await expect.poll(stepNumber).toBeGreaterThan(0);
+  await stepForward.click();
+  await expect.poll(stepNumber).toBeGreaterThan(1);
   const beforeLine = await lineOf();
   const beforeReverse = await stepNumber();
-  await page.getByRole("button", { name: "◀ Line", exact: true }).click();
+  await stepBack.click();
   await expect.poll(stepNumber).toBeLessThan(beforeReverse);
-  const reverseStep = await stepNumber();
   expect(await lineOf()).not.toBe(beforeLine);
-  await page.getByRole("button", { name: "Lua line", exact: true }).click();
+  const reverseStep = await stepNumber();
+  await stepForward.click();
   await expect.poll(stepNumber).toBeGreaterThan(reverseStep);
   expect(await lineOf()).toBe(beforeLine);
 
-  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await viewTab(page, "GC").click();
   await expect(page.locator(".gc-inspector summary")).toBeVisible({ timeout: 15_000 });
+  await unit.selectOption("gc");
+  await expect(page.locator(".step-unit-warning")).toHaveText("explicit GC action");
   const gcSummary = () => page.locator(".gc-inspector summary").innerText();
   const summary0 = await gcSummary();
-  await page.getByRole("button", { name: "GC Step", exact: true }).click();
-  await expect(page.locator(".timeline-event")).toContainText("GC single-step");
+  await stepForward.click();
+  await expect(page.locator(".timeline-event")).toContainText("GC single-step", { timeout: 15_000 });
+  await expect.poll(gcSummary).not.toBe(summary0);
   const summary1 = await gcSummary();
-  await page.getByRole("button", { name: "GC Step", exact: true }).click();
-  await page.waitForTimeout(100);
+  await stepForward.click();
+  await expect.poll(gcSummary, { timeout: 15_000 }).not.toBe(summary1);
   const summary2 = await gcSummary();
   expect(summary2).not.toBe(summary0);
-  await page.getByRole("button", { name: "◀ GC step", exact: true }).click();
-  await expect(page.locator(".timeline-event")).toContainText("Reversed before the most recent explicit GC action");
+  await stepBack.click();
+  await expect(page.locator(".timeline-event")).toContainText("Reversed before the most recent explicit GC action", { timeout: 15_000 });
   expect(await gcSummary()).toBe(summary1);
-  await page.getByRole("button", { name: "◀ GC step", exact: true }).click();
+  await stepBack.click();
   await expect.poll(gcSummary).toBe(summary0);
-  await page.getByRole("button", { name: "◀ GC step", exact: true }).click();
+  await stepBack.click();
   await expect(page.locator(".timeline-event")).toContainText("No earlier explicit GC action");
 });
 
 test("hex viewer virtualizes the full WASM memory window beyond the focused read window", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await waitRuntimeReady(page);
+  await viewTab(page, "Memory").click();
+  await expect(page.locator(".workbench-grid")).toBeVisible({ timeout: 15_000 });
   await page.getByRole("button", { name: "Hex", exact: true }).click();
   const scroller = page.getByLabel("Virtualized WASM memory hex viewer");
   await expect(scroller).toBeVisible({ timeout: 10_000 });
@@ -568,10 +628,16 @@ test("hex viewer virtualizes the full WASM memory window beyond the focused read
 
 test("Editor and Compiler tabs switch between editing and live compiler inspection", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("tab", { name: "Full workbench" }).click();
-  const editorTab = page.getByRole("tab", { name: "Editor", exact: true });
-  const compilerTab = page.getByRole("tab", { name: "Compiler", exact: true });
+  await waitRuntimeReady(page);
+  await viewTab(page, "Compiler").click();
+  await expect(viewTab(page, "Compiler")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".workbench-grid")).toBeVisible({ timeout: 15_000 });
+  const editorTabs = page.locator(".editor-view-tabs");
+  const editorTab = editorTabs.getByRole("tab", { name: "Editor", exact: true });
+  const compilerTab = editorTabs.getByRole("tab", { name: "Compiler", exact: true });
+  await expect(editorTab).toBeVisible();
+  await expect(compilerTab).toBeVisible();
+  await editorTab.click();
   await expect(editorTab).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".cm-editor")).toBeVisible();
   await expect(page.locator(".compiler-tab")).toHaveCount(0);
@@ -592,10 +658,11 @@ test("Editor and Compiler tabs switch between editing and live compiler inspecti
 test("Table Lab decodes and displays Limbox and getlastfree for large hash tables", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await waitRuntimeReady(page);
+  await viewTab(page, "Memory").click();
+  await expect(page.locator(".workbench-grid")).toBeVisible({ timeout: 15_000 });
   await page.getByLabel("Lua source editor").fill(`local t = {}\nfor i = 1, 40 do\n  t["key" .. i] = i\nend\nreturn t`);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(800);
   await page.locator(".execution-controls button.primary-button").click();
   await expect(page.locator(".timeline-event")).toContainText(/Finished at PC|Chunk completed/, { timeout: 15_000 });
   await expect(page.locator(".console-line.console-return")).toContainText("[table]");
@@ -615,11 +682,10 @@ test("Table Lab decodes and displays Limbox and getlastfree for large hash table
 test("virtualized disassembly renders only windowed rows and scrolls to far opcodes", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await waitRuntimeReady(page);
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
   await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
-  const headings = await page.locator(".disassembly-heading > span").allInnerTexts();
-  expect(headings).toEqual(["BP", "PC", "Line", "Raw Hex", "Opcode", "Operands", "Semantic Annotation"]);
+  await expect(page.locator(".machine-v2-bytecode-head")).toContainText("instructions");
   await expect(page.locator(".disassembly-row").first().locator(".breakpoint-cell")).toHaveCount(1);
   const cells = await page.locator(".disassembly-row").first().locator(".disassembly-select > span").allInnerTexts();
   expect(cells).toHaveLength(6);
@@ -629,13 +695,13 @@ test("virtualized disassembly renders only windowed rows and scrolls to far opco
   const body = Array.from({ length: 260 }, () => "  x = x + y").join("\n");
   await page.getByLabel("Lua source editor").fill(`local x = 0\nlocal y = 1\n${body}\nreturn x`);
   await page.waitForFunction(() => {
-    const text = document.querySelector(".proto-summary")?.textContent ?? "";
+    const text = document.querySelector(".machine-v2-bytecode-head")?.textContent ?? "";
     const match = text.match(/(\d+) instructions/);
     return Boolean(match && Number(match[1]) > 300);
   }, undefined, { timeout: 15_000 });
   await page.waitForTimeout(100);
-  const summary = await page.locator(".proto-summary").innerText();
-  const total = Number(summary.match(/(\d+) instructions/)?.[1] ?? 0);
+  const header = await page.locator(".machine-v2-bytecode-head").innerText();
+  const total = Number(header.match(/(\d+) instructions/)?.[1] ?? 0);
   expect(total).toBeGreaterThan(300);
   const rowCount = await page.locator(".disassembly-row").count();
   expect(rowCount).toBeGreaterThan(5);
@@ -655,8 +721,8 @@ test("virtualized disassembly renders only windowed rows and scrolls to far opco
 
 test("unified stack shows max(top, ci.top) and expands to reserved stack capacity", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
-  await page.getByRole("tab", { name: "Full workbench" }).click();
+  await waitRuntimeReady(page);
+  await viewTab(page, "Memory").click();
   await expect(page.locator(".stack-window-bar")).toContainText("L->top", { timeout: 15_000 });
   await expect(page.locator(".stack-window-bar")).toContainText("ci->top");
   const bar = await page.locator(".stack-window-bar").innerText();
@@ -680,7 +746,11 @@ test("unified stack shows max(top, ci.top) and expands to reserved stack capacit
 test("narrow 730x705 guided layout keeps lesson controls reachable without horizontal overflow", async ({ page }) => {
   await page.setViewportSize({ width: 730, height: 705 });
   await page.goto("/");
-  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await waitRuntimeReady(page);
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
+  const machineOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(machineOverflow).toBeLessThanOrEqual(1);
+  await openGuideMap(page);
   const mapOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(mapOverflow).toBeLessThanOrEqual(1);
   await page.getByRole("button", { name: /Start addition lesson/ }).click();
