@@ -12,6 +12,7 @@
 .state-comparison-pins > div { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
 .state-comparison button { min-height: 2.25rem; }
 .state-comparison-notice { padding: 0.6rem; border-left: 3px solid #d59b38; }
+.state-comparison-divergence { padding: 0.6rem; border-left: 3px solid #568c70; }
 .state-comparison ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.4rem; }
 .state-comparison-entry { display: grid; grid-template-columns: 3rem 7rem minmax(0, 1fr); gap: 0.6rem; align-items: baseline; padding: 0.45rem; border-radius: 0.3rem; }
 .state-comparison-entry.is-changed { background: color-mix(in srgb, #d59b38 14%, transparent); }

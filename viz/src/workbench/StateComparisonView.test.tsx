@@ -40,6 +40,7 @@ describe("StateComparisonView", () => {
     expect(html).toContain("changed");
     expect(html).toContain("unavailable");
     expect(html).toContain("object identity unavailable");
+    expect(html).toContain("First divergence unavailable");
   });
 
   it("shows scope and truncation warnings", () => {
