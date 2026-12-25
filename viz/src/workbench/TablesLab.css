@@ -1,0 +1,5 @@
+.tables-lab { display: grid; gap: 0.75rem; }
+.tables-lab h2, .tables-lab h3, .tables-lab p { margin: 0; }
+.tables-lab-partitions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.tables-lab-partitions section { display: grid; align-content: start; gap: 0.4rem; }
+.tables-lab button { text-align: left; }

@@ -178,3 +178,17 @@ test("captured instruction playback advances through recorded phases and reverse
   await panel.getByRole("button", { name: "Reverse navigation" }).click();
   await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBeLessThan(beforeReverse);
 });
+
+test("state comparison pins two explicit runtime snapshots", async ({ page }) => {
+  await waitReady(page);
+  const forward = page.getByRole("button", { name: "Step forward" });
+  await forward.click();
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBe(1);
+  await page.getByText("Compare two captured states", { exact: true }).click();
+  await page.getByRole("button", { name: "Pin current snapshot as A" }).click();
+  await forward.click();
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBe(2);
+  await page.getByRole("button", { name: "Pin current snapshot as B" }).click();
+  await expect(page.getByRole("list", { name: "Register comparison results" })).toBeVisible();
+  await expect(page.locator(".state-comparison-entry").first()).toBeVisible();
+});

@@ -40,6 +40,17 @@ describe("HeapGraph", () => {
     expect(html).toContain(">Pin</button>");
   });
 
+  it("provides keyboard-operable pan and zoom buttons and identity-keyed movable nodes", () => {
+    const html = renderToStaticMarkup(createElement(HeapGraph, { snapshot, inspection }));
+    expect(html).toContain('role="group" aria-label="Heap graph navigation"');
+    expect(html).toContain('aria-label="Pan left"');
+    expect(html).toContain('aria-label="Zoom in"');
+    expect(html).toContain('aria-label="Zoom out"');
+    expect(html).toContain('aria-label="Reset view"');
+    expect(html).toContain('data-node-key="table:a@4096"');
+    expect(html).toContain('data-node-key="table:b@8192"');
+  });
+
   it("reports unavailable and truncated evidence explicitly", () => {
     const html = renderToStaticMarkup(createElement(HeapGraph, {
       snapshot: { ...snapshot, stackTruncated: true }, inspection: { ...inspection, truncated: true },

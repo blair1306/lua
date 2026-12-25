@@ -37,6 +37,8 @@ import { MachineDiagram } from "./MachineDiagram";
 import { InstructionVisual } from "./InstructionVisual";
 import { InstructionPlayback } from "./InstructionPlayback";
 import { HeapGraph } from "./HeapGraph";
+import { StateComparisonView } from "./StateComparisonView";
+import { TablesLab } from "./TablesLab";
 import { GCReachabilityView } from "./GCReachabilityView";
 import { VisualExperiment, type VisualExperimentEvidence } from "./VisualExperiment";
 import { OperationPane, type OperationCausality, type PinWatchRequest } from "./OperationPane";
@@ -2791,6 +2793,10 @@ function App() {
     />
       </>}
     {visualExperiment}
+    <details className="machine-v2-state-comparison">
+      <summary>Compare two captured states</summary>
+      <StateComparisonView snapshot={snapshot ?? undefined} />
+    </details>
   </div>;
   const machineObject = <div className="machine-v2-object-composite">
     <MachineDiagram
@@ -3871,6 +3877,10 @@ function App() {
                 onArrayOffset={setTableArrayOffset}
                 onNodeOffset={setTableNodeOffset}
               />}
+              {memoryTarget.label === "table" && tableInspector && <details className="machine-v2-tables-lab">
+                <summary>Tables lab · array/hash evidence</summary>
+                <TablesLab inspection={tableInspector} transition={displayedTransition} />
+              </details>}
               {memoryTarget.label === "string" && stringInspector && <StringInspector
                 data={stringInspector}
                 blocks={blocks}
