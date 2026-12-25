@@ -192,3 +192,17 @@ test("state comparison pins two explicit runtime snapshots", async ({ page }) =>
   await expect(page.getByRole("list", { name: "Register comparison results" })).toBeVisible();
   await expect(page.locator(".state-comparison-entry").first()).toBeVisible();
 });
+
+test("laboratory selector opens evidence-backed modules only after explicit selection", async ({ page }) => {
+  await waitReady(page);
+  await page.getByText("Explore Lua internals laboratories", { exact: true }).click();
+  const selector = page.getByLabel("Laboratory module");
+  await expect(selector).toHaveValue("");
+  await expect(page.getByText("Select a module to open its workspace.")).toBeVisible();
+  await selector.selectOption("closures");
+  await expect(page.getByRole("heading", { name: "Closures lab" })).toBeVisible();
+  await expect(page.getByText("Pointer strings are not used to infer closure ownership or lifetime.")).toBeVisible();
+  await selector.selectOption("compiler");
+  await expect(page.getByRole("heading", { name: "Compiler lab" })).toBeVisible();
+  await expect(page.getByText(/Lexer tokens, token boundaries, parser decisions/)).toBeVisible();
+});

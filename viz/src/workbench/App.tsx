@@ -39,6 +39,13 @@ import { InstructionPlayback } from "./InstructionPlayback";
 import { HeapGraph } from "./HeapGraph";
 import { StateComparisonView } from "./StateComparisonView";
 import { TablesLab } from "./TablesLab";
+import { LabWorkbench } from "./LabWorkbench";
+import { ClosuresLab } from "./ClosuresLab";
+import { MetamethodsLab } from "./MetamethodsLab";
+import { GCLab } from "./GCLab";
+import { CoroutinesLab } from "./CoroutinesLab";
+import { CompilerLab } from "./CompilerLab";
+import { MemoryLab } from "./MemoryLab";
 import { GCReachabilityView } from "./GCReachabilityView";
 import { VisualExperiment, type VisualExperimentEvidence } from "./VisualExperiment";
 import { OperationPane, type OperationCausality, type PinWatchRequest } from "./OperationPane";
@@ -2796,6 +2803,36 @@ function App() {
     <details className="machine-v2-state-comparison">
       <summary>Compare two captured states</summary>
       <StateComparisonView snapshot={snapshot ?? undefined} />
+    </details>
+    <details className="machine-v2-labs">
+      <summary>Explore Lua internals laboratories</summary>
+      <LabWorkbench
+        limitations={[
+          "Each laboratory displays only supplied runtime and ABI evidence.",
+          "Unavailable fields are not inferred from formatted values or static descriptions.",
+        ]}
+        renderLab={(module) => {
+          switch (module.id) {
+            case "tables":
+              return <TablesLab inspection={tableInspector} transition={displayedTransition} />;
+            case "closures":
+              return <ClosuresLab snapshot={snapshot} inspection={selectedObject} history={transitions} />;
+            case "metamethods":
+              return <MetamethodsLab transitions={transitions} traces={traces} />;
+            case "gc":
+              return <GCLab snapshot={gc} listPage={gcListPage} inspection={selectedObject} traces={traces} />;
+            case "coroutines":
+              return <CoroutinesLab threads={threads} snapshot={inspectedThread?.snapshot ?? snapshot} transition={displayedTransition} />;
+            case "compiler":
+              return <CompilerLab source={code} protos={allProtos} onSelectInstruction={({ proto, instruction }) => {
+                setSelectedProtoAddress(proto.address);
+                setSelectedPc(instruction.pc);
+              }} />;
+            case "memory":
+              return <MemoryLab abi={abi} blocks={blocks} address={memoryTarget?.address} bytes={memoryTarget ? hexBytes : undefined} />;
+          }
+        }}
+      />
     </details>
   </div>;
   const machineObject = <div className="machine-v2-object-composite">
