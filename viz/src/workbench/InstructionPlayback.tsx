@@ -17,6 +17,14 @@ export function clampPlaybackPhase(index: number): number {
   return Math.max(0, Math.min(phases.length - 1, Number.isFinite(index) ? Math.trunc(index) : 0));
 }
 
+export function movePlaybackPhase(index: number, direction: -1 | 1): number {
+  return clampPlaybackPhase(index + direction);
+}
+
+export function playbackDelayMs(speed: number, reducedMotion: boolean): number {
+  return reducedMotion ? 0 : 800 / Math.max(0.25, Math.min(4, speed));
+}
+
 function observedValue(value: { tag: string; value: string | number | boolean }): string {
   return `${value.tag}: ${String(value.value)}`;
 }
@@ -31,6 +39,11 @@ export function InstructionPlayback({
   const phase = phases[phaseIndex];
 
   useEffect(() => {
+    setPhaseIndex(0);
+    setPlaying(false);
+  }, [transition.id]);
+
+  useEffect(() => {
     if (!playing) return;
     const reduced = typeof window !== "undefined"
       && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -42,9 +55,14 @@ export function InstructionPlayback({
         }
         return current + 1;
       });
-    }, (reduced ? 1200 : 800) / speed);
+    }, playbackDelayMs(speed, Boolean(reduced)));
     return () => window.clearTimeout(timer);
   }, [playing, phaseIndex, speed]);
+
+  function selectPhase(index: number) {
+    setPhaseIndex(clampPlaybackPhase(index));
+    setPlaying(false);
+  }
 
   function togglePlayback() {
     if (playing) {
@@ -72,8 +90,14 @@ export function InstructionPlayback({
       </div>
     </header>
     <ol className="instruction-playback__steps" aria-label="Transition phases">
-      {phases.map((item, index) => <li key={item} aria-current={index === phaseIndex ? "step" : undefined} className={index === phaseIndex ? "is-current" : ""}>{item}</li>)}
+      {phases.map((item, index) => <li key={item} className={index === phaseIndex ? "is-current" : ""}>
+        <button type="button" aria-current={index === phaseIndex ? "step" : undefined} aria-label={`Show ${item} phase`} onClick={() => selectPhase(index)}>{item}</button>
+      </li>)}
     </ol>
+    <div className="instruction-playback__phase-controls" role="group" aria-label="Phase navigation">
+      <button type="button" onClick={() => selectPhase(movePlaybackPhase(phaseIndex, -1))} disabled={phaseIndex === 0}>Previous phase</button>
+      <button type="button" onClick={() => selectPhase(movePlaybackPhase(phaseIndex, 1))} disabled={phaseIndex === phases.length - 1}>Next phase</button>
+    </div>
     <div className="instruction-playback__panel" aria-live="polite" aria-label={`${phase} phase`}>
       <h4>{phase === "read" ? "Read · captured operands" : phase === "execute" ? "Execute · captured outcome" : "Write · captured changes"}</h4>
       {phase === "read" && (transition.operands.length

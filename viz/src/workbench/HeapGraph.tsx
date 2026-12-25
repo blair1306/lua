@@ -18,6 +18,11 @@ export type HeapGraphProps = {
 
 const identityKey = (id: string, address: number) => `${id}@${address}`;
 const addressText = (address: number) => `0x${Math.trunc(address).toString(16).padStart(8, "0")}`;
+export const updateHeapNodePosition = (
+  positions: Record<string, HeapGraphPosition>,
+  key: string,
+  position: HeapGraphPosition,
+): Record<string, HeapGraphPosition> => ({ ...positions, [key]: position });
 
 export function HeapGraph({
   snapshot, inspection, selectedTarget, onSelectTarget, onExpand, onCollapse, onPin, onMoveNode, className,
@@ -105,7 +110,21 @@ export function HeapGraph({
         const position = positions[key] ?? { x: 0, y: index * 8 };
         return <article className={`heap-graph-node${chosen ? " is-selected" : ""}${pinned.has(key) ? " is-pinned" : ""}`}
           key={key} data-node-key={key}
+          tabIndex={0} role="group" aria-label={`Movable node ${obj.label}; use arrow keys to move`}
           style={{ "--heap-x": `${position.x}px`, "--heap-y": `${position.y}px`, transform: `translate(${position.x}px, ${position.y}px)` } as React.CSSProperties}
+          onKeyDown={(event) => {
+            const delta = event.shiftKey ? 32 : 8;
+            const offsets: Record<string, HeapGraphPosition> = {
+              ArrowLeft: { x: -delta, y: 0 }, ArrowRight: { x: delta, y: 0 },
+              ArrowUp: { x: 0, y: -delta }, ArrowDown: { x: 0, y: delta },
+            };
+            const offset = offsets[event.key];
+            if (!offset) return;
+            event.preventDefault();
+            const next = { x: position.x + offset.x, y: position.y + offset.y };
+            setPositions((current) => updateHeapNodePosition(current, key, next));
+            onMoveNode?.(target(obj.objectId, obj.address), next);
+          }}
           onPointerDown={(event) => {
             if ((event.target as HTMLElement).closest("button")) return;
             drag.current = { key, id: obj.objectId, address: obj.address, px: event.clientX, py: event.clientY, x: position.x, y: position.y };
@@ -115,7 +134,7 @@ export function HeapGraph({
             const start = drag.current;
             if (!start || start.key !== key) return;
             const next = { x: start.x + (event.clientX - start.px) / view.scale, y: start.y + (event.clientY - start.py) / view.scale };
-            setPositions((current) => ({ ...current, [key]: next }));
+            setPositions((current) => updateHeapNodePosition(current, key, next));
             onMoveNode?.(target(obj.objectId, obj.address), next);
             drag.current = null;
           }}

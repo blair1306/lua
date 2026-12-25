@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LuaObjectInspection, LuaSnapshot } from "../worker/protocol";
-import { HeapGraph } from "./HeapGraph";
+import { HeapGraph, updateHeapNodePosition } from "./HeapGraph";
 
 const snapshot: LuaSnapshot = {
   step: 1, status: 1, result: { count: 0, startSlot: 0 },
@@ -49,6 +49,17 @@ describe("HeapGraph", () => {
     expect(html).toContain('aria-label="Reset view"');
     expect(html).toContain('data-node-key="table:a@4096"');
     expect(html).toContain('data-node-key="table:b@8192"');
+    expect(html).toContain('aria-label="Movable node root; use arrow keys to move"');
+    expect(html).toContain('tabindex="0" role="group"');
+  });
+
+  it("preserves a dragged position under the same stable identity when inspection data updates", () => {
+    const key = "table:a@4096";
+    const moved = updateHeapNodePosition({}, key, { x: 35, y: -12 });
+    const afterInspectionUpdate = updateHeapNodePosition(moved, "table:b@8192", { x: 0, y: 8 });
+    expect(afterInspectionUpdate[key]).toEqual({ x: 35, y: -12 });
+    expect(afterInspectionUpdate["table:b@8192"]).toEqual({ x: 0, y: 8 });
+    expect(updateHeapNodePosition(afterInspectionUpdate, "table:a@4097", { x: 0, y: 0 })[key]).toEqual({ x: 35, y: -12 });
   });
 
   it("reports unavailable and truncated evidence explicitly", () => {

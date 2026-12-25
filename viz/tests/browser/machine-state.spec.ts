@@ -206,3 +206,24 @@ test("laboratory selector opens evidence-backed modules only after explicit sele
   await expect(page.getByRole("heading", { name: "Compiler lab" })).toBeVisible();
   await expect(page.getByText(/Lexer tokens, token boundaries, parser decisions/)).toBeVisible();
 });
+
+test("comparative experiment correlates completed runtime outcomes for two explicit variant runs", async ({ page }) => {
+  test.setTimeout(60_000);
+  await waitReady(page);
+  await page.getByText("Compare two explicit program runs", { exact: true }).click();
+  const first = page.locator(".comparative-card").nth(0);
+  const second = page.locator(".comparative-card").nth(1);
+
+  await first.getByLabel("Choose variant 1").selectOption("one-table");
+  await first.getByRole("radio", { name: "3 allocation records" }).check();
+  await first.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(first.locator(".comparative-result")).toContainText("Captured outcome:", { timeout: 20_000 });
+  await expect(first.locator(".comparative-result")).toContainText("Prediction matches captured outcome.");
+
+  await second.getByLabel("Choose variant 2").selectOption("two-tables");
+  await second.getByRole("radio", { name: "5 or more allocation records" }).check();
+  await second.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(second.locator(".comparative-result")).toContainText("Captured outcome:", { timeout: 20_000 });
+  await expect(second.locator(".comparative-result")).toContainText("allocation record");
+  await expect(second.locator(".comparative-result")).toContainText("Prediction matches captured outcome.");
+});

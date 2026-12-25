@@ -46,6 +46,8 @@ import { GCLab } from "./GCLab";
 import { CoroutinesLab } from "./CoroutinesLab";
 import { CompilerLab } from "./CompilerLab";
 import { MemoryLab } from "./MemoryLab";
+import { ComparativeExperiment, type ComparativeAction, type ComparativeEvidence } from "./ComparativeExperiment";
+import { deriveComparativeOutcome } from "../engine/comparativeOutcome";
 import { GCReachabilityView } from "./GCReachabilityView";
 import { VisualExperiment, type VisualExperimentEvidence } from "./VisualExperiment";
 import { OperationPane, type OperationCausality, type PinWatchRequest } from "./OperationPane";
@@ -110,6 +112,33 @@ const MACHINE_VISUAL_EXPERIMENTS = [
     ],
   },
 ] as const;
+
+const COMPARATIVE_ALLOCATION_PREDICTIONS = [
+  { id: "allocation-count:0", label: "0 allocation records" },
+  { id: "allocation-count:1", label: "1 allocation record" },
+  { id: "allocation-count:2", label: "2 allocation records" },
+  { id: "allocation-count:3", label: "3 allocation records" },
+  { id: "allocation-count:4", label: "4 allocation records" },
+  { id: "allocation-count:5+", label: "5 or more allocation records" },
+] as const;
+
+const COMPARATIVE_VARIANTS = [
+  {
+    id: "one-table",
+    label: "One table, two bindings",
+    program: "local a = { x = 1 }\nlocal b = a\nreturn a, b",
+    outcomes: COMPARATIVE_ALLOCATION_PREDICTIONS,
+  },
+  {
+    id: "two-tables",
+    label: "Two independent tables",
+    program: "local a = { x = 1 }\nlocal b = { x = 1 }\nreturn a, b",
+    outcomes: COMPARATIVE_ALLOCATION_PREDICTIONS,
+  },
+] as const;
+
+type ComparativePendingAction = { action: ComparativeAction; mode: "step" | "run" };
+type ComparativeCapture = { actionId: string; variantId: string; mode: "step" | "run"; transitions: Array<{ actionId: string; transition: LuaTransition }> };
 
 type WorkspaceMode = "machine" | "compiler" | "memory" | "gc" | "reference" | "guide" | "map" | "guided" | "workbench";
 
@@ -351,10 +380,15 @@ function App() {
   const [selectedRegister, setSelectedRegister] = useState<number>();
   const [visualExperimentId, setVisualExperimentId] = useState<string>();
   const [visualExperimentEvidence, setVisualExperimentEvidence] = useState<VisualExperimentEvidence>();
+  const [comparativeEvidence, setComparativeEvidence] = useState<Record<string, ComparativeEvidence | undefined>>({});
   const visualExperimentRequestedRef = useRef<string>();
   const visualExperimentIdRef = useRef<string>();
   const visualExperimentBaselineRef = useRef<number>();
   const visualExperimentEvidenceRef = useRef<VisualExperimentEvidence>();
+  const comparativePendingRef = useRef<ComparativePendingAction>();
+  const comparativeCaptureRef = useRef<ComparativeCapture>();
+  const comparativeEvidenceRef = useRef<Record<string, ComparativeEvidence | undefined>>({});
+  const [programReloadToken, setProgramReloadToken] = useState(0);
   const [visualExperimentResetKey, setVisualExperimentResetKey] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<ChangesTab>("changes");
   const [narrowWorkspaceTab, setNarrowWorkspaceTab] = useState<WorkspaceAreaKey>("operation");
@@ -1227,6 +1261,27 @@ function App() {
       } else if (response.type === "STATE") {
         setCompileDiagnostic(undefined);
         setProgramLoadPending(false);
+        const comparativePending = comparativePendingRef.current;
+        if (comparativePending && response.snapshot.step === 0 && !response.transition) {
+          comparativePendingRef.current = undefined;
+          if (response.status !== 1) {
+            const evidence: ComparativeEvidence = {
+              actionId: comparativePending.action.actionId,
+              status: "unavailable",
+              reason: "This variant did not reach a runnable step-zero state.",
+            };
+            setComparativeEvidence((current) => ({ ...current, [comparativePending.action.variant.id]: evidence }));
+          } else {
+            comparativeCaptureRef.current = {
+              actionId: comparativePending.action.actionId,
+              variantId: comparativePending.action.variant.id,
+              mode: comparativePending.mode,
+              transitions: [],
+            };
+            if (comparativePending.mode === "run") setRunning(true);
+            else workerRef.current?.postMessage({ type: "STEP", direction: 1 });
+          }
+        }
         if (response.status === 1 && response.snapshot.step === 0 && pendingSeekRef.current > 0) {
           const target = pendingSeekRef.current;
           pendingSeekRef.current = 0;
@@ -1238,6 +1293,49 @@ function App() {
         const pendingChangeSeek = pendingChangeSeekRef.current;
         if (response.transition) {
           const nextTransition = response.transition;
+          const comparativeCapture = comparativeCaptureRef.current;
+          if (comparativeCapture) {
+            if (!comparativeCapture.transitions.some((item) => item.transition.id === nextTransition.id))
+              comparativeCapture.transitions.push({ actionId: comparativeCapture.actionId, transition: nextTransition });
+            if (comparativeCapture.mode === "step") {
+              const evidence: ComparativeEvidence = {
+                actionId: comparativeCapture.actionId,
+                status: "unavailable",
+                reason: "A single step does not establish the completed program allocation outcome. Choose Run for this variant.",
+              };
+              setComparativeEvidence((current) => ({ ...current, [comparativeCapture.variantId]: evidence }));
+              comparativeCaptureRef.current = undefined;
+            } else if (response.status === 0 || response.breakpoint || response.status === 2) {
+              const outcome = deriveComparativeOutcome(
+                comparativeCapture.actionId,
+                comparativeCapture.transitions,
+                response.status === 0 && !response.breakpoint,
+              );
+              const evidence: ComparativeEvidence = outcome.status === "captured"
+                ? {
+                    actionId: comparativeCapture.actionId,
+                    status: "captured",
+                    outcomeId: outcome.outcomeId,
+                    observed: `${outcome.allocationCount} allocation record${outcome.allocationCount === 1 ? "" : "s"} captured across the completed run.`,
+                    detail: outcome.detailLabels.join("; "),
+                  }
+                : {
+                    actionId: comparativeCapture.actionId,
+                    status: "unavailable",
+                    reason: response.status === 2
+                      ? "The variant ended with a runtime error before a complete comparison could be established."
+                      : response.breakpoint
+                        ? "Execution stopped at a breakpoint before the variant completed."
+                        : outcome.reason === "truncated"
+                          ? "One or more captured change lists were truncated."
+                          : outcome.reason === "no-evidence"
+                            ? "No runtime transitions were captured for this action."
+                            : "The variant did not complete.",
+                  };
+              setComparativeEvidence((current) => ({ ...current, [comparativeCapture.variantId]: evidence }));
+              comparativeCaptureRef.current = undefined;
+            }
+          }
           if (visualExperimentRequestedRef.current
               && visualExperimentRequestedRef.current === visualExperimentIdRef.current
               && visualExperimentEvidenceRef.current === undefined
@@ -1485,6 +1583,22 @@ function App() {
         setProgramLoadPending(false);
         setCompileDiagnostic(response.message);
         setRunning(false);
+        const pending = comparativePendingRef.current;
+        const capture = comparativeCaptureRef.current;
+        const actionId = pending?.action.actionId ?? capture?.actionId;
+        const variantId = pending?.action.variant.id ?? capture?.variantId;
+        if (actionId && variantId) {
+          setComparativeEvidence((current) => ({
+            ...current,
+            [variantId]: {
+              actionId,
+              status: "unavailable",
+              reason: "This variant did not compile, so no runtime allocation outcome was captured.",
+            },
+          }));
+          comparativePendingRef.current = undefined;
+          comparativeCaptureRef.current = undefined;
+        }
         setMessage(`Lua compile error · previous disassembly retained as stale — ${response.message}`);
       } else if (response.type === "OBJECT") {
         if (response.requestId !== undefined && response.requestId !== objectRequestRef.current) return;
@@ -1587,7 +1701,7 @@ function App() {
       workerRef.current?.postMessage({ type: "LOAD", code });
     }, 150);
     return () => window.clearTimeout(timeout);
-  }, [code, engineReady, linkReady, sharedLinkPreview]);
+  }, [code, engineReady, linkReady, sharedLinkPreview, programReloadToken]);
 
   useEffect(() => {
     eventFilterHistoryTokenRef.current++;
@@ -2727,6 +2841,16 @@ function App() {
       setRunning(true);
     }}
   />;
+  const startComparativeAction = (action: ComparativeAction, mode: "step" | "run") => {
+    comparativePendingRef.current = { action, mode };
+    comparativeCaptureRef.current = undefined;
+    setComparativeEvidence((current) => ({ ...current, [action.variant.id]: undefined }));
+    setProgramLoadPending(true);
+    setCode(action.variant.program);
+    setMachineDraft(action.variant.program);
+    if (code === action.variant.program) setProgramReloadToken((current) => current + 1);
+    setMessage(`${action.variant.label} selected for explicit ${mode === "run" ? "Run" : "Step"} · loading before execution`);
+  };
   const machineOperation = <div className="machine-v2-operation-stack">
     {snapshot?.step === 0 && !transition
       ? <MachineWelcome
@@ -2832,6 +2956,16 @@ function App() {
               return <MemoryLab abi={abi} blocks={blocks} address={memoryTarget?.address} bytes={memoryTarget ? hexBytes : undefined} />;
           }
         }}
+      />
+    </details>
+    <details className="machine-v2-comparative-experiment">
+      <summary>Compare two explicit program runs</summary>
+      <ComparativeExperiment
+        variants={COMPARATIVE_VARIANTS}
+        evidence={comparativeEvidence}
+        canExecute={engineReady && !programLoadPending && !compileDiagnostic && !running}
+        onStep={(action) => startComparativeAction(action, "step")}
+        onRun={(action) => startComparativeAction(action, "run")}
       />
     </details>
   </div>;

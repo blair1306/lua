@@ -11,6 +11,9 @@
 .heap-graph button:focus-visible { outline: 2px solid #8bd5ff; outline-offset: 2px; }
 .heap-graph-node { margin-left: 1rem; }
 .heap-graph-node { touch-action: none; }
+.heap-graph-node { cursor: grab; }
+.heap-graph-node:active { cursor: grabbing; }
+.heap-graph-node:focus-visible { outline: 2px solid #8bd5ff; outline-offset: 2px; }
 .heap-graph-node.is-selected { border-color: #8bd5ff; }
 .heap-graph-node.is-pinned { box-shadow: inset 3px 0 #e9bd63; }
 .heap-graph-select { display: grid; text-align: left; gap: .25rem; width: 100%; }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { clampPlaybackPhase, InstructionPlayback } from "./InstructionPlayback";
+import { clampPlaybackPhase, InstructionPlayback, movePlaybackPhase, playbackDelayMs } from "./InstructionPlayback";
 import type { LuaTransition } from "../worker/protocol";
 
 const transition: LuaTransition = {
@@ -19,6 +19,15 @@ describe("InstructionPlayback", () => {
     expect(clampPlaybackPhase(2.9)).toBe(2);
     expect(clampPlaybackPhase(12)).toBe(2);
     expect(clampPlaybackPhase(Number.NaN)).toBe(0);
+    expect(movePlaybackPhase(0, -1)).toBe(0);
+    expect(movePlaybackPhase(0, 1)).toBe(1);
+    expect(movePlaybackPhase(2, 1)).toBe(2);
+    expect(movePlaybackPhase(2, -1)).toBe(1);
+  });
+
+  it("removes playback delay when reduced motion is requested", () => {
+    expect(playbackDelayMs(1, true)).toBe(0);
+    expect(playbackDelayMs(2, false)).toBe(400);
   });
 
   it("starts at Read, labels evidence, and provides composable playback controls", () => {
@@ -30,6 +39,10 @@ describe("InstructionPlayback", () => {
     expect(html).toContain(">Play</button>");
     expect(html).toContain("Previous transition");
     expect(html).toContain('aria-label="Playback speed"');
+    expect(html).toContain('aria-label="Phase navigation"');
+    expect(html).toContain('aria-label="Show read phase"');
+    expect(html).toContain("Next phase");
+    expect(html).toContain('Previous phase</button>');
     expect(html).toContain("no uncaptured sub-events are inferred");
     expect(reverse).not.toHaveBeenCalled();
   });
