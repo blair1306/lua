@@ -1,9 +1,11 @@
+import type { ReactNode } from "react";
 import type { LuaChange, LuaObservedValue, LuaTransition } from "../worker/protocol";
 import {
   changeKindLabel,
   describeBranches,
   describeTransitionOutcome,
   describeTransitionSuccessor,
+  formatAddress,
   formatChangeArrow,
   formatObservedValue,
   formatSubject,
@@ -12,6 +14,7 @@ import {
   type LiveCursor,
   type ObjectSelectionTarget,
 } from "../engine/machineModel";
+import { addressButtonTitle, parseLuaAddress, splitAddressText } from "../engine/referenceTargets";
 import "../machine.css";
 
 export type { ObjectSelectionTarget } from "../engine/machineModel";
@@ -43,6 +46,8 @@ export type OperationPaneProps = {
   onReturnToLive?: () => void;
   onSelectRegister?: (register: number) => void;
   onSelectObject?: (target: ObjectSelectionTarget) => void;
+  /** Inspect any rendered Lua address by numeric address. */
+  onInspectAddress?: (address: number) => void;
   onSelectPc?: (target: { proto?: number | null; pc: number }) => void;
   onOpenCImplementation?: () => void;
   cImplementationLabel?: string;
@@ -52,9 +57,63 @@ export type OperationPaneProps = {
   className?: string;
 };
 
-function ObservedValue({ value }: { value?: LuaObservedValue | null }) {
+function AddressLink({
+  address,
+  subject,
+  onInspectAddress,
+  children,
+  className,
+}: {
+  address: number;
+  subject?: string;
+  onInspectAddress?: (address: number) => void;
+  children?: ReactNode;
+  className?: string;
+}) {
+  const label = children ?? formatAddress(address);
+  if (!onInspectAddress) return <span className={className}>{label}</span>;
+  const title = addressButtonTitle(address, subject);
+  return <button
+    type="button"
+    className={`machine-v2-link machine-v2-address-link${className ? ` ${className}` : ""}`}
+    onClick={() => onInspectAddress(address)}
+    title={title}
+    aria-label={title}
+  >{label}</button>;
+}
+
+function AddressText({
+  text,
+  subject,
+  onInspectAddress,
+  className,
+}: {
+  text?: string | null;
+  subject?: string;
+  onInspectAddress?: (address: number) => void;
+  className?: string;
+}) {
+  if (!text) return null;
+  if (!onInspectAddress) return <span className={className}>{text}</span>;
+  const parts = splitAddressText(text);
+  if (!parts.some((part) => part.kind === "address")) return <span className={className}>{text}</span>;
+  return <span className={className}>
+    {parts.map((part, index) => part.kind === "address"
+      ? <AddressLink key={`address-${index}`} address={part.address} subject={subject} onInspectAddress={onInspectAddress}>{part.text}</AddressLink>
+      : part.text)}
+  </span>;
+}
+
+function ObservedValue({
+  value,
+  onInspectAddress,
+}: {
+  value?: LuaObservedValue | null;
+  onInspectAddress?: (address: number) => void;
+}) {
+  const text = formatObservedValue(value);
   return <span className="machine-v2-value-typed" title={value ? `${value.tag}${value.truncated ? " (truncated)" : ""}` : undefined}>
-    {formatObservedValue(value)}
+    <AddressText text={text} subject={value?.tag ? `${value.tag} value` : undefined} onInspectAddress={onInspectAddress} />
     {value?.truncated ? <span className="machine-v2-badge machine-v2-badge-warn">truncated</span> : null}
   </span>;
 }
@@ -62,9 +121,11 @@ function ObservedValue({ value }: { value?: LuaObservedValue | null }) {
 function LinkedValue({
   value,
   onSelectObject,
+  onInspectAddress,
 }: {
   value?: LuaObservedValue | null;
   onSelectObject?: (target: ObjectSelectionTarget) => void;
+  onInspectAddress?: (address: number) => void;
 }) {
   if (!value) return <span className="machine-v2-muted">unavailable</span>;
   const target: ObjectSelectionTarget | null = value.objectId
@@ -72,6 +133,10 @@ function LinkedValue({
     : value.objectAddress !== undefined
       ? { address: value.objectAddress }
       : null;
+  const hasAddress = parseLuaAddress(formatObservedValue(value)) !== undefined;
+  if (hasAddress && onInspectAddress) {
+    return <ObservedValue value={value} onInspectAddress={onInspectAddress} />;
+  }
   if (target && onSelectObject) {
     return <button
       type="button"
@@ -83,6 +148,30 @@ function LinkedValue({
     </button>;
   }
   return <ObservedValue value={value} />;
+}
+
+function ObjectTargetControl({
+  target,
+  onSelectObject,
+  onInspectAddress,
+}: {
+  target: ObjectSelectionTarget | null;
+  onSelectObject?: (target: ObjectSelectionTarget) => void;
+  onInspectAddress?: (address: number) => void;
+}) {
+  if (!target) return null;
+  if (target.objectId) {
+    return onSelectObject
+      ? <button type="button" className="machine-v2-link" onClick={() => onSelectObject(target)} title={`Select object ${target.objectId}`}>{target.objectId}</button>
+      : <span>{target.objectId}</span>;
+  }
+  if (target.address === undefined) return null;
+  if (onInspectAddress) {
+    return <AddressLink address={target.address} subject="object address" onInspectAddress={onInspectAddress} />;
+  }
+  return onSelectObject
+    ? <button type="button" className="machine-v2-link" onClick={() => onSelectObject(target)} title={`Select object ${formatAddress(target.address)}`}>{formatAddress(target.address)}</button>
+    : <span>{formatAddress(target.address)}</span>;
 }
 
 function changeTarget(change: LuaChange): ObjectSelectionTarget | null {
@@ -109,6 +198,7 @@ export function OperationPane({
   onReturnToLive,
   onSelectRegister,
   onSelectObject,
+  onInspectAddress,
   onSelectPc,
   onOpenCImplementation,
   cImplementationLabel,
@@ -220,7 +310,7 @@ export function OperationPane({
             ? <span className="machine-v2-muted">hooks {transition.eventHooks.join(", ")}</span>
             : null}
         </div>
-        {transition.description && <p className="machine-v2-description">{transition.description}</p>}
+        {transition.description && <p className="machine-v2-description"><AddressText text={transition.description} onInspectAddress={onInspectAddress} /></p>}
 
         <div className={`machine-v2-outcome machine-v2-outcome-card-${outcome.outcome}`} role="status">
           <strong>{outcome.label}</strong>
@@ -247,7 +337,7 @@ export function OperationPane({
                   : <span className="machine-v2-register-tag">R{operand.register}</span>
               ) : <span className="machine-v2-muted">not a register</span>}
               <span className="machine-v2-chip machine-v2-chip-observed-read">
-                <LinkedValue value={operand.value} onSelectObject={onSelectObject} />
+                <LinkedValue value={operand.value} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
               </span>
             </li>)}
           </ol> : <p className="machine-v2-empty" role="status">No typed operands were captured for this transition.</p>}
@@ -270,13 +360,11 @@ export function OperationPane({
                       : <span>R{effect.register}</span>
                   ) : null}
                   {effect.objectId || effect.objectAddress !== undefined ? (
-                    onSelectObject
-                      ? <button
-                        type="button"
-                        className="machine-v2-link"
-                        onClick={() => onSelectObject({ objectId: effect.objectId, address: effect.objectAddress })}
-                      >{effect.objectId ?? `@0x${(effect.objectAddress ?? 0).toString(16)}`}</button>
-                      : <span>{effect.objectId ?? `@0x${(effect.objectAddress ?? 0).toString(16)}`}</span>
+                    <ObjectTargetControl
+                      target={{ objectId: effect.objectId, address: effect.objectAddress }}
+                      onSelectObject={onSelectObject}
+                      onInspectAddress={onInspectAddress}
+                    />
                   ) : null}
                   {effect.note ? <span className="machine-v2-muted">{effect.note}</span> : null}
                 </li>)}
@@ -315,31 +403,27 @@ export function OperationPane({
                 <span className="machine-v2-change-order" aria-label={`Change ${index + 1} of ${changes.length}`}>{index + 1}</span>
                 <span className="machine-v2-badge machine-v2-change-kind">{changeKindLabel(change.kind)}</span>
                 <div className="machine-v2-change-main">
-                  <span className="machine-v2-change-label">{change.label}</span>
+                  <span className="machine-v2-change-label"><AddressText text={change.label} onInspectAddress={onInspectAddress} /></span>
                   <span className="machine-v2-change-subject">
                     {register !== undefined ? (
                       onSelectRegister
                         ? <button type="button" className="machine-v2-link" onClick={() => onSelectRegister(register)}>R{register}</button>
                         : <span>R{register}</span>
                     ) : null}
-                    {target ? (
-                      onSelectObject
-                        ? <button
-                          type="button"
-                          className="machine-v2-link"
-                          onClick={() => onSelectObject(target)}
-                        >{target.objectId ?? `@0x${(target.address ?? 0).toString(16)}`}</button>
-                        : <span>{target.objectId ?? `@0x${(target.address ?? 0).toString(16)}`}</span>
-                    ) : null}
-                    {register === undefined && !target ? <span>{formatSubject(change.subject)}</span> : null}
+                    <ObjectTargetControl target={target} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
+                    {register === undefined && !target ? <span><AddressText text={formatSubject(change.subject)} onInspectAddress={onInspectAddress} /></span> : null}
                     {change.local ? <span className="machine-v2-muted">local {change.local}</span> : null}
                     {change.field !== undefined ? <span className="machine-v2-muted">field {change.field}</span> : null}
                   </span>
-                  <span className="machine-v2-change-values"><ObservedValue value={change.before} /> <span aria-hidden="true">→</span> <ObservedValue value={change.after} /></span>
+                  <span className="machine-v2-change-values"><ObservedValue value={change.before} onInspectAddress={onInspectAddress} /> <span aria-hidden="true">→</span> <ObservedValue value={change.after} onInspectAddress={onInspectAddress} /></span>
                   {!change.before && !change.after ? <span className="machine-v2-muted">{formatChangeArrow(change)}</span> : null}
                 </div>
                 {change.activation || change.frameAddress !== undefined ? <span className="machine-v2-change-scope">
-                  {change.activation ?? ""}{change.frameAddress !== undefined ? ` · frame 0x${change.frameAddress.toString(16)}` : ""}
+                  {change.activation ?? ""}
+                  {change.activation && change.frameAddress !== undefined ? " · " : ""}
+                  {change.frameAddress !== undefined
+                    ? <AddressLink address={change.frameAddress} subject="frame" onInspectAddress={onInspectAddress}>frame {formatAddress(change.frameAddress)}</AddressLink>
+                    : null}
                 </span> : null}
               </li>;
             })}

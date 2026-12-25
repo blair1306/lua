@@ -53,6 +53,34 @@ test("captured event stepping stays relative and invalid programs ignore run sho
   await expect.poll(() => stepNumber(page)).toBe(before + 1);
 });
 
+test("saved local watch intent restores after explicit replay", async ({ page }) => {
+  test.setTimeout(90_000);
+  await waitReady(page);
+  const editor = page.getByLabel("Lua source editor");
+  await editor.fill("local a = { x = 1 }\nlocal b = a\nb.x = 2\nlocal c = { x = 3 }\nb = c\nreturn a.x");
+  await expect(page.locator(".compile-diagnostic")).toHaveCount(0, { timeout: 10_000 });
+  await page.waitForTimeout(700);
+  for (let index = 0; index < 4; index++) {
+    const before = await stepNumber(page);
+    await page.getByRole("button", { name: "Step forward", exact: true }).click();
+    await expect.poll(() => stepNumber(page)).toBe(before + 1);
+  }
+  await page.getByRole("tab", { name: "Watches", exact: true }).click();
+  const form = page.locator(".machine-v2-watch-form");
+  await form.locator("select").first().selectOption("local");
+  await form.getByLabel("Local name").fill("b");
+  await form.getByRole("button", { name: "Add watch" }).click();
+  await expect(page.locator(".machine-v2-watch-row").filter({ hasText: "local b" })).toBeVisible();
+  await page.waitForTimeout(700);
+  await page.reload();
+  await expect(page.locator(".machine-v2-machine")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".replay-banner")).toContainText("step 4");
+  await page.locator(".replay-banner").getByRole("button", { name: "Replay to step 4" }).click();
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBe(4);
+  await page.getByRole("tab", { name: /^Watches/ }).click();
+  await expect(page.locator(".machine-v2-watch-row").filter({ hasText: "local b" })).toBeVisible({ timeout: 15_000 });
+});
+
 test("saved replay target restores text at step zero and seeks only on explicit replay", async ({ page }) => {
   test.setTimeout(90_000);
   await waitReady(page);

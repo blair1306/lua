@@ -38,7 +38,10 @@ import {
   groupChangesForTransition,
   groupEventsByKind,
   resolveWatchDisplay,
+  resolveWatchEntryStatus,
+  resolveWatchStatus,
   watchMatchesChange,
+  watchOutcomeLabel,
   watchStatusLabel,
 } from "./machineModel";
 
@@ -273,6 +276,167 @@ describe("watch matching and display", () => {
     expect(display.last?.match).toBe("object-mutation");
     expect(display.lastChange).toBe(mutation);
     expect(resolveWatchDisplay({ watch: fieldWatch, status: "freed" }).statusLabel).toBe("object freed");
+  });
+
+  it("combines worker outcome, frame scope and blocks into active, exited, freed and unavailable status", () => {
+    const registerWatch: LuaWatch = {
+      kind: "register", register: 1, frameAddress: 900, activation: "main chunk", proto: 500,
+    };
+    const registerChange: LuaChange = {
+      id: "r1", kind: "register", label: "R1 b", subject: "R1", register: 1,
+      frameAddress: 900, activation: "main chunk",
+      before: { tag: "integer", value: 42 }, after: { tag: "integer", value: 100 },
+    };
+    const binding = resolveWatchStatus({
+      watch: registerWatch,
+      snapshot: snapshot(),
+      proto: proto(),
+      outcome: { outcome: "changed", reason: "watch-value-changed", change: registerChange, step: 3 },
+    });
+    expect(binding.status).toBe("active");
+    expect(binding.statusDetail).toContain("binding change");
+    expect(binding.lastMatchKind).toBe("binding");
+    expect(binding.lastChange).toBe(registerChange);
+    expect(binding.outcome).toBe("changed");
+    expect(binding.outcomeReason).toBe("watch-value-changed");
+
+    const fieldWatch: LuaWatch = { kind: "field", objectId: "table:1", key: "x" };
+    const mutation: LuaChange = {
+      id: "m1", kind: "object", label: "x", subject: "table:1", objectId: "table:1", field: "x",
+      before: { tag: "integer", value: 42 }, after: { tag: "integer", value: 100 },
+    };
+    const mutated = resolveWatchStatus({
+      watch: fieldWatch,
+      outcome: { outcome: "changed", reason: "watch-value-changed", change: mutation, step: 4 },
+    });
+    expect(mutated.status).toBe("active");
+    expect(mutated.statusDetail).toContain("object mutation");
+    expect(mutated.lastMatchKind).toBe("object-mutation");
+    expect(watchOutcomeLabel(mutated.outcome!)).toBe("changed");
+
+    const outcomeFreed = resolveWatchStatus({
+      watch: fieldWatch,
+      outcome: { outcome: "complete", reason: "watch-object-freed", step: 6 },
+    });
+    expect(outcomeFreed).toMatchObject({
+      status: "freed",
+      statusDetail: "Watched object was freed.",
+      outcome: "complete",
+      outcomeReason: "watch-object-freed",
+    });
+
+    const blockFreed = resolveWatchStatus({
+      watch: { kind: "field", objectId: "table:1", objectAddress: 0x1000, key: "x" },
+      blocks: [{ address: 0x1000, size: 64, tag: 5, born: 1, freed: 8 }],
+      outcome: { outcome: "complete", reason: "breakpoint" },
+    });
+    expect(blockFreed.status).toBe("freed");
+    expect(blockFreed.statusDetail).toContain("freed at step 8");
+    expect(blockFreed.outcome).toBe("complete");
+
+    const freedChange = resolveWatchStatus({
+      watch: fieldWatch,
+      lastChange: { id: "f1", kind: "free", label: "free table", subject: "table:1" },
+      outcome: { outcome: "complete", reason: "watch-object-freed" },
+    });
+    expect(freedChange.status).toBe("freed");
+    expect(freedChange.lastMatchKind).toBe("object-freed");
+
+    const scopeExited = resolveWatchStatus({
+      watch: { kind: "local", local: "b", frameAddress: 900, activation: "main chunk", proto: 500 },
+      snapshot: snapshot({ step: 9, callInfos: [] }),
+    });
+    expect(scopeExited.status).toBe("scope-exited");
+    expect(scopeExited.statusDetail).toContain("no longer on the stack");
+
+    const localLeftScope = resolveWatchStatus({
+      watch: { kind: "local", local: "b", frameAddress: 900, activation: "main chunk", proto: 500 },
+      snapshot: snapshot({
+        callInfos: [{
+          address: 900, funcSlot: 0, baseSlot: 1, topSlot: 4, callstatus: 0,
+          isLua: true, current: true, proto: 500, pc: 12,
+        }],
+      }),
+      proto: proto(),
+    });
+    expect(localLeftScope.status).toBe("scope-exited");
+    expect(localLeftScope.statusDetail).toContain("Local b left scope at PC 12");
+
+    const reusedFrame = resolveWatchStatus({
+      watch: { kind: "local", local: "b", frameAddress: 900, activation: "older activation", proto: 500 },
+      snapshot: snapshot(),
+      proto: proto(),
+    });
+    expect(reusedFrame.status).toBe("scope-exited");
+    expect(reusedFrame.statusDetail).toContain("reused by activation");
+
+    const workerScopeExit = resolveWatchStatus({
+      watch: { kind: "register", register: 1, frameAddress: 900 },
+      outcome: {
+        outcome: "error",
+        reason: "watch frame activation is not active at this execution position",
+      },
+    });
+    expect(workerScopeExit.status).toBe("scope-exited");
+    expect(workerScopeExit.statusDetail).toContain("watch frame activation is not active");
+
+    const workerUnavailable = resolveWatchStatus({
+      watch: fieldWatch,
+      outcome: { outcome: "error", reason: "watch subject could not be resolved" },
+    });
+    expect(workerUnavailable.status).toBe("unavailable");
+    expect(workerUnavailable.statusDetail).toContain("watch subject could not be resolved");
+
+    const cancelled = resolveWatchStatus({
+      watch: registerWatch,
+      snapshot: snapshot(),
+      proto: proto(),
+      outcome: { outcome: "cancelled", reason: "cancelled" },
+    });
+    expect(cancelled.status).toBe("active");
+    expect(cancelled.statusDetail).toContain("cancelled");
+
+    expect(resolveWatchStatus({ watch: registerWatch }).status).toBe("unknown");
+    expect(resolveWatchStatus({ watch: { kind: "field" } }).status).toBe("unavailable");
+  });
+
+  it("applies resolved worker status and details to a WatchEntry without dropping history", () => {
+    const fieldWatch: LuaWatch = { kind: "field", objectId: "table:1", key: "x" };
+    const mutation: LuaChange = {
+      id: "m1", kind: "object", label: "x", subject: "table:1", objectId: "table:1", field: "x",
+      after: { tag: "integer", value: 7 },
+    };
+    const entry = resolveWatchEntryStatus({
+      watch: fieldWatch,
+      label: "watched x",
+    }, {
+      blocks: [{ address: 0x1000, size: 64, tag: 5, born: 1, freed: 4 }],
+      inspection: {
+        objectId: "table:1", address: 0x1000, kind: "table", label: "Table #1", references: [],
+      },
+      lastChange: mutation,
+      outcome: { outcome: "complete", reason: "watch-object-freed", step: 4 },
+    });
+    expect(entry.label).toBe("watched x");
+    expect(entry.status).toBe("freed");
+    expect(entry.lastChange).toBe(mutation);
+    expect(entry.lastMatchKind).toBe("object-mutation");
+    expect(entry.outcome).toBe("complete");
+    expect(entry.outcomeReason).toBe("watch-object-freed");
+    expect(entry.statusDetail).toContain("freed");
+
+    const preserved = resolveWatchEntryStatus({
+      watch: fieldWatch,
+      status: "active",
+      statusDetail: "kept",
+      outcome: "changed",
+      outcomeReason: "watch-value-changed",
+      lastChange: mutation,
+    }, { outcome: { outcome: "changed", reason: "watch-value-changed", change: mutation } });
+    expect(preserved.outcome).toBe("changed");
+    expect(preserved.outcomeReason).toBe("watch-value-changed");
+    expect(preserved.lastMatchKind).toBe("object-mutation");
+    expect(resolveWatchDisplay(preserved).outcomeDetail).toContain("watch-value-changed");
   });
 });
 

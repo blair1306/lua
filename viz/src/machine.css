@@ -1910,3 +1910,30 @@ div.machine-v2-node-select:hover {
   font-size: 10.5px;
   line-height: 15px;
 }
+
+/* Selectable address and object labels remain visually identical to data ink. */
+.machine-v2-address-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.machine-v2-address-link:hover:not(:disabled) { color: var(--m2-link); }
+.machine-v2-label-select {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.machine-v2-label-select:hover:not(:disabled) { color: var(--m2-link); }
+.machine-v2-show-more { margin-top: 2px; }
+.machine-v2-address-text { overflow-wrap: anywhere; }
+.machine-v2-capture-address { color: #63447a; font: inherit; }

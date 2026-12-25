@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import type { LuaBlock, LuaChange, LuaObjectInspection, LuaObjectRef, LuaObservedValue, LuaProto, LuaSnapshot, LuaTrace } from "../worker/protocol";
 import {
   buildObjectReferenceGraph,
@@ -15,6 +16,7 @@ import {
   type ObjectReferenceGraph,
   type ObjectSelectionTarget,
 } from "../engine/machineModel";
+import { addressButtonTitle, parseLuaAddress, splitAddressText } from "../engine/referenceTargets";
 import "../machine.css";
 
 export type { ObjectSelectionTarget, ObjectReferenceGraph, ObjectGraphNode, ObjectGraphEdge } from "../engine/machineModel";
@@ -34,6 +36,8 @@ export type ObjectPaneProps = {
   graph?: ObjectReferenceGraph | null;
   unavailableReason?: string;
   onSelectObject?: (target: ObjectSelectionTarget) => void;
+  /** Inspect any rendered Lua address by numeric address. */
+  onInspectAddress?: (address: number) => void;
   onRequestIncoming?: (target: ObjectSelectionTarget) => void;
   onRequestOutgoing?: (target: ObjectSelectionTarget) => void;
   onOpenCImplementation?: () => void;
@@ -63,12 +67,120 @@ function entryMatchesChange(entry: { key: LuaObservedValue }, change: LuaChange)
   return change.field === raw || change.field === formatted || `[${change.field}]` === raw;
 }
 
+const ENTRY_INITIAL = 24;
+const ENTRY_STEP = 24;
+const EDGE_INITIAL = 16;
+const EDGE_STEP = 16;
+const NODE_INITIAL = 24;
+const NODE_STEP = 24;
+
+function AddressControl({
+  address,
+  subject,
+  onInspectAddress,
+  children,
+  className,
+}: {
+  address: number;
+  subject?: string;
+  onInspectAddress?: (address: number) => void;
+  children?: ReactNode;
+  className?: string;
+}) {
+  const label = children ?? formatAddress(address);
+  if (!onInspectAddress) return <code className={className}>{label}</code>;
+  const title = addressButtonTitle(address, subject);
+  return <button
+    type="button"
+    className={`machine-v2-link machine-v2-address-link${className ? ` ${className}` : ""}`}
+    onClick={() => onInspectAddress(address)}
+    title={title}
+    aria-label={title}
+  >{label}</button>;
+}
+
+function AddressText({
+  text,
+  subject,
+  onInspectAddress,
+  className,
+}: {
+  text?: string | null;
+  subject?: string;
+  onInspectAddress?: (address: number) => void;
+  className?: string;
+}) {
+  if (!text) return null;
+  if (!onInspectAddress) return <span className={className}>{text}</span>;
+  const parts = splitAddressText(text);
+  if (!parts.some((part) => part.kind === "address")) return <span className={className}>{text}</span>;
+  return <span className={className}>
+    {parts.map((part, index) => part.kind === "address"
+      ? <AddressControl key={`address-${index}`} address={part.address} subject={subject} onInspectAddress={onInspectAddress}>{part.text}</AddressControl>
+      : part.text)}
+  </span>;
+}
+
+function SelectableAddressText({
+  text,
+  subject,
+  onInspectAddress,
+  onSelect,
+  selectTitle,
+  pressed,
+  strong,
+}: {
+  text: string;
+  subject?: string;
+  onInspectAddress?: (address: number) => void;
+  onSelect?: () => void;
+  selectTitle?: string;
+  pressed?: boolean;
+  strong?: boolean;
+}) {
+  const parts = splitAddressText(text);
+  const hasAddress = parts.some((part) => part.kind === "address");
+  if (onInspectAddress && hasAddress) {
+    return <span className="machine-v2-address-text">
+      {parts.map((part, index) => {
+        if (part.kind === "address") {
+          return <AddressControl key={`address-${index}`} address={part.address} subject={subject} onInspectAddress={onInspectAddress}>{part.text}</AddressControl>;
+        }
+        if (onSelect && part.text.trim()) {
+          return <button
+            key={`select-${index}`}
+            type="button"
+            className="machine-v2-link machine-v2-label-select"
+            onClick={onSelect}
+            aria-pressed={pressed}
+            title={selectTitle}
+          >{strong ? <strong>{part.text}</strong> : part.text}</button>;
+        }
+        return strong ? <strong key={`text-${index}`}>{part.text}</strong> : part.text;
+      })}
+    </span>;
+  }
+  const content = strong ? <strong>{text}</strong> : text;
+  if (onSelect) {
+    return <button
+      type="button"
+      className="machine-v2-link machine-v2-label-select"
+      onClick={onSelect}
+      aria-pressed={pressed}
+      title={selectTitle}
+    >{content}</button>;
+  }
+  return strong ? <strong>{text}</strong> : <>{text}</>;
+}
+
 function LinkedTypedValue({
   value,
   onSelectObject,
+  onInspectAddress,
 }: {
   value?: LuaObservedValue | null;
   onSelectObject?: (target: ObjectSelectionTarget) => void;
+  onInspectAddress?: (address: number) => void;
 }) {
   if (!value) return <span className="machine-v2-muted">unavailable</span>;
   const target: ObjectSelectionTarget | null = value.objectId
@@ -77,6 +189,11 @@ function LinkedTypedValue({
       ? { address: value.objectAddress }
       : null;
   const text = formatObservedValue(value);
+  if (onInspectAddress && parseLuaAddress(text) !== undefined) {
+    return <span className="machine-v2-value-typed">
+      <AddressText text={text} subject="referenced object" onInspectAddress={onInspectAddress} />
+    </span>;
+  }
   if (target && onSelectObject) {
     return <button
       type="button"
@@ -112,6 +229,7 @@ export function ObjectPane({
   graph: suppliedGraph,
   unavailableReason,
   onSelectObject,
+  onInspectAddress,
   onRequestIncoming,
   onRequestOutgoing,
   onOpenCImplementation,
@@ -122,6 +240,17 @@ export function ObjectPane({
 }: ObjectPaneProps) {
   const [storageView, setStorageView] = useState<"logical" | "physical">(defaultStorage);
   const [direction, setDirection] = useState<"neighborhood" | "outgoing" | "incoming">(defaultDirection);
+  const [entryLimit, setEntryLimit] = useState(ENTRY_INITIAL);
+  const [outgoingLimit, setOutgoingLimit] = useState(EDGE_INITIAL);
+  const [incomingLimit, setIncomingLimit] = useState(EDGE_INITIAL);
+  const [nodeLimit, setNodeLimit] = useState(NODE_INITIAL);
+
+  useEffect(() => {
+    setEntryLimit(ENTRY_INITIAL);
+    setOutgoingLimit(EDGE_INITIAL);
+    setIncomingLimit(EDGE_INITIAL);
+    setNodeLimit(NODE_INITIAL);
+  }, [inspection?.objectId, inspection?.address]);
 
   const graph = useMemo<ObjectReferenceGraph>(() => suppliedGraph ?? buildObjectReferenceGraph({
     inspection,
@@ -203,22 +332,34 @@ export function ObjectPane({
       <div className="machine-v2-edge-body">
         <div className="machine-v2-edge-endpoints">
           {mode === "incoming" && sourceNode ? (
-            onSelectObject
-              ? <button type="button" className="machine-v2-link" onClick={() => selectNode(sourceNode)}>{sourceNode.label}</button>
-              : <span>{sourceNode.label}</span>
+            <SelectableAddressText
+              text={sourceNode.label}
+              subject={`${sourceNode.kind} object`}
+              onInspectAddress={onInspectAddress}
+              onSelect={onSelectObject ? () => selectNode(sourceNode) : undefined}
+              selectTitle={`Select ${sourceNode.label}`}
+            />
           ) : <span className="machine-v2-muted">this object</span>}
           <span aria-hidden="true">→</span>
           {mode === "outgoing" && targetNode ? (
-            onSelectObject
-              ? <button type="button" className="machine-v2-link" onClick={() => selectNode(targetNode)}>{targetNode.label}</button>
-              : <span>{targetNode.label}</span>
+            <SelectableAddressText
+              text={targetNode.label}
+              subject={`${targetNode.kind} object`}
+              onInspectAddress={onInspectAddress}
+              onSelect={onSelectObject ? () => selectNode(targetNode) : undefined}
+              selectTitle={`Select ${targetNode.label}`}
+            />
           ) : <span className="machine-v2-muted">this object</span>}
         </div>
         <div className="machine-v2-edge-meta">
-          {edge.label && edge.label !== relationship ? <span>{edge.label}</span> : null}
-          {edge.source ? <span>source: {edge.source}</span> : null}
-          {sourceNode?.address !== undefined && mode === "incoming" ? <code>{formatAddress(sourceNode.address)}</code> : null}
-          {targetNode?.address !== undefined && mode === "outgoing" ? <code>{formatAddress(targetNode.address)}</code> : null}
+          {edge.label && edge.label !== relationship ? <span><AddressText text={edge.label} onInspectAddress={onInspectAddress} /></span> : null}
+          {edge.source ? <span>source: <AddressText text={edge.source} onInspectAddress={onInspectAddress} /></span> : null}
+          {sourceNode?.address !== undefined && mode === "incoming"
+            ? <AddressControl address={sourceNode.address} subject={`${sourceNode.kind} source object`} onInspectAddress={onInspectAddress} />
+            : null}
+          {targetNode?.address !== undefined && mode === "outgoing"
+            ? <AddressControl address={targetNode.address} subject={`${targetNode.kind} target object`} onInspectAddress={onInspectAddress} />
+            : null}
           {edge.weak ? <span className="machine-v2-badge machine-v2-badge-weak">weak edge</span> : null}
           {edge.ephemeron ? <span className="machine-v2-badge machine-v2-badge-ephemeron">ephemeron edge</span> : null}
         </div>
@@ -228,28 +369,61 @@ export function ObjectPane({
 
   const renderNodeList = (nodes: ObjectGraphNode[]) => <ul className="machine-v2-object-node-list">
     {nodes.map((node) => {
-      const content = <>
-        <div className="machine-v2-node-title">
-          <strong>{node.label}</strong>
-          <span className="machine-v2-badge">{node.kind}</span>
-          {node.address !== undefined ? <code>{formatAddress(node.address)}</code> : null}
-          {node.selected ? <span className="machine-v2-badge machine-v2-badge-selected">selected</span> : null}
-          {node.inspected ? <span className="machine-v2-badge">inspected</span> : null}
-          {node.block && node.blockLive === false
-            ? <span className="machine-v2-badge machine-v2-badge-warn">freed at step {node.freedStep}</span>
-            : null}
-        </div>
-        {node.aliases.length ? <div className="machine-v2-node-aliases">
-          <span className="machine-v2-kicker">aliases</span>
-          {node.aliases.map((alias) => <span className="machine-v2-alias-chip" key={alias.id} title={`${alias.source}`}>
-            {alias.label} <span className="machine-v2-muted">· {alias.source}</span>
-          </span>)}
-        </div> : null}
-      </>;
+      if (!onInspectAddress) {
+        const content = <>
+          <div className="machine-v2-node-title">
+            <strong>{node.label}</strong>
+            <span className="machine-v2-badge">{node.kind}</span>
+            {node.address !== undefined ? <code>{formatAddress(node.address)}</code> : null}
+            {node.selected ? <span className="machine-v2-badge machine-v2-badge-selected">selected</span> : null}
+            {node.inspected ? <span className="machine-v2-badge">inspected</span> : null}
+            {node.block && node.blockLive === false
+              ? <span className="machine-v2-badge machine-v2-badge-warn">freed at step {node.freedStep}</span>
+              : null}
+          </div>
+          {node.aliases.length ? <div className="machine-v2-node-aliases">
+            <span className="machine-v2-kicker">aliases</span>
+            {node.aliases.map((alias) => <span className="machine-v2-alias-chip" key={alias.id} title={`${alias.source}`}>
+              {alias.label} <span className="machine-v2-muted">· {alias.source}</span>
+            </span>)}
+          </div> : null}
+        </>;
+        return <li className={`machine-v2-object-node ${node.selected ? "machine-v2-object-node-selected" : ""}`} key={node.id}>
+          {onSelectObject
+            ? <button type="button" className="machine-v2-node-select" onClick={() => selectNode(node)} aria-pressed={node.selected}>{content}</button>
+            : <div className="machine-v2-node-select">{content}</div>}
+        </li>;
+      }
       return <li className={`machine-v2-object-node ${node.selected ? "machine-v2-object-node-selected" : ""}`} key={node.id}>
-        {onSelectObject
-          ? <button type="button" className="machine-v2-node-select" onClick={() => selectNode(node)} aria-pressed={node.selected}>{content}</button>
-          : <div className="machine-v2-node-select">{content}</div>}
+        <div className="machine-v2-node-select">
+          <div className="machine-v2-node-title">
+            <SelectableAddressText
+              text={node.label}
+              subject={`${node.kind} object`}
+              onInspectAddress={onInspectAddress}
+              onSelect={onSelectObject ? () => selectNode(node) : undefined}
+              selectTitle={`Select ${node.label}`}
+              pressed={node.selected}
+              strong
+            />
+            <span className="machine-v2-badge">{node.kind}</span>
+            {node.address !== undefined
+              ? <AddressControl address={node.address} subject={`${node.kind} object`} onInspectAddress={onInspectAddress} />
+              : null}
+            {node.selected ? <span className="machine-v2-badge machine-v2-badge-selected">selected</span> : null}
+            {node.inspected ? <span className="machine-v2-badge">inspected</span> : null}
+            {node.block && node.blockLive === false
+              ? <span className="machine-v2-badge machine-v2-badge-warn">freed at step {node.freedStep}</span>
+              : null}
+          </div>
+          {node.aliases.length ? <div className="machine-v2-node-aliases">
+            <span className="machine-v2-kicker">aliases</span>
+            {node.aliases.map((alias) => <span className="machine-v2-alias-chip" key={alias.id} title={`${alias.source}`}>
+              <AddressText text={alias.label} onInspectAddress={onInspectAddress} />
+              <span className="machine-v2-muted">· <AddressText text={alias.source} onInspectAddress={onInspectAddress} /></span>
+            </span>)}
+          </div> : null}
+        </div>
       </li>;
     })}
   </ul>;
@@ -262,8 +436,24 @@ export function ObjectPane({
         {inspection && <code className="machine-v2-object-id">{inspection.objectId}</code>}
       </div>
       <div className="machine-v2-pane-actions">
-        {inspection && onRequestOutgoing && <button type="button" className="machine-v2-button" onClick={() => onRequestOutgoing(selectedTarget!)}>Load outgoing</button>}
-        {inspection && onRequestIncoming && <button type="button" className="machine-v2-button" onClick={() => onRequestIncoming(selectedTarget!)}>Load incoming</button>}
+        {inspection && (onRequestOutgoing || !graph.outgoingAvailable) && <button
+          type="button"
+          className="machine-v2-button"
+          onClick={() => onRequestOutgoing?.(selectedTarget!)}
+          disabled={!onRequestOutgoing}
+          title={onRequestOutgoing
+            ? "Request outgoing references for the selected object"
+            : "Load outgoing unavailable — no outgoing request callback was supplied."}
+        >Load outgoing</button>}
+        {inspection && (onRequestIncoming || !graph.incomingAvailable) && <button
+          type="button"
+          className="machine-v2-button"
+          onClick={() => onRequestIncoming?.(selectedTarget!)}
+          disabled={!onRequestIncoming}
+          title={onRequestIncoming
+            ? "Request incoming references for the selected object"
+            : "Load incoming unavailable — no incoming request callback was supplied."}
+        >Load incoming</button>}
         {onOpenCImplementation && <button type="button" className="machine-v2-button" onClick={onOpenCImplementation}>C implementation</button>}
         {onReturnToExecution && <button type="button" className="machine-v2-button" onClick={onReturnToExecution}>Return to execution</button>}
       </div>
@@ -277,7 +467,7 @@ export function ObjectPane({
           {selectedObjectId ? <p className="machine-v2-muted">Selected object: {selectedObjectId}</p> : null}
         </div>
         {selectedObjectId && graph.warnings.length ? <div className="machine-v2-notice" role="status">
-          {graph.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+          {graph.warnings.map((warning) => <p key={warning}><AddressText text={warning} onInspectAddress={onInspectAddress} /></p>)}
         </div> : null}
         {graph.nodes.length > 0 && <section className="machine-v2-section">
           <div className="machine-v2-section-head">
@@ -288,10 +478,10 @@ export function ObjectPane({
         </section>}
       </> : <>
         {visibleWarnings.length > 0 && <div className="machine-v2-notice machine-v2-notice-warn" role="status">
-          {visibleWarnings.map((warning) => <p key={warning}>{warning}</p>)}
+          {visibleWarnings.map((warning) => <p key={warning}><AddressText text={warning} onInspectAddress={onInspectAddress} /></p>)}
         </div>}
         {inspection.truncated && <div className="machine-v2-notice machine-v2-notice-warn" role="status">
-          Partial inspection — object contents or references are truncated; missing entries are not absent entries.
+          Partial inspection — object contents or references are truncated; missing entries are not absent entries. The worker scan limit was reached; this pane cannot request additional entries or references from the worker.
         </div>}
         {blockAssist && blockAssist.live === false && <div className="machine-v2-notice machine-v2-notice-warn" role="status">
           Allocation block was freed{blockAssist.freedStep !== undefined ? ` at step ${blockAssist.freedStep}` : ""}; displayed contents are historical and must not be attributed to a newer live block at this address.
@@ -299,16 +489,16 @@ export function ObjectPane({
 
         <section className="machine-v2-section machine-v2-object-identity">
           <div className="machine-v2-section-head">
-            <h3>{inspection.label || inspection.objectId}</h3>
-            <code>{formatAddress(inspection.address)}</code>
+            <h3><AddressText text={inspection.label || inspection.objectId} subject={`${inspection.kind} object`} onInspectAddress={onInspectAddress} /></h3>
+            <AddressControl address={inspection.address} subject={`${inspection.kind} object`} onInspectAddress={onInspectAddress} />
             <span className="machine-v2-badge">selected object</span>
           </div>
           <dl className="machine-v2-object-meta">
             <div><dt>objectId</dt><dd><code>{inspection.objectId}</code></dd></div>
             <div><dt>kind</dt><dd>{inspection.kind}</dd></div>
-            <div><dt>value</dt><dd><LinkedTypedValue value={inspection.value} onSelectObject={onSelectObject} /></dd></div>
+            <div><dt>value</dt><dd><LinkedTypedValue value={inspection.value} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} /></dd></div>
             {blockAssist ? <div><dt>allocation</dt><dd>
-              <code>{formatAddress(blockAssist.block.address)}</code> · {blockAssist.block.size} B · born step {blockAssist.block.born}
+              <AddressControl address={blockAssist.block.address} subject="allocation block" onInspectAddress={onInspectAddress} /> · {blockAssist.block.size} B · born step {blockAssist.block.born}
               {blockAssist.live ? " · live" : ` · freed step ${blockAssist.freedStep ?? blockAssist.block.freed}`}
               {blockAssist.block.id ? ` · ${blockAssist.block.id}` : ""}
             </dd></div> : <div><dt>allocation</dt><dd className="machine-v2-muted">unavailable</dd></div>}
@@ -329,10 +519,12 @@ export function ObjectPane({
             {rootPathView.steps.map((step, index) => <li key={`${step.objectId}-${index}`}>
               <span className="machine-v2-root-step-index">{index + 1}</span>
               <span className={`machine-v2-badge machine-v2-relation-${step.relationship}`}>{relationLabel(step.relationship)}</span>
-              <strong>{step.label || step.objectId}</strong>
+              <SelectableAddressText text={step.label || step.objectId} subject={`${step.kind} object`} onInspectAddress={onInspectAddress} strong />
               {step.kind ? <span className="machine-v2-muted">{step.kind}</span> : null}
-              {step.address !== undefined ? <code>{formatAddress(step.address)}</code> : null}
-              {step.source ? <span className="machine-v2-muted">via {step.source}</span> : null}
+              {step.address !== undefined
+                ? <AddressControl address={step.address} subject={`${step.kind} object`} onInspectAddress={onInspectAddress} />
+                : null}
+              {step.source ? <span className="machine-v2-muted">via <AddressText text={step.source} onInspectAddress={onInspectAddress} /></span> : null}
             </li>)}
           </ol> : <p className="machine-v2-empty" role="status">{rootPathView.label}</p>}
         </section>
@@ -345,8 +537,8 @@ export function ObjectPane({
           {selectedNode?.aliases.length ? <ul className="machine-v2-alias-list">
             {selectedNode.aliases.map((alias) => <li key={alias.id}>
               <span className="machine-v2-badge machine-v2-badge-relation">{relationLabel(alias.relationship)}</span>
-              <strong>{alias.label}</strong>
-              <span className="machine-v2-muted">from {alias.source}</span>
+              <SelectableAddressText text={alias.label} onInspectAddress={onInspectAddress} strong />
+              <span className="machine-v2-muted">from <AddressText text={alias.source} onInspectAddress={onInspectAddress} /></span>
             </li>)}
           </ul> : <p className="machine-v2-empty" role="status">No register aliases for this object in the selected frame.</p>}
         </section>
@@ -372,9 +564,21 @@ export function ObjectPane({
               <span className="machine-v2-muted">strength is edge-specific</span>
             </div>
             {!graph.outgoingAvailable
-              ? <p className="machine-v2-empty" role="status">Outgoing references unavailable for this inspection.</p>
+              ? <p className="machine-v2-empty" role="status">
+                Outgoing references unavailable for this inspection. {onRequestOutgoing
+                  ? "Use Load outgoing to request them."
+                  : "Loading outgoing references is unavailable because no request callback was supplied."}
+              </p>
               : outgoingEdges.length
-                ? <ul className="machine-v2-edge-list">{outgoingEdges.map((edge) => renderEdge(edge, "outgoing"))}</ul>
+                ? <>
+                  <ul className="machine-v2-edge-list">{outgoingEdges.slice(0, outgoingLimit).map((edge) => renderEdge(edge, "outgoing"))}</ul>
+                  {outgoingEdges.length > outgoingLimit && <button
+                    type="button"
+                    className="machine-v2-button machine-v2-show-more"
+                    onClick={() => setOutgoingLimit((limit) => Math.min(outgoingEdges.length, limit + EDGE_STEP))}
+                    title={`Show more supplied outgoing references (${outgoingEdges.length} total)`}
+                  >Show more outgoing ({Math.min(outgoingLimit, outgoingEdges.length)} of {outgoingEdges.length})</button>}
+                </>
                 : <p className="machine-v2-empty" role="status">No outgoing references recorded.</p>}
           </div>}
           {(direction === "neighborhood" || direction === "incoming") && <div className="machine-v2-reference-group">
@@ -383,9 +587,21 @@ export function ObjectPane({
               <span className="machine-v2-muted">incoming navigation</span>
             </div>
             {!graph.incomingAvailable
-              ? <p className="machine-v2-empty" role="status">Incoming references unavailable — not supplied by this inspection.</p>
+              ? <p className="machine-v2-empty" role="status">
+                Incoming references unavailable — not supplied by this inspection. {onRequestIncoming
+                  ? "Use Load incoming to request them."
+                  : "Loading incoming references is unavailable because no request callback was supplied."}
+              </p>
               : incomingEdges.length
-                ? <ul className="machine-v2-edge-list">{incomingEdges.map((edge) => renderEdge(edge, "incoming"))}</ul>
+                ? <>
+                  <ul className="machine-v2-edge-list">{incomingEdges.slice(0, incomingLimit).map((edge) => renderEdge(edge, "incoming"))}</ul>
+                  {incomingEdges.length > incomingLimit && <button
+                    type="button"
+                    className="machine-v2-button machine-v2-show-more"
+                    onClick={() => setIncomingLimit((limit) => Math.min(incomingEdges.length, limit + EDGE_STEP))}
+                    title={`Show more supplied incoming references (${incomingEdges.length} total)`}
+                  >Show more incoming ({Math.min(incomingLimit, incomingEdges.length)} of {incomingEdges.length})</button>}
+                </>
                 : <p className="machine-v2-empty" role="status">No incoming references recorded.</p>}
           </div>}
         </section>
@@ -396,7 +612,15 @@ export function ObjectPane({
             <span className="machine-v2-muted">one node per identity · {graph.nodes.length} total</span>
           </div>
           {graph.nodes.length
-            ? renderNodeList(graph.nodes)
+            ? <>
+              {renderNodeList(graph.nodes.slice(0, nodeLimit))}
+              {graph.nodes.length > nodeLimit && <button
+                type="button"
+                className="machine-v2-button machine-v2-show-more"
+                onClick={() => setNodeLimit((limit) => Math.min(graph.nodes.length, limit + NODE_STEP))}
+                title={`Show more supplied neighborhood objects (${graph.nodes.length} total)`}
+              >Show more objects ({Math.min(nodeLimit, graph.nodes.length)} of {graph.nodes.length})</button>}
+            </>
             : <p className="machine-v2-empty" role="status">No objects are present in the supplied reference neighborhood.</p>}
           <p className="machine-v2-footnote">
             Weak and ephemeron edges do not by themselves retain an object. Only an explicitly supplied retaining path is shown as verified; absence of one is not proof of unreachability.
@@ -416,9 +640,9 @@ export function ObjectPane({
               ? <ul className="machine-v2-object-change-list">
                 {relevantChanges.map((change, index) => <li className="machine-v2-object-change-row machine-v2-change-write" key={`${change.id}-${index}`}>
                   <span className="machine-v2-badge machine-v2-change-kind">{changeKindLabel(change.kind)}</span>
-                  <span>{change.label}</span>
+                  <span><AddressText text={change.label} onInspectAddress={onInspectAddress} /></span>
                   {change.field !== undefined ? <span className="machine-v2-muted">field {change.field}</span> : null}
-                  <strong>{formatChangeArrow(change)}</strong>
+                  <strong><AddressText text={formatChangeArrow(change)} onInspectAddress={onInspectAddress} /></strong>
                 </li>)}
               </ul>
               : <p className="machine-v2-empty" role="status">No observed change to this object on the last step.</p>}
@@ -448,16 +672,16 @@ export function ObjectPane({
               ? <p className="machine-v2-empty" role="status">No entries were recorded for this object.</p>
               : storageView === "logical"
                 ? <ul className="machine-v2-entry-list">
-                  {inspection.entries.map((entry, index) => {
+                  {inspection.entries.slice(0, entryLimit).map((entry, index) => {
                     const changed = changedEntries.has(index);
                     const evidenceForEntry = evidenceByEntry.get(index);
                     return <li className={`machine-v2-entry-row ${changed ? "machine-v2-entry-changed" : ""}`} key={`logical-${index}-${formatObservedValue(entry.key)}`}>
                       <div className="machine-v2-entry-key">
-                        <LinkedTypedValue value={entry.key} onSelectObject={onSelectObject} />
+                        <LinkedTypedValue value={entry.key} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
                       </div>
                       <span className="machine-v2-entry-arrow" aria-hidden="true">→</span>
                       <div className="machine-v2-entry-value">
-                        <LinkedTypedValue value={entry.value} onSelectObject={onSelectObject} />
+                        <LinkedTypedValue value={entry.value} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
                       </div>
                       <div className="machine-v2-entry-badges">
                         {changed ? <span className="machine-v2-badge machine-v2-badge-observed-write">changed on last step</span> : null}
@@ -480,7 +704,7 @@ export function ObjectPane({
                       </tr>
                     </thead>
                     <tbody>
-                      {inspection.entries.map((entry, index) => {
+                      {inspection.entries.slice(0, entryLimit).map((entry, index) => {
                         const changed = changedEntries.has(index);
                         const evidenceForEntry = evidenceByEntry.get(index);
                         const collision = entry.mainPosition !== undefined
@@ -495,8 +719,8 @@ export function ObjectPane({
                           <td>{entry.storage ?? "unspecified"}</td>
                           <td>{entry.nodeIndex !== undefined ? `node #${entry.nodeIndex}` : entry.storage === "array" ? "array" : "—"}</td>
                           <td>{entry.mainPosition !== undefined ? `#${entry.mainPosition}` : "—"}</td>
-                          <td><LinkedTypedValue value={entry.key} onSelectObject={onSelectObject} /></td>
-                          <td><LinkedTypedValue value={entry.value} onSelectObject={onSelectObject} /></td>
+                          <td><LinkedTypedValue value={entry.key} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} /></td>
+                          <td><LinkedTypedValue value={entry.value} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} /></td>
                           <td>
                             {collision ? <span className="machine-v2-badge machine-v2-badge-collision">collision: stored #{entry.nodeIndex} ≠ main #{entry.mainPosition}</span>
                               : entry.mainPosition !== undefined && entry.nodeIndex !== undefined
@@ -510,6 +734,12 @@ export function ObjectPane({
                     </tbody>
                   </table>
                 </div>}
+          {Array.isArray(inspection.entries) && inspection.entries.length > entryLimit && <button
+            type="button"
+            className="machine-v2-button machine-v2-show-more"
+            onClick={() => setEntryLimit((limit) => Math.min(inspection.entries!.length, limit + ENTRY_STEP))}
+            title={`Show more supplied entries (${inspection.entries.length} total)`}
+          >Show more entries ({Math.min(entryLimit, inspection.entries.length)} of {inspection.entries.length})</button>}
         </section>
 
         <section className="machine-v2-section">
@@ -522,8 +752,8 @@ export function ObjectPane({
               <span className={`machine-v2-badge machine-v2-badge-${item.kind === "collision" ? "collision" : item.kind === "main-position" ? "mainpos" : item.kind === "displacement" ? "displacement" : "resize"}`}>
                 {item.kind.replace("-", " ")}
               </span>
-              <strong>{item.label}</strong>
-              <span>{item.detail}</span>
+              <strong><AddressText text={item.label} onInspectAddress={onInspectAddress} /></strong>
+              <span><AddressText text={item.detail} onInspectAddress={onInspectAddress} /></span>
             </li>)}
           </ul> : <p className="machine-v2-empty" role="status">No main-position, collision, displacement or resize evidence was supplied for this object.</p>}
         </section>

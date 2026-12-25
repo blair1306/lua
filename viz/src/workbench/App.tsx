@@ -17,7 +17,7 @@ import { describeInstruction } from "../engine/opcodeGuide";
 import { buildMacroExpansion, buildSymbolIndex, buildSymbolPreview, type MacroExpansion, type SymbolPreview } from "../engine/cSource";
 import { decodeSourceBundle } from "../engine/sourceBundle";
 import { decodeWorkbenchHash, encodeWorkbenchHash } from "../engine/urlState";
-import type { AbiLayout, LuaBlock, LuaConsoleLine, LuaGcListPage, LuaGcObject, LuaGcSnapshot, LuaObjectInspection, LuaProto, LuaSnapshot, LuaStringInspection, LuaSymbolicTrace, LuaTableInspection, LuaThreadInfo, LuaTrace, LuaTransition, LuaValueEntry, LuaWatch, WorkerResponse } from "../worker/protocol";
+import type { AbiLayout, LuaBlock, LuaChange, LuaConsoleLine, LuaGcListPage, LuaGcObject, LuaGcSnapshot, LuaHistoryEntry, LuaHistoryPage, LuaObjectInspection, LuaProto, LuaSnapshot, LuaStringInspection, LuaSymbolicTrace, LuaTableInspection, LuaThreadInfo, LuaTrace, LuaTransition, LuaValueEntry, LuaWatch, WorkerResponse } from "../worker/protocol";
 import { PaneHeader, TValueReadout, InspectorValue, TableInspector, StringInspector, TableReadout, NodeReadout, formatBytes, GcObjectLink, AllocationStructReadout } from "./Inspectors";
 import { allocationKind } from "./kinds";
 import { HeapCanvas } from "./HeapCanvas";
@@ -33,7 +33,8 @@ import { MachineWorkspace, type WorkspaceAreaKey } from "./MachineWorkspace";
 import { OperationPane } from "./OperationPane";
 import { ObjectPane } from "./ObjectPane";
 import { ChangesPane, type ChangesTab } from "./ChangesPane";
-import { eventRowKey, groupChangesForTransition, watchKey, watchMatches, type WatchEntry } from "../engine/machineModel";
+import { eventRowKey, filterEvents, groupChangesByTransition, groupChangesForTransition, resolveWatchEntryStatus, watchKey, watchMatches, type DataAvailability, type WatchEntry, type WatchOutcome } from "../engine/machineModel";
+import { persistWatchIntent, resolveMachineWatch } from "../engine/watchTargets";
 import { GuidePane } from "./GuidePane";
 import { BytecodePane } from "./BytecodePane";
 import { buildInstructionConcepts } from "../engine/walkthrough";
@@ -51,6 +52,7 @@ import {
   type Bookmark,
   type CheckResponse,
   type ImportPlan,
+  type MachineWatch,
   type ReadingNote,
   type ReplayTarget,
   type WorkspaceData,
@@ -62,6 +64,63 @@ b.x = 100
 return a.x`;
 
 type WorkspaceMode = "machine" | "compiler" | "memory" | "gc" | "reference" | "guide" | "map" | "guided" | "workbench";
+
+type HistoryPager = {
+  entries: LuaHistoryEntry[];
+  start: number;
+  total: number;
+  earliestStep?: number;
+  latestStep?: number;
+  unavailable?: string;
+  loaded: boolean;
+  loading: boolean;
+  pagedOlder?: boolean;
+};
+
+const HISTORY_PAGE = 40;
+const emptyHistoryPager = (): HistoryPager => ({ entries: [], start: 0, total: 0, loaded: false, loading: false });
+
+function historyEntryKey(scope: "changes" | "events", entry: LuaHistoryEntry): string {
+  return scope === "changes"
+    ? entry.change?.id ?? `${entry.transitionId ?? "no-transition"}:${entry.step}:${entry.change?.label ?? ""}`
+    : eventRowKey(entry);
+}
+
+function historyKindQuery(kind?: string): string | undefined {
+  const normalized = kind?.trim().toLowerCase() ?? "";
+  if (!normalized || normalized === "all") return undefined;
+  return normalized.includes(".") ? normalized.slice(normalized.lastIndexOf(".") + 1) : normalized;
+}
+
+function historyKindCorrection(kind?: string): string | undefined {
+  const normalized = kind?.trim().toLowerCase();
+  return normalized === "alloc.alloc" ? "realloc" : normalized === "alloc.free" ? "sweep-free" : undefined;
+}
+
+function historySubjectQuery(subject?: string): string | number | undefined {
+  const trimmed = subject?.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  const hex = trimmed.replace(/^@/, "");
+  if (/^0x[0-9a-f]+$/i.test(hex)) return Number.parseInt(hex.slice(2), 16);
+  return trimmed;
+}
+
+function applyHistoryUnavailable(availability: DataAvailability, unavailable?: string): DataAvailability {
+  if (!unavailable) return availability;
+  const text = unavailable.toLowerCase();
+  if (text.includes("evicted")) {
+    availability.partial = true;
+    availability.gap = unavailable;
+  } else if (text.includes("gap")) {
+    availability.gap = unavailable;
+  } else if (text.includes("offset is beyond") && !availability.total) {
+    availability.unavailable = unavailable;
+  } else {
+    availability.detail = unavailable;
+  }
+  return availability;
+}
 
 const sourcePriority = ["lua.h", "luaconf.h", "lobject.h", "lstate.h", "lopcodes.h", "lvm.c", "ldo.c", "ldebug.c", "lapi.c", "lfunc.c", "lgc.c", "ltable.h", "ltable.c", "lstring.c", "ltm.c", "llex.c", "lparser.c", "lcode.c", "lmathlib.c", "lstrlib.c"];
 const LUA_REGISTRYINDEX = -1073742823;
@@ -226,6 +285,13 @@ function App() {
   const [transition, setTransition] = useState<LuaTransition>();
   const [transitions, setTransitions] = useState<LuaTransition[]>([]);
   const [historyRange, setHistoryRange] = useState<{ earliestStep: number; latestStep: number; changes: number; events: number }>();
+  const [changePager, setChangePager] = useState<HistoryPager>(emptyHistoryPager);
+  const [eventBasePager, setEventBasePager] = useState<HistoryPager>(emptyHistoryPager);
+  const [eventFilterPager, setEventFilterPager] = useState<HistoryPager>(emptyHistoryPager);
+  const [eventKindFilter, setEventKindFilter] = useState("");
+  const [eventSubjectFilter, setEventSubjectFilter] = useState("");
+  const [changeSeekStatus, setChangeSeekStatus] = useState<string>();
+  const [historyTicket, setHistoryTicket] = useState(0);
   const [objectTarget, setObjectTarget] = useState<{ address?: number; objectId?: string }>();
   const [selectedObject, setSelectedObject] = useState<LuaObjectInspection>();
   const [objectError, setObjectError] = useState<string>();
@@ -238,9 +304,13 @@ function App() {
   const [narrowWorkspaceTab, setNarrowWorkspaceTab] = useState<WorkspaceAreaKey>("operation");
   const [busyWatchId, setBusyWatchId] = useState<string>();
   const [watches, setWatches] = useState<LuaWatch[]>([]);
-  const [watchOutcome, setWatchOutcome] = useState<{ outcome: string; change?: import("../worker/protocol").LuaChange }>();
+  const [watchOutcome, setWatchOutcome] = useState<{ outcome: WatchOutcome; reason?: string; change?: LuaChange; step?: number; watchId?: string }>();
+  const [machineWatches, setMachineWatches] = useState<MachineWatch[]>([]);
   const objectRequestRef = useRef(0);
   const watchRequestRef = useRef(0);
+  const watchIdRef = useRef<string>();
+  const watchIntentRef = useRef(new Map<string, string>());
+  const localWatchIntentsRef = useRef(new Set<string>());
   const [symbolQuery, setSymbolQuery] = useState("");
   const [hoveredField, setHoveredField] = useState<{ offset: number; width: number; label: string }>();
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("machine");
@@ -292,6 +362,151 @@ function App() {
   const pendingSeekRef = useRef(0);
   const immediateLoadedCodeRef = useRef<string>();
   const microTargetRef = useRef(0);
+  const historyEpochRef = useRef(0);
+  const historySeqRef = useRef(0);
+  const historyWaitersRef = useRef(new Map<number, { resolve: (page: LuaHistoryPage | null) => void; epoch: number; loadGeneration: number }>());
+  const changeHistoryTokenRef = useRef(0);
+  const eventBaseHistoryTokenRef = useRef(0);
+  const eventFilterHistoryTokenRef = useRef(0);
+  const pendingChangeSeekRef = useRef<{ changeId: string; transitionId?: string; step: number; label: string }>();
+  const hasEventFilters = Boolean(eventKindFilter.trim() || eventSubjectFilter.trim());
+
+  const invalidateHistory = (clearPending = true) => {
+    historyEpochRef.current++;
+    for (const waiter of historyWaitersRef.current.values()) waiter.resolve(null);
+    historyWaitersRef.current.clear();
+    changeHistoryTokenRef.current++;
+    eventBaseHistoryTokenRef.current++;
+    eventFilterHistoryTokenRef.current++;
+    setChangePager(emptyHistoryPager());
+    setEventBasePager(emptyHistoryPager());
+    setEventFilterPager(emptyHistoryPager());
+    setHistoryTicket((value) => value + 1);
+    if (clearPending) {
+      pendingChangeSeekRef.current = undefined;
+      setChangeSeekStatus(undefined);
+    }
+  };
+
+  const queryHistoryPage = (scope: "changes" | "events", params: {
+    offset: number; limit: number; kind?: string; subject?: string | number;
+  }, epoch: number) => new Promise<LuaHistoryPage | null>((resolve) => {
+    const worker = workerRef.current;
+    if (!worker) {
+      resolve(null);
+      return;
+    }
+    const requestId = ++historySeqRef.current;
+    const loadGeneration = workerLoadGenerationRef.current;
+    historyWaitersRef.current.set(requestId, { resolve, epoch, loadGeneration });
+    worker.postMessage({
+      type: "QUERY_HISTORY",
+      requestId,
+      scope,
+      offset: Math.max(0, Math.trunc(params.offset)),
+      limit: Math.max(1, Math.min(128, Math.trunc(params.limit))),
+      ...(params.kind ? { kind: params.kind } : {}),
+      ...(params.subject !== undefined ? { subject: params.subject } : {}),
+    });
+  });
+
+  const fetchHistoryPage = async (scope: "changes" | "events", offset: number, limit: number, epoch: number, kind?: string, subject?: string) => {
+    const workerKind = scope === "events" ? historyKindQuery(kind) : undefined;
+    const correctionKind = scope === "events" ? historyKindCorrection(kind) : undefined;
+    const workerSubject = scope === "events" ? historySubjectQuery(subject) : undefined;
+    const pagePromise = queryHistoryPage(scope, { offset, limit, kind: workerKind, subject: workerSubject }, epoch);
+    const correctionPromise = correctionKind
+      ? queryHistoryPage(scope, { offset: 0, limit: 1, kind: correctionKind, subject: workerSubject }, epoch)
+      : Promise.resolve(undefined);
+    const [page, correction] = await Promise.all([pagePromise, correctionPromise]);
+    if (!page || epoch !== historyEpochRef.current) return null;
+    if (correctionKind && !correction) return null;
+    if (correction) return { ...page, rawTotal: page.total, total: Math.max(0, page.total - correction.total) };
+    return { ...page, rawTotal: page.total };
+  };
+
+  const loadHistoryLatest = async (
+    scope: "changes" | "events",
+    kind: string | undefined,
+    subject: string | undefined,
+    epoch: number,
+    tokenRef: { current: number },
+    apply: (updater: (previous: HistoryPager) => HistoryPager) => void,
+  ) => {
+    const token = ++tokenRef.current;
+    const first = await fetchHistoryPage(scope, 0, HISTORY_PAGE, epoch, kind, subject);
+    if (!first || epoch !== historyEpochRef.current || token !== tokenRef.current) return;
+    const rawTotal = first.rawTotal;
+    const offset = Math.max(0, rawTotal - HISTORY_PAGE);
+    const tail = rawTotal > HISTORY_PAGE
+      ? await fetchHistoryPage(scope, offset, HISTORY_PAGE, epoch, kind, subject)
+      : first;
+    if (!tail || epoch !== historyEpochRef.current || token !== tokenRef.current) return;
+    apply((previous) => {
+      if (!previous.loaded || !previous.pagedOlder) {
+        return {
+          entries: tail.entries,
+          start: tail.offset,
+          total: tail.total,
+          earliestStep: tail.earliestStep,
+          latestStep: tail.latestStep,
+          unavailable: tail.unavailable,
+          loaded: true,
+          loading: false,
+          pagedOlder: false,
+        };
+      }
+      const tailKeys = new Set(tail.entries.map((entry) => historyEntryKey(scope, entry)));
+      const firstStep = tail.entries[0]?.step ?? Infinity;
+      const older = previous.entries.filter((entry) =>
+        !tailKeys.has(historyEntryKey(scope, entry)) && (entry.step ?? 0) <= firstStep);
+      return {
+        entries: [...older, ...tail.entries],
+        start: Math.min(previous.start, tail.offset),
+        total: tail.total,
+        earliestStep: tail.earliestStep,
+        latestStep: tail.latestStep,
+        unavailable: tail.unavailable,
+        loaded: true,
+        loading: false,
+        pagedOlder: true,
+      };
+    });
+  };
+
+  const loadHistoryOlder = async (
+    scope: "changes" | "events",
+    kind: string | undefined,
+    subject: string | undefined,
+    epoch: number,
+    tokenRef: { current: number },
+    pager: HistoryPager,
+    apply: (updater: (previous: HistoryPager) => HistoryPager) => void,
+  ) => {
+    if (!pager.loaded || pager.start <= 0 || pager.loading) return;
+    const token = ++tokenRef.current;
+    const offset = Math.max(0, pager.start - HISTORY_PAGE);
+    const limit = Math.min(HISTORY_PAGE, pager.start - offset);
+    apply((previous) => ({ ...previous, loading: true }));
+    const page = await fetchHistoryPage(scope, offset, limit, epoch, kind, subject);
+    if (!page || epoch !== historyEpochRef.current || token !== tokenRef.current) return;
+    apply((previous) => {
+      if (!previous.loaded) return previous;
+      const existingKeys = new Set(previous.entries.map((entry) => historyEntryKey(scope, entry)));
+      const older = page.entries.filter((entry) => !existingKeys.has(historyEntryKey(scope, entry)));
+      return {
+        ...previous,
+        entries: [...older, ...previous.entries],
+        start: page.offset,
+        total: page.total,
+        earliestStep: page.earliestStep,
+        latestStep: page.latestStep,
+        unavailable: page.unavailable,
+        loading: false,
+        pagedOlder: true,
+      };
+    });
+  };
   const source = sources[sourceName] ?? (Object.keys(sources).length ? "Source file not bundled." : "Loading bundled C sources…");
   const lines = useMemo(() => source.split("\n"), [source]);
   const sourceNames = useMemo(() => {
@@ -522,6 +737,8 @@ function App() {
     setSelectedObject(undefined);
     setObjectError(undefined);
     setWatches([]);
+    watchIntentRef.current.clear();
+    localWatchIntentsRef.current.clear();
     setWatchOutcome(undefined);
     setBusyWatchId(undefined);
     setSelectedTransitionId(undefined);
@@ -534,6 +751,7 @@ function App() {
     setLessonPending(false);
     pendingStopRef.current = undefined;
     stopRequestRef.current++;
+    invalidateHistory();
     immediateLoadedCodeRef.current = workerRef.current ? nextCode : undefined;
     workerRef.current?.postMessage({ type: "LOAD", code: nextCode });
   };
@@ -669,6 +887,7 @@ function App() {
       return;
     }
     setLessonError(undefined);
+    invalidateHistory();
     workerRef.current?.postMessage({ type: "SEEK", step: addStep });
     setMessage(`Reversed to the ADD boundary at step ${addStep}`);
   };
@@ -692,12 +911,14 @@ function App() {
   };
   const stepForward = (direction: 1 | -1 = 1) => {
     if (compileDiagnostic) return;
+    if (direction < 0) invalidateHistory();
     workerRef.current?.postMessage({ type: "STEP", direction });
   };
   const stepMicro = (delta: 1 | -1 = 1) => {
     if (compileDiagnostic) return;
     const target = microTargetRef.current + delta;
     if (target < 0) return;
+    invalidateHistory();
     microTargetRef.current = target;
     setMicroTarget(target);
     workerRef.current?.postMessage({ type: "MICRO_SEEK", target });
@@ -706,6 +927,7 @@ function App() {
     if (compileDiagnostic || sharedLinkPreview || !engineReady) return;
     if (direction > 0 && snapshot?.status !== 1) return;
     if (direction < 0 && step === 0 && stepUnit !== "gc") return;
+    if (direction < 0 && stepUnit !== "instruction" && stepUnit !== "micro") invalidateHistory();
     if (stepUnit === "instruction") stepForward(direction);
     else if (stepUnit === "line") workerRef.current?.postMessage({ type: "NEXT_LINE", direction });
     else if (stepUnit === "gc") workerRef.current?.postMessage({ type: "GC_STEP", direction });
@@ -738,11 +960,15 @@ function App() {
     setObjectError(undefined);
     setWatchOutcome(undefined);
     setWatches([]);
+    setMachineWatches([]);
+    watchIntentRef.current.clear();
+    localWatchIntentsRef.current.clear();
     setBusyWatchId(undefined);
     setSelectedTransitionId(undefined);
     setSelectedChangeId(undefined);
     setSelectedEventKey(undefined);
     setSelectedRegister(undefined);
+    invalidateHistory();
   };
   const applyWorkspaceData = (data: WorkspaceData) => {
     const restoredView: WorkspaceMode = data.view === "workbench"
@@ -787,6 +1013,11 @@ function App() {
     setPendingReplayStep(undefined);
     if (data.machineView?.inspectorTab) setInspectorTab(data.machineView.inspectorTab as ChangesTab);
     if (data.machineView?.narrowWorkspaceTab) setNarrowWorkspaceTab(data.machineView.narrowWorkspaceTab as WorkspaceAreaKey);
+    setWatches([]);
+    watchIntentRef.current.clear();
+    localWatchIntentsRef.current.clear();
+    setMachineWatches(data.machineWatches ? [...data.machineWatches] : []);
+    invalidateHistory();
   };
   const applyWorkspaceDataRef = useRef(applyWorkspaceData);
   applyWorkspaceDataRef.current = applyWorkspaceData;
@@ -881,15 +1112,53 @@ function App() {
         }
         setSnapshot(response.snapshot);
         setInspectedThread(undefined);
+        const pendingChangeSeek = pendingChangeSeekRef.current;
         if (response.transition) {
-          setSelectedTransitionId(undefined);
-          setSelectedChangeId(undefined);
           const nextTransition = response.transition;
+          if (pendingChangeSeek) {
+            pendingChangeSeekRef.current = undefined;
+            const arrivedStep = response.snapshot.step;
+            const arrivedChange = nextTransition.changes?.some((item) => item.id === pendingChangeSeek.changeId);
+            const transitionMatches = !pendingChangeSeek.transitionId || nextTransition.id === pendingChangeSeek.transitionId;
+            if (arrivedChange && transitionMatches && arrivedStep === pendingChangeSeek.step) {
+              setSelectedTransitionId(nextTransition.id);
+              setSelectedChangeId(pendingChangeSeek.changeId);
+              const status = `Go to change arrived at step ${arrivedStep} · change resolved in ${nextTransition.id}.`;
+              setChangeSeekStatus(status);
+              setMessage(`${status} ${pendingChangeSeek.label}`);
+            } else if (arrivedChange && arrivedStep === pendingChangeSeek.step) {
+              setSelectedTransitionId(nextTransition.id);
+              setSelectedChangeId(pendingChangeSeek.changeId);
+              const status = `Go to change arrived at step ${arrivedStep}; change resolved in ${nextTransition.id}, but exact recorded transition ${pendingChangeSeek.transitionId ?? "metadata"} is unavailable.`;
+              setChangeSeekStatus(status);
+              setMessage(status);
+            } else {
+              setSelectedTransitionId(undefined);
+              setSelectedChangeId(undefined);
+              const status = `Go to change arrived at step ${arrivedStep}${arrivedStep !== pendingChangeSeek.step ? ` (requested ${pendingChangeSeek.step})` : ""}; exact change/transition unavailable in the arrived state.`;
+              setChangeSeekStatus(status);
+              setMessage(status);
+            }
+          } else {
+            setChangeSeekStatus(undefined);
+            setSelectedTransitionId(undefined);
+            setSelectedChangeId(undefined);
+          }
           setTransition(nextTransition);
           setTransitions((current) => {
             const withoutSame = current.filter((entry) => entry.id !== nextTransition.id && entry.step < nextTransition.step);
             return [...withoutSame, nextTransition].slice(-300);
           });
+        } else if (pendingChangeSeek) {
+          pendingChangeSeekRef.current = undefined;
+          const arrivedStep = response.snapshot.step;
+          setSelectedTransitionId(undefined);
+          setSelectedChangeId(undefined);
+          const status = `Go to change arrived at step ${arrivedStep}${arrivedStep !== pendingChangeSeek.step ? ` (requested ${pendingChangeSeek.step})` : ""}; no arrived transition is available to resolve the change.`;
+          setChangeSeekStatus(status);
+          setMessage(status);
+        } else {
+          setChangeSeekStatus(undefined);
         }
         if (response.history) setHistoryRange(response.history);
         if (response.object !== undefined) setSelectedObject(response.object ?? undefined);
@@ -1054,6 +1323,11 @@ function App() {
         setRunning(false);
         setMessage(`Lua compile error · previous disassembly retained as stale — ${response.message}`);
       } else if (response.type === "ERROR") {
+        if (response.code === "STALE_LOAD_GENERATION") return;
+        if (response.code === "QUERY_QUEUE_FULL") {
+          setMessage("Worker query queue is busy; retry the inspection after the current operation.");
+          return;
+        }
         setRunning(false);
         setMessage(`Lua error: ${response.message}`);
         setConsoleOpen(true);
@@ -1063,10 +1337,25 @@ function App() {
         setSelectedObject(response.object ?? undefined);
         setObjectError(response.error);
         if (response.object) setObjectTarget({ objectId: response.object.objectId });
+      } else if (response.type === "HISTORY") {
+        const waiter = historyWaitersRef.current.get(response.requestId);
+        if (!waiter) return;
+        historyWaitersRef.current.delete(response.requestId);
+        if (waiter.epoch !== historyEpochRef.current || response.loadGeneration !== waiter.loadGeneration) {
+          waiter.resolve(null);
+          return;
+        }
+        waiter.resolve(response.page);
       } else if (response.type === "WATCH_RESULT") {
         if (response.requestId !== watchRequestRef.current) return;
         setBusyWatchId(undefined);
-        setWatchOutcome({ outcome: response.outcome, change: response.change });
+        setWatchOutcome({
+          outcome: response.outcome,
+          reason: response.reason,
+          change: response.change,
+          step: response.snapshot.step,
+          watchId: watchIdRef.current,
+        });
         if (response.transition) {
           setTransition(response.transition);
           setTransitions((current) => [
@@ -1109,6 +1398,7 @@ function App() {
       return;
     }
     immediateLoadedCodeRef.current = undefined;
+    invalidateHistory();
     const timeout = window.setTimeout(() => {
       setStep(0);
       setMaxStep(0);
@@ -1143,6 +1433,40 @@ function App() {
     }, 150);
     return () => window.clearTimeout(timeout);
   }, [code, engineReady, linkReady, sharedLinkPreview]);
+
+  useEffect(() => {
+    eventFilterHistoryTokenRef.current++;
+    setEventFilterPager(emptyHistoryPager());
+  }, [eventKindFilter, eventSubjectFilter, historyTicket]);
+
+  useEffect(() => {
+    if (!engineReady || compileDiagnostic || sharedLinkPreview || !snapshot || inspectorTab !== "changes") return;
+    const epoch = historyEpochRef.current;
+    const timeout = window.setTimeout(() => {
+      void loadHistoryLatest("changes", undefined, undefined, epoch, changeHistoryTokenRef, setChangePager);
+    }, 140);
+    return () => window.clearTimeout(timeout);
+  }, [engineReady, compileDiagnostic, sharedLinkPreview, inspectorTab, snapshot?.step, snapshot?.status, transition?.id, historyRange?.changes, historyTicket]);
+
+  useEffect(() => {
+    if (!engineReady || compileDiagnostic || sharedLinkPreview || !snapshot || inspectorTab !== "events") return;
+    const epoch = historyEpochRef.current;
+    const timeout = window.setTimeout(() => {
+      void loadHistoryLatest("events", undefined, undefined, epoch, eventBaseHistoryTokenRef, setEventBasePager);
+    }, 140);
+    return () => window.clearTimeout(timeout);
+  }, [engineReady, compileDiagnostic, sharedLinkPreview, inspectorTab, snapshot?.step, snapshot?.status, transition?.id, historyRange?.events, historyTicket]);
+
+  useEffect(() => {
+    if (!engineReady || compileDiagnostic || sharedLinkPreview || !snapshot || inspectorTab !== "events" || !hasEventFilters) return;
+    const epoch = historyEpochRef.current;
+    const kind = eventKindFilter;
+    const subject = eventSubjectFilter;
+    const timeout = window.setTimeout(() => {
+      void loadHistoryLatest("events", kind, subject, epoch, eventFilterHistoryTokenRef, setEventFilterPager);
+    }, 140);
+    return () => window.clearTimeout(timeout);
+  }, [engineReady, compileDiagnostic, sharedLinkPreview, inspectorTab, hasEventFilters, eventKindFilter, eventSubjectFilter, snapshot?.step, snapshot?.status, transition?.id, historyRange?.events, historyTicket]);
 
   useEffect(() => {
     if (!running) return;
@@ -1473,40 +1797,143 @@ function App() {
   const displayedDecoded = displayedTransition?.word !== null && displayedTransition?.word !== undefined
     ? decodeInstruction(displayedTransition.word, opcodeDescriptors)
     : liveDecoded;
-  const allChanges = useMemo(() => transitions.flatMap((entry) => entry.changes), [transitions]);
-  const changeGroups = useMemo(() => transitions
-    .filter((entry) => entry.changes.length)
-    .map((entry, index) => ({ ...groupChangesForTransition(entry), order: index + 1 })), [transitions]);
-  const eventEntries = useMemo(() => traces.map((trace) => ({ step: trace.step, trace })), [traces]);
+  const localChangeEntries = useMemo<LuaHistoryEntry[]>(() => transitions.flatMap((entry) =>
+    entry.changes.map((change) => ({ step: entry.step, transitionId: entry.id, change }))), [transitions]);
+  const mergedChangeEntries = useMemo(() => {
+    const workerEntries = changePager.entries;
+    const workerIds = new Set(workerEntries.map((entry) => entry.change?.id).filter(Boolean));
+    const maxWorkerStep = workerEntries.length
+      ? Math.max(...workerEntries.map((entry) => entry.step ?? 0))
+      : -Infinity;
+    const localSource = changePager.loaded ? localChangeEntries : localChangeEntries.slice(-HISTORY_PAGE);
+    const liveLocal = localSource.filter((entry) =>
+      entry.change && !workerIds.has(entry.change.id) && (entry.step ?? 0) > maxWorkerStep);
+    return [...workerEntries, ...liveLocal].sort((left, right) => (left.step ?? 0) - (right.step ?? 0));
+  }, [changePager.entries, changePager.loaded, localChangeEntries]);
+  const allChanges = useMemo(() => mergedChangeEntries
+    .map((entry) => entry.change)
+    .filter((change): change is LuaChange => Boolean(change)), [mergedChangeEntries]);
+  const changeGroups = useMemo(() => {
+    const localById = new Map(transitions.map((entry) => [entry.id, entry]));
+    return groupChangesByTransition(mergedChangeEntries)
+      .sort((left, right) => (left.step ?? 0) - (right.step ?? 0))
+      .map((group, index) => {
+        const local = group.transitionId ? localById.get(group.transitionId) : undefined;
+        if (local) return { ...group, ...groupChangesForTransition(local), order: index + 1 };
+        return {
+          ...group,
+          transitionKind: undefined,
+          order: index + 1,
+          title: group.step !== null && group.step !== undefined ? `Step ${group.step}` : group.title,
+        };
+      });
+  }, [mergedChangeEntries, transitions]);
+
+  const localEventEntries = useMemo<LuaHistoryEntry[]>(() =>
+    traces.map((trace) => ({ step: trace.step, trace })), [traces]);
+  const eventBaselineEntries = useMemo(() => {
+    const workerEntries = eventBasePager.entries;
+    const workerKeys = new Set(workerEntries.map((entry) => eventRowKey(entry)));
+    const maxWorkerStep = workerEntries.length
+      ? Math.max(...workerEntries.map((entry) => entry.step ?? 0))
+      : -Infinity;
+    const localSource = eventBasePager.loaded ? localEventEntries : localEventEntries.slice(-HISTORY_PAGE);
+    const liveLocal = localSource.filter((entry) =>
+      !workerKeys.has(eventRowKey(entry)) && (entry.step ?? 0) > maxWorkerStep);
+    return [...workerEntries, ...liveLocal].sort((left, right) =>
+      (left.trace?.step ?? 0) - (right.trace?.step ?? 0) || (left.trace?.hook ?? 0) - (right.trace?.hook ?? 0));
+  }, [eventBasePager.entries, eventBasePager.loaded, localEventEntries]);
+  const eventEntries = useMemo(() => {
+    if (!hasEventFilters) return eventBaselineEntries;
+    const baselineKeys = new Set(eventBaselineEntries.map((entry) => eventRowKey(entry)));
+    const extra = eventFilterPager.entries.filter((entry) => !baselineKeys.has(eventRowKey(entry)));
+    return [...eventBaselineEntries, ...extra].sort((left, right) =>
+      (left.trace?.step ?? 0) - (right.trace?.step ?? 0) || (left.trace?.hook ?? 0) - (right.trace?.hook ?? 0));
+  }, [hasEventFilters, eventBaselineEntries, eventFilterPager.entries]);
+
+  const changeAvailability: DataAvailability = changePager.loaded
+    ? applyHistoryUnavailable({
+        earliestStep: changePager.earliestStep ?? historyRange?.earliestStep,
+        latestStep: changePager.latestStep ?? historyRange?.latestStep,
+        total: changePager.total,
+      }, changePager.unavailable)
+    : {
+        earliestStep: historyRange?.earliestStep ?? transitions[0]?.fromStep,
+        latestStep: historyRange?.latestStep ?? transitions.at(-1)?.toStep,
+        total: historyRange?.changes ?? localChangeEntries.length,
+        ...(transitions.length >= 300
+          ? { partial: true, gap: "older changes are outside the retained local window." }
+          : {}),
+      };
+  const eventAvailabilityPage = hasEventFilters && eventFilterPager.loaded ? eventFilterPager : eventBasePager;
+  const eventAvailability: DataAvailability = eventAvailabilityPage.loaded
+    ? applyHistoryUnavailable({
+        earliestStep: eventAvailabilityPage.earliestStep ?? traces[0]?.step,
+        latestStep: eventAvailabilityPage.latestStep ?? traces.at(-1)?.step,
+        total: eventBasePager.loaded ? eventBasePager.total : eventAvailabilityPage.total,
+        ...(hasEventFilters && eventFilterPager.loaded ? { detail: `Filtered events: ${eventFilterPager.total}.` } : {}),
+      }, eventAvailabilityPage.unavailable)
+    : {
+        earliestStep: traces[0]?.step,
+        latestStep: traces.at(-1)?.step,
+        total: traces.length,
+        ...(traceEarliest ? { partial: true } : {}),
+      };
+  const loadOlderChanges = () => {
+    const epoch = historyEpochRef.current;
+    void loadHistoryOlder("changes", undefined, undefined, epoch, changeHistoryTokenRef, changePager, setChangePager);
+  };
+  const loadOlderEvents = () => {
+    const epoch = historyEpochRef.current;
+    if (hasEventFilters) {
+      void loadHistoryOlder("events", eventKindFilter, eventSubjectFilter, epoch, eventFilterHistoryTokenRef, eventFilterPager, setEventFilterPager);
+    } else {
+      void loadHistoryOlder("events", undefined, undefined, epoch, eventBaseHistoryTokenRef, eventBasePager, setEventBasePager);
+    }
+  };
   const allProtoNames = useMemo(() => Object.fromEntries(allProtos.map((item) => [String(item.address), item.name || "main chunk"])), [allProtos]);
   const watchEntries: WatchEntry[] = watches.map((watch) => {
     const id = watchKey(watch);
     const matches = watchMatches(watch, allChanges);
-    const lastChange = watchOutcome?.change && watchMatches(watch, [watchOutcome.change]).length
+    const lastChange = watchOutcome?.change && watchOutcome.watchId === id && watchMatches(watch, [watchOutcome.change]).length
       ? watchOutcome.change
       : matches.at(-1)?.change;
-    const freed = typeof watch.objectAddress === "number" && blocks.some((block) =>
-      block.address === watch.objectAddress && block.freed !== 0);
-    const scopeExited = watch.frameAddress !== undefined && snapshot && snapshot.step > 0
-      && !snapshot.callInfos.some((frame) => frame.address === watch.frameAddress);
-    const status = freed ? "freed" as const : scopeExited ? "scope-exited" as const : "active" as const;
-    return {
-      id,
-      watch,
-      matches,
-      lastChange,
-      status,
-      statusDetail: status === "freed"
-        ? "The watched object was reclaimed; its address may now belong to a different allocation."
-        : status === "scope-exited"
-          ? "The watched frame activation is no longer on the stack."
-          : lastChange ? "Matched the live retained history." : undefined,
-    };
+    const outcome = watchOutcome && watchOutcome.watchId === id
+      ? { outcome: watchOutcome.outcome, reason: watchOutcome.reason, change: watchOutcome.change, step: watchOutcome.step }
+      : undefined;
+    return resolveWatchEntryStatus({ id, watch, matches, lastChange }, {
+      snapshot, proto: liveProto, protos: allProtos, blocks, inspection: selectedObject, outcome,
+    });
   });
+  useEffect(() => {
+    if (workspaceMode !== "machine" || !snapshot || machineWatches.length === 0) return;
+    const context = { snapshot, proto: liveProto, protos: allProtos, inspection: selectedObject, selectedObject: objectTarget, blocks };
+    for (const intent of machineWatches) {
+      if (localWatchIntentsRef.current.has(intent.id)) continue;
+      const resolved = resolveMachineWatch(intent, context);
+      if (!resolved.ok) continue;
+      const id = watchKey(resolved.watch);
+      if (watchIntentRef.current.get(id) === intent.id) continue;
+      watchIntentRef.current.set(id, intent.id);
+      setWatches((current) => current.some((entry) => watchKey(entry) === id) ? current : [...current, resolved.watch]);
+    }
+  }, [workspaceMode, snapshot?.step, snapshot?.status, selectedObject?.objectId, machineWatches]);
   const selectObjectTarget = (target: { objectId?: string; address?: number }) => {
     setObjectError(undefined);
     setSelectedObject(undefined);
     setObjectTarget(target.objectId ? { objectId: target.objectId } : target.address !== undefined ? { address: target.address } : undefined);
+  };
+  const inspectAddress = (address: number) => {
+    const block = blocks.find((item) => address >= item.address && address < item.address + item.size);
+    if (block) {
+      const [kind] = allocationKind(block.tag, block.size, abi);
+      setSelectedBlock(block);
+      navigateMemory({ address: block.address, label: kind, size: block.size });
+      if (address === block.address && ["table", "string", "proto", "function", "upvalue", "thread", "userdata"].includes(kind))
+        selectObjectTarget({ address });
+    } else {
+      navigateMemory({ address, label: "memory address", size: 16 });
+    }
   };
   const inspectSlot = (slotNumber: number) => {
     const slot = snapshot?.stack.find((entry) => entry.slot === slotNumber);
@@ -1523,16 +1950,27 @@ function App() {
     }
   };
   const addWatch = (watch: LuaWatch) => {
-    setWatches((current) => {
-      const id = watchKey(watch);
-      if (current.some((entry) => watchKey(entry) === id)) return current;
-      return [...current, watch];
+    const id = watchKey(watch);
+    setWatches((current) => current.some((entry) => watchKey(entry) === id) ? current : [...current, watch]);
+    const persisted = persistWatchIntent(watch, {
+      snapshot, proto: liveProto, protos: allProtos, inspection: selectedObject,
+      selectedObject: objectTarget, blocks, label: watch.label,
     });
+    if (persisted.ok) {
+      localWatchIntentsRef.current.add(persisted.watch.id);
+      watchIntentRef.current.set(id, persisted.watch.id);
+      setMachineWatches((current) => current.some((entry) => entry.id === persisted.watch.id)
+        ? current
+        : [...current, persisted.watch]);
+    } else {
+      setMessage(`Watch active for this run only · ${persisted.message}`);
+    }
     setInspectorTab("watches");
   };
   const runWatch = (watch: LuaWatch, id: string) => {
     if (!engineReady || compileDiagnostic || sharedLinkPreview) return;
     const requestId = ++watchRequestRef.current;
+    watchIdRef.current = id;
     setBusyWatchId(id);
     setWatchOutcome(undefined);
     setMessage(`Running until ${watch.label || watch.local || watch.kind} changes…`);
@@ -1553,6 +1991,7 @@ function App() {
     setSelectedPc(undefined);
     setSelectedProtoAddress(snapshot?.event.proto);
     setSelectedRegister(undefined);
+    setChangeSeekStatus(undefined);
   };
   const closeMachineMenu = (restore: boolean) => {
     if (restore) machineMenu?.trigger?.focus();
@@ -1615,6 +2054,7 @@ function App() {
     code: workspaceMode === "machine" ? machineDraft : code,
     machineCode: machineDraft,
     machineBreakpoints,
+    ...(machineWatches.length ? { machineWatches } : {}),
     machineView: { inspectorTab, narrowWorkspaceTab },
     ...(replayTarget ? { replayTarget } : {}),
     experimentsByChapter: Object.fromEntries(Object.entries(experimentsByChapter).map(([key, value]) => [String(key), value])),
@@ -1691,10 +2131,14 @@ function App() {
     setMachineBreakpoints([]);
     setWatchOutcome(undefined);
     setWatches([]);
+    setMachineWatches([]);
+    watchIntentRef.current.clear();
+    localWatchIntentsRef.current.clear();
     setSavedReplayTarget(undefined);
     setPendingReplayStep(undefined);
     setInspectorTab("changes");
     setNarrowWorkspaceTab("operation");
+    invalidateHistory();
     setCompileDiagnostic(undefined);
     setColWeights([1, 1.28, 1.17]);
     setRowWeights([1, 1]);
@@ -1780,7 +2224,7 @@ function App() {
     jumpTarget?.line, sourceLine, code, machineDraft, machineBreakpoints, experimentsByChapter, experimentHistoryByChapter,
     experimentActive, completedStops, stopEvidence, predictions, checkResponses, notes, bookmarks,
     layoutPreset, colWeights, rowWeights, editorPaneTab, pinned, sourceBreakpoints,
-    step, inspectorTab, narrowWorkspaceTab, savedReplayTarget,
+    step, inspectorTab, narrowWorkspaceTab, savedReplayTarget, machineWatches,
   ]);
   useEffect(() => {
     if (step > 0 && savedReplayTarget) setSavedReplayTarget(undefined);
@@ -1791,6 +2235,7 @@ function App() {
     if (snapshot.step === 0) {
       const target = pendingReplayStep;
       setPendingReplayStep(undefined);
+      invalidateHistory();
       workerRef.current?.postMessage({ type: "SEEK", step: target });
       setMessage(`Replaying saved workspace to step ${target}…`);
     } else {
@@ -1917,6 +2362,7 @@ function App() {
     onReturnToLive={returnToExecution}
     onSelectRegister={(register) => setSelectedRegister(register)}
     onSelectObject={selectObjectTarget}
+    onInspectAddress={inspectAddress}
     onSelectPc={({ proto, pc }) => {
       if (proto !== null && proto !== undefined) setSelectedProtoAddress(proto);
       setSelectedPc(pc);
@@ -1939,6 +2385,15 @@ function App() {
     changes={transition?.changes ?? []}
     traces={traces}
     onSelectObject={selectObjectTarget}
+    onInspectAddress={inspectAddress}
+    onRequestIncoming={() => {
+      const target = selectedObject ? { objectId: selectedObject.objectId, address: selectedObject.address } : objectTarget;
+      if (target) selectObjectTarget(target);
+    }}
+    onRequestOutgoing={() => {
+      const target = selectedObject ? { objectId: selectedObject.objectId, address: selectedObject.address } : objectTarget;
+      if (target) selectObjectTarget(target);
+    }}
     onOpenCImplementation={openObjectImplementation}
     onReturnToExecution={returnToObjectExecution}
     unavailableReason={objectError
@@ -1968,21 +2423,23 @@ function App() {
       pointerWidth={abi?.ptrSize}
     />
   </div>;
+  const eventPagerForPaging = hasEventFilters ? eventFilterPager : eventBasePager;
   const machineBottom = <ChangesPane
     activeTab={inspectorTab}
     onTabChange={setInspectorTab}
     changeGroups={changeGroups}
-    changeAvailability={{
-      earliestStep: historyRange?.earliestStep ?? transitions[0]?.fromStep,
-      latestStep: historyRange?.latestStep ?? transitions.at(-1)?.toStep,
-      total: historyRange?.changes ?? allChanges.length,
-      partial: transitions.length >= 300,
-      gap: transitions.length >= 300 ? "older changes are outside the retained local window." : undefined,
-    }}
+    changeAvailability={changeAvailability}
+    changeSeekStatus={changeSeekStatus}
     selectedChangeId={selectedChangeId}
     onSelectChange={(change) => {
       const owner = transitions.find((entry) => entry.changes.some((item) => item.id === change.id));
       if (owner) setSelectedTransitionId(owner.id);
+      else {
+        setSelectedTransitionId(undefined);
+        const meta = mergedChangeEntries.find((entry) => entry.change?.id === change.id);
+        if (meta?.step !== undefined)
+          setMessage(`Inspecting change at step ${meta.step} · execution unchanged; use Go to change to seek there`);
+      }
       setSelectedChangeId(change.id);
       if (change.register !== undefined) setSelectedRegister(change.register);
       if (change.objectId) selectObjectTarget({ objectId: change.objectId });
@@ -1993,12 +2450,45 @@ function App() {
       if (change.objectId) selectObjectTarget({ objectId: change.objectId });
       else if (typeof subject === "number" && change.kind !== "register") selectObjectTarget({ address: subject });
     }}
+    onGoToChange={(change, group) => {
+      const meta = mergedChangeEntries.find((entry) => entry.change?.id === change.id);
+      const targetStep = group.step ?? meta?.step;
+      if (typeof targetStep !== "number" || !Number.isFinite(targetStep)) {
+        const status = "Go to change unavailable: the recorded step is missing.";
+        setChangeSeekStatus(status);
+        setMessage(status);
+        return;
+      }
+      if (!engineReady || compileDiagnostic || sharedLinkPreview) {
+        const status = "Go to change unavailable at this runtime position.";
+        setChangeSeekStatus(status);
+        setMessage(status);
+        return;
+      }
+      invalidateHistory(false);
+      pendingChangeSeekRef.current = {
+        changeId: change.id,
+        transitionId: group.transitionId ?? meta?.transitionId,
+        step: targetStep,
+        label: change.label,
+      };
+      setSelectedChangeId(change.id);
+      setSelectedTransitionId(undefined);
+      const status = `Seeking to change at step ${targetStep}…`;
+      setChangeSeekStatus(status);
+      setMessage(status);
+      workerRef.current?.postMessage({ type: "SEEK", step: targetStep });
+    }}
+    onLoadOlderChanges={loadOlderChanges}
+    canLoadOlderChanges={changePager.loaded && changePager.start > 0 && !changePager.loading}
+    loadingChanges={changePager.loading}
     onPreviousChange={() => {
       const index = allChanges.findIndex((change) => change.id === selectedChangeId);
       const target = allChanges[Math.max(0, index < 0 ? allChanges.length - 1 : index - 1)];
       if (!target) return;
       const owner = transitions.find((entry) => entry.changes.some((item) => item.id === target.id));
       if (owner) setSelectedTransitionId(owner.id);
+      else setSelectedTransitionId(undefined);
       setSelectedChangeId(target.id);
     }}
     onNextChange={() => {
@@ -2007,6 +2497,7 @@ function App() {
       if (!target) return;
       const owner = transitions.find((entry) => entry.changes.some((item) => item.id === target.id));
       if (owner) setSelectedTransitionId(owner.id);
+      else setSelectedTransitionId(undefined);
       setSelectedChangeId(target.id);
     }}
     canPreviousChange={allChanges.length > 0}
@@ -2018,6 +2509,13 @@ function App() {
     onAddWatch={addWatch}
     onRemoveWatch={(watch, id) => {
       setWatches((current) => current.filter((entry) => watchKey(entry) !== id));
+      const key = watchKey(watch);
+      const intentId = watchIntentRef.current.get(key);
+      watchIntentRef.current.delete(key);
+      if (intentId) {
+        localWatchIntentsRef.current.delete(intentId);
+        setMachineWatches((current) => current.filter((entry) => entry.id !== intentId));
+      }
       if (busyWatchId === id) cancelWatch(watch, id);
     }}
     onRunUntilChanged={runWatch}
@@ -2029,24 +2527,29 @@ function App() {
       setInspectorTab("changes");
     }}
     eventEntries={inspectorTab === "events" ? eventEntries : undefined}
-    eventAvailability={{
-      earliestStep: traces[0]?.step,
-      latestStep: traces.at(-1)?.step,
-      total: traces.length,
-      partial: Boolean(traceEarliest),
-    }}
+    eventAvailability={eventAvailability}
+    eventTotal={hasEventFilters ? eventBaselineEntries.length : undefined}
+    eventKind={eventKindFilter}
+    onEventKindChange={setEventKindFilter}
+    eventSubject={eventSubjectFilter}
+    onEventSubjectChange={setEventSubjectFilter}
+    onLoadOlderEvents={loadOlderEvents}
+    canLoadOlderEvents={eventPagerForPaging.loaded && eventPagerForPaging.start > 0 && !eventPagerForPaging.loading}
+    loadingEvents={eventPagerForPaging.loading}
     selectedEventKey={selectedEventKey}
     onSelectEvent={(trace, entry) => {
       setSelectedEventKey(eventRowKey(entry));
-      setTraceCursor(trace.hook);
+      if (traces.some((item) => item.hook === trace.hook)) setTraceCursor(trace.hook);
+      else setMessage(`Browsing event at step ${entry.step} · execution unchanged`);
     }}
     onGoToEvent={(trace, entry) => {
       setSelectedEventKey(eventRowKey(entry));
-      setTraceCursor(trace.hook);
+      if (traces.some((item) => item.hook === trace.hook)) setTraceCursor(trace.hook);
       if (!trace.runtimeHook) {
         setMessage(`Compilation event at ${trace.file}:${trace.line} · choose a runtime event to seek`);
         return;
       }
+      invalidateHistory();
       const target = trace.runtimeHook;
       microTargetRef.current = target;
       setMicroTarget(target);
@@ -2159,7 +2662,7 @@ function App() {
 
       <div className="timeline">
         <span className="timeline-label">EXECUTION</span><span className="timeline-current">Step {String(step).padStart(5, "0")}</span>
-        <input aria-label="Execution timeline" type="range" min="0" max={Math.max(maxStep, step, 100)} value={step} disabled={Boolean(sharedLinkPreview)} onChange={(event) => workerRef.current?.postMessage({ type: "SEEK", step: Number(event.target.value) })} />
+        <input aria-label="Execution timeline" type="range" min="0" max={Math.max(maxStep, step, 100)} value={step} disabled={Boolean(sharedLinkPreview)} onChange={(event) => { invalidateHistory(); workerRef.current?.postMessage({ type: "SEEK", step: Number(event.target.value) }); }} />
         <span className="timeline-event">{message}</span>
       </div>
 
@@ -2222,6 +2725,7 @@ function App() {
             }}
             onInspectValue={inspectedThread ? undefined : inspectSlot}
             onInspectUpvalue={inspectedThread ? undefined : (address) => selectObjectTarget({ address })}
+            onInspectAddress={inspectAddress}
             selectedRegister={selectedRegister}
           />}
           operation={machineOperation}

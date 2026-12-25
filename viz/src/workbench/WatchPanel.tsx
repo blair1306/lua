@@ -7,13 +7,13 @@ import {
   resolveWatchDisplay,
   watchKey,
   watchMatchLabel,
-  watchStatusLabel,
   type WatchEntry,
+  type WatchDisplay,
   type WatchStatus,
 } from "../engine/machineModel";
 import "../machine.css";
 
-export type { WatchEntry, WatchStatus, WatchMatch, WatchMatchKind } from "../engine/machineModel";
+export type { WatchEntry, WatchStatus, WatchMatch, WatchMatchKind, WatchOutcome } from "../engine/machineModel";
 
 export type WatchPanelProps = {
   entries: WatchEntry[];
@@ -56,6 +56,178 @@ function statusCopy(status: WatchStatus, detail?: string): string | undefined {
   if (status === "freed") return "Object freed — the watched object was reclaimed.";
   if (status === "unavailable") return "Status unavailable from the supplied model adapter.";
   return undefined;
+}
+
+type WatchRowProps = {
+  entry: WatchEntry;
+  changes?: LuaChange[] | null;
+  selected: boolean;
+  busy: boolean;
+  disabledByData: boolean;
+  hasSelectWatch: boolean;
+  hasSelectMatch: boolean;
+  hasRun: boolean;
+  hasRemove: boolean;
+  hasCancel: boolean;
+  onSelectWatch?: (watch: LuaWatch, id: string) => void;
+  onSelectMatch?: (change: LuaChange, watch: LuaWatch) => void;
+  onRunUntilChanged?: (watch: LuaWatch, id: string) => void;
+  onCancelRun?: (watch: LuaWatch, id: string) => void;
+  onRemoveWatch?: (watch: LuaWatch, id: string) => void;
+};
+
+function WatchRow({
+  entry,
+  changes,
+  selected,
+  busy,
+  disabledByData,
+  hasSelectWatch,
+  hasSelectMatch,
+  hasRun,
+  hasRemove,
+  hasCancel,
+  onSelectWatch,
+  onSelectMatch,
+  onRunUntilChanged,
+  onCancelRun,
+  onRemoveWatch,
+}: WatchRowProps) {
+  const display: WatchDisplay = resolveWatchDisplay(entry, changes);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const matchCount = display.matches.length;
+  const activeIndex = matchCount === 0
+    ? -1
+    : selectedIndex === null
+      ? matchCount - 1
+      : Math.max(0, Math.min(matchCount - 1, selectedIndex));
+  const activeMatch = activeIndex >= 0 ? display.matches[activeIndex] : undefined;
+  const terminal = isWatchTerminal(display.status);
+  const statusDetail = statusCopy(display.status, display.statusDetail);
+  const outcomeDetail = !display.statusDetail ? display.outcomeDetail : undefined;
+  const shownMatch = activeMatch ?? display.last;
+  const shownChange = shownMatch?.change ?? display.lastChange;
+  const unclassifiedLast = !matchCount && display.lastChange && !display.last
+    ? display.lastChange
+    : undefined;
+  const runDisabled = !hasRun || disabledByData || terminal || busy;
+  const runTitle = !hasRun
+    ? "Run-until-changed callback was not supplied"
+    : disabledByData
+      ? "Unavailable at this position"
+      : terminal
+        ? `Watch is ${display.statusLabel}`
+        : busy
+          ? "Already running until changed"
+          : "Run execution until this watch changes";
+  const moveMatch = (delta: number) => {
+    if (matchCount <= 1) return;
+    const next = Math.max(0, Math.min(matchCount - 1, activeIndex + delta));
+    setSelectedIndex(next);
+  };
+  return <li
+    className={`machine-v2-watch-row machine-v2-watch-status-${display.status} ${selected ? "machine-v2-watch-selected" : ""}`}
+  >
+    <div className="machine-v2-watch-head">
+      <div className="machine-v2-watch-title">
+        <strong>{display.label}</strong>
+        <span className="machine-v2-muted">{display.target}</span>
+      </div>
+      <span className={`machine-v2-badge machine-v2-watch-status-badge machine-v2-watch-status-badge-${display.status}`}>
+        {display.statusLabel}
+      </span>
+      <div className="machine-v2-watch-actions">
+        {hasSelectWatch && <button type="button" className="machine-v2-button" onClick={() => onSelectWatch?.(entry.watch, display.id)}>Select</button>}
+        <button
+          type="button"
+          className="machine-v2-button"
+          onClick={() => onRunUntilChanged?.(entry.watch, display.id)}
+          disabled={runDisabled}
+          title={runTitle}
+        >{busy ? "Running until changed…" : "Run until changed"}</button>
+        {busy && hasCancel && <button type="button" className="machine-v2-button" onClick={() => onCancelRun?.(entry.watch, display.id)}>Cancel</button>}
+        <button
+          type="button"
+          className="machine-v2-button"
+          onClick={() => onRemoveWatch?.(entry.watch, display.id)}
+          disabled={!hasRemove}
+          title={hasRemove ? "Remove watch" : "Remove callback was not supplied"}
+        >Remove</button>
+      </div>
+    </div>
+    {statusDetail && <p className={`machine-v2-watch-status-detail machine-v2-watch-status-detail-${display.status}`}>{statusDetail}</p>}
+    {outcomeDetail && <p
+      className="machine-v2-watch-status-detail machine-v2-watch-outcome-detail"
+      data-watch-outcome={display.outcome}
+    >{outcomeDetail}</p>}
+    {shownMatch && shownChange && <button
+      type="button"
+      className="machine-v2-watch-last"
+      onClick={() => onSelectMatch?.(shownChange, entry.watch)}
+      disabled={!hasSelectMatch}
+      title={hasSelectMatch ? "Jump to this recorded change" : "Change selection callback was not supplied"}
+    >
+      <span className="machine-v2-badge machine-v2-watch-match-label">{watchMatchLabel(shownMatch.match)}</span>
+      <span className="machine-v2-watch-last-label">{shownChange.label}</span>
+      <span className="machine-v2-value-typed">{formatChangeArrow(shownChange)}</span>
+    </button>}
+    {unclassifiedLast && <div className="machine-v2-watch-last machine-v2-watch-last-unclassified">
+      <span className="machine-v2-badge">observed change</span>
+      <span>{unclassifiedLast.label}</span>
+      <span className="machine-v2-value-typed">{formatChangeArrow(unclassifiedLast)}</span>
+    </div>}
+    {matchCount > 1 && <div className="machine-v2-watch-history">
+      <div className="machine-v2-subhead">
+        <h4>Recorded history</h4>
+        <span className="machine-v2-muted">{matchCount} match{matchCount === 1 ? "" : "es"}</span>
+      </div>
+      <div className="machine-v2-watch-history-nav" role="group" aria-label={`Recorded matches for ${display.label}`}>
+        <button
+          type="button"
+          className="machine-v2-button"
+          onClick={() => moveMatch(-1)}
+          disabled={activeIndex <= 0}
+          aria-label={`Previous recorded match for ${display.label}`}
+          title="Previous recorded match"
+        >← Previous match</button>
+        <span className="machine-v2-muted" aria-live="polite">{activeIndex + 1} of {matchCount}</span>
+        <button
+          type="button"
+          className="machine-v2-button"
+          onClick={() => moveMatch(1)}
+          disabled={activeIndex >= matchCount - 1}
+          aria-label={`Next recorded match for ${display.label}`}
+          title="Next recorded match"
+        >Next match →</button>
+      </div>
+      <ul className="machine-v2-watch-history-list">
+        {display.matches.map((item, index) => <li key={`${item.change.id}-${index}`}>
+          <button
+            type="button"
+            className={`machine-v2-watch-history-row ${index === activeIndex ? "machine-v2-watch-history-row-selected" : ""}`}
+            onClick={() => {
+              setSelectedIndex(index);
+              onSelectMatch?.(item.change, entry.watch);
+            }}
+            disabled={!hasSelectMatch}
+            aria-pressed={index === activeIndex}
+            title={hasSelectMatch ? "Jump to this recorded change" : "Change selection callback was not supplied"}
+          >
+            <span className="machine-v2-badge machine-v2-watch-match-label">{watchMatchLabel(item.match)}</span>
+            <span>{item.change.label}</span>
+            <span className="machine-v2-value-typed">{formatChangeArrow(item.change)}</span>
+          </button>
+        </li>)}
+      </ul>
+    </div>}
+    {!shownChange && !unclassifiedLast && matchCount === 0 && <p className="machine-v2-watch-no-change" role="status">
+      {display.status === "scope-exited"
+        ? "No further observations — the scope exited."
+        : display.status === "freed"
+          ? "No further observations — the watched object was freed."
+          : "No recorded change matches this watch."}
+    </p>}
+  </li>;
 }
 
 export function WatchPanel({
@@ -235,101 +407,25 @@ export function WatchPanel({
       <p>{onAddWatch ? "Pin a register, local, upvalue or object field to follow its observed history." : "No watches pinned and no add callback was supplied."}</p>
     </div> : <ul className="machine-v2-watch-list">
       {entries.map((entry) => {
-        const display = resolveWatchDisplay(entry, changes);
-        const terminal = isWatchTerminal(display.status);
-        const busy = busyWatchId === display.id;
-        const selected = selectedWatchId === display.id;
-        const statusDetail = statusCopy(display.status, display.statusDetail);
-        const unclassifiedLast = display.lastChange && !display.last
-          ? display.lastChange
-          : undefined;
-        const runDisabled = !onRunUntilChanged || disabledByData || terminal || busy;
-        const runTitle = !onRunUntilChanged
-          ? "Run-until-changed callback was not supplied"
-          : disabledByData
-            ? "Unavailable at this position"
-            : terminal
-              ? `Watch is ${display.statusLabel}`
-              : busy
-                ? "Already running until changed"
-                : "Run execution until this watch changes";
-        return <li
-          className={`machine-v2-watch-row machine-v2-watch-status-${display.status} ${selected ? "machine-v2-watch-selected" : ""}`}
-          key={display.id}
-        >
-          <div className="machine-v2-watch-head">
-            <div className="machine-v2-watch-title">
-              <strong>{display.label}</strong>
-              <span className="machine-v2-muted">{display.target}</span>
-            </div>
-            <span className={`machine-v2-badge machine-v2-watch-status-badge machine-v2-watch-status-badge-${display.status}`}>
-              {display.statusLabel}
-            </span>
-            <div className="machine-v2-watch-actions">
-              {onSelectWatch && <button type="button" className="machine-v2-button" onClick={() => onSelectWatch(entry.watch, display.id)}>Select</button>}
-              <button
-                type="button"
-                className="machine-v2-button"
-                onClick={() => onRunUntilChanged?.(entry.watch, display.id)}
-                disabled={runDisabled}
-                title={runTitle}
-              >{busy ? "Running until changed…" : "Run until changed"}</button>
-              {busy && onCancelRun && <button type="button" className="machine-v2-button" onClick={() => onCancelRun(entry.watch, display.id)}>Cancel</button>}
-              <button
-                type="button"
-                className="machine-v2-button"
-                onClick={() => onRemoveWatch?.(entry.watch, display.id)}
-                disabled={!onRemoveWatch}
-                title={onRemoveWatch ? "Remove watch" : "Remove callback was not supplied"}
-              >Remove</button>
-            </div>
-          </div>
-          {statusDetail && <p className={`machine-v2-watch-status-detail machine-v2-watch-status-detail-${display.status}`}>{statusDetail}</p>}
-          {display.last && display.lastChange && <button
-            type="button"
-            className="machine-v2-watch-last"
-            onClick={() => onSelectMatch?.(display.last!.change, entry.watch)}
-            disabled={!onSelectMatch}
-            title={onSelectMatch ? "Jump to this recorded change" : "Change selection callback was not supplied"}
-          >
-            <span className="machine-v2-badge machine-v2-watch-match-label">{watchMatchLabel(display.last.match)}</span>
-            <span className="machine-v2-watch-last-label">{display.lastChange.label}</span>
-            <span className="machine-v2-value-typed">{formatChangeArrow(display.lastChange)}</span>
-          </button>}
-          {unclassifiedLast && <div className="machine-v2-watch-last machine-v2-watch-last-unclassified">
-            <span className="machine-v2-badge">observed change</span>
-            <span>{unclassifiedLast.label}</span>
-            <span className="machine-v2-value-typed">{formatChangeArrow(unclassifiedLast)}</span>
-          </div>}
-          {display.matches.length > 1 && <div className="machine-v2-watch-history">
-            <div className="machine-v2-subhead">
-              <h4>Recorded history</h4>
-              <span className="machine-v2-muted">{display.matches.length} match{display.matches.length === 1 ? "" : "es"}</span>
-            </div>
-            <ul className="machine-v2-watch-history-list">
-              {display.matches.map((item, index) => <li key={`${item.change.id}-${index}`}>
-                <button
-                  type="button"
-                  className="machine-v2-watch-history-row"
-                  onClick={() => onSelectMatch?.(item.change, entry.watch)}
-                  disabled={!onSelectMatch}
-                  title={onSelectMatch ? "Jump to this recorded change" : "Change selection callback was not supplied"}
-                >
-                  <span className="machine-v2-badge machine-v2-watch-match-label">{watchMatchLabel(item.match)}</span>
-                  <span>{item.change.label}</span>
-                  <span className="machine-v2-value-typed">{formatChangeArrow(item.change)}</span>
-                </button>
-              </li>)}
-            </ul>
-          </div>}
-          {!display.last && !unclassifiedLast && display.matches.length === 0 && <p className="machine-v2-watch-no-change" role="status">
-            {display.status === "scope-exited"
-              ? "No further observations — the scope exited."
-              : display.status === "freed"
-                ? "No further observations — the watched object was freed."
-                : "No recorded change matches this watch."}
-          </p>}
-        </li>;
+        const id = entry.id ?? watchKey(entry.watch);
+        return <WatchRow
+          key={id}
+          entry={entry}
+          changes={changes}
+          selected={selectedWatchId === id}
+          busy={busyWatchId === id}
+          disabledByData={disabledByData}
+          hasSelectWatch={Boolean(onSelectWatch)}
+          hasSelectMatch={Boolean(onSelectMatch)}
+          hasRun={Boolean(onRunUntilChanged)}
+          hasRemove={Boolean(onRemoveWatch)}
+          hasCancel={Boolean(onCancelRun)}
+          onSelectWatch={onSelectWatch}
+          onSelectMatch={onSelectMatch}
+          onRunUntilChanged={onRunUntilChanged}
+          onCancelRun={onCancelRun}
+          onRemoveWatch={onRemoveWatch}
+        />;
       })}
     </ul>}
   </section>;

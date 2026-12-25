@@ -73,7 +73,6 @@ button { cursor: pointer; }
 .pane-header span { font: 8px var(--mono); letter-spacing: .045em; color: #85857e; }
 .pane-header-actions select { max-width: 105px; height: 23px; border: 1px solid var(--line); background: white; font: 10px var(--mono); }
 .editor-content { display: flex; flex: 1; min-height: 0; padding-top: 9px; background: #fff; font: 12px/20px var(--mono); }
-.editor-content textarea { width: 100%; height: 100%; resize: none; border: 0; outline: none; padding: 0 9px 10px 0; color: #20201d; background: transparent; font: inherit; white-space: pre; tab-size: 2; }
 .compiler-timeline { flex: 0 0 43%; min-height: 92px; display: flex; flex-direction: column; overflow: hidden; border-top: 1px solid #d8d8d2; background: #fbfbf9; color: #686861; font: 8px/14px var(--mono); }
 .compiler-heading { display: flex; justify-content: space-between; gap: 5px; padding: 3px 7px; border-bottom: 1px solid #e8e8e3; }
 .compiler-heading strong { color: #3e3e39; font-weight: 700; }
@@ -412,7 +411,6 @@ button { cursor: pointer; }
   background: var(--line);
 }
 .study-program { min-width: 0; }
-.study-program .editor-content textarea { font-size: 12px; line-height: 21px; }
 .study-center { display: grid; grid-template-rows: minmax(0, 1fr) 252px; gap: 1px; min-width: 0; min-height: 0; background: var(--line); }
 .study-program .editor-content { flex: 1 1 34%; min-height: 70px; }
 .study-program .console-panel { flex: 0 0 auto; }

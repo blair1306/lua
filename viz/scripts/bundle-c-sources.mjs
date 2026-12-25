@@ -83,9 +83,52 @@ await writeFile(resolve(out, "cSources.json"), sourceJson);
  * then the container is compressed. This is deterministic, reversible and
  * keeps every original byte of every file; the browser-side decoder is in
  * src/engine/sourceBundle.ts.
+ *
+ * File order is free because the decoder rebuilds a name -> body map. Greedy
+ * 4-gram similarity ordering clusters related sources within the deflate
+ * window, and scoring candidate pairs by non-overlapping occurrences times
+ * the square root of their expansion size favors longer reusable sequences
+ * over short high-frequency pairs. Both improve gzip size without changing
+ * the decoder or container format.
  */
+function orderSources(entries) {
+  const names = Object.keys(entries);
+  if (names.length < 3) return names.reverse();
+  const grams = new Map(names.map((name) => {
+    const set = new Set();
+    const compact = entries[name].replace(/\s+/g, " ");
+    for (let index = 0; index + 4 <= compact.length; index++) set.add(compact.slice(index, index + 4));
+    return [name, set];
+  }));
+  const similarity = (left, right) => {
+    const a = grams.get(left);
+    const b = grams.get(right);
+    let shared = 0;
+    for (const gram of a) if (b.has(gram)) shared++;
+    return shared / Math.sqrt(a.size * b.size + 1);
+  };
+  const remaining = new Set(names);
+  const ordered = [remaining.has("lvm.c") ? "lvm.c" : names[0]];
+  remaining.delete(ordered[0]);
+  while (remaining.size) {
+    const last = ordered[ordered.length - 1];
+    let bestName;
+    let bestScore = -1;
+    for (const name of remaining) {
+      const score = similarity(last, name);
+      if (score > bestScore) {
+        bestScore = score;
+        bestName = name;
+      }
+    }
+    ordered.push(bestName);
+    remaining.delete(bestName);
+  }
+  return ordered;
+}
+
 function encodeSourceBundle(entries) {
-  const names = Object.keys(entries).reverse();
+  const names = orderSources(entries);
   const raw = Buffer.from(`${names.join("\n")}\0${names.map((name) => entries[name]).join("\0")}`);
   const present = new Uint8Array(256);
   for (const byte of raw) present[byte] = 1;
@@ -93,17 +136,34 @@ function encodeSourceBundle(entries) {
   for (let byte = 0; byte < 256; byte++) if (!present[byte]) tokens.push(byte);
   let current = raw;
   const rules = [];
+  const expansionLength = new Uint32Array(256);
+  expansionLength.fill(1);
   for (const token of tokens) {
     if (current.length < 2) break;
     const counts = new Int32Array(65536);
     for (let index = 0; index + 1 < current.length; index++)
       counts[(current[index] << 8) | current[index + 1]]++;
+    // Only identical-byte pairs overlap themselves; count their actual
+    // non-overlapping replacements directly from runs of the same byte.
+    const selfPairs = new Int32Array(256);
+    for (let index = 0; index < current.length;) {
+      let end = index + 1;
+      while (end < current.length && current[end] === current[index]) end++;
+      selfPairs[current[index]] += (end - index) >> 1;
+      index = end;
+    }
     let best = -1;
-    let bestCount = 1;
-    for (let pair = 0; pair < counts.length; pair++) {
-      if (counts[pair] > bestCount) {
+    let bestScore = -1;
+    for (let pair = 0; pair < 65536; pair++) {
+      if (counts[pair] < 2) continue;
+      const first = pair >> 8;
+      const second = pair & 255;
+      const occurrences = first === second ? selfPairs[first] : counts[pair];
+      if (occurrences < 2) continue;
+      const score = occurrences * Math.sqrt(expansionLength[first] + expansionLength[second] - 1);
+      if (score > bestScore) {
+        bestScore = score;
         best = pair;
-        bestCount = counts[pair];
       }
     }
     if (best < 0) break;
@@ -120,6 +180,7 @@ function encodeSourceBundle(entries) {
       }
     }
     current = next.subarray(0, size);
+    expansionLength[token] = expansionLength[first] + expansionLength[second];
     rules.push([token, first, second]);
   }
   const bitset = new Uint8Array(32);

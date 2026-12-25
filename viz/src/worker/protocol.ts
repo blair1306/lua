@@ -1,3 +1,24 @@
+/**
+ * Metadata attached to worker requests and echoed on worker replies.
+ *
+ * - `workspaceId`: optional client workspace identifier. Replies echo the
+ *   request's `workspaceId` when present, otherwise the worker's `local` id.
+ * - `loadGeneration`: monotonically increasing generation incremented by
+ *   `LOAD` and `RESET`. Replies echo the request's `loadGeneration` when
+ *   present (except that replies produced by `LOAD`/`RESET` itself report the
+ *   new generation). Requests carrying a generation older than the current
+ *   one are rejected with an `ERROR` (`code: "STALE_LOAD_GENERATION"`) and
+ *   are not executed. Requests without metadata remain valid.
+ * - `requestId`: optional client correlation id echoed on the reply.
+ *
+ * Read-only queries (`READ_MEMORY`, `INSPECT`, `INSPECT_OBJECT`,
+ * `QUERY_HISTORY`, `GET_THREADS`, `INSPECT_THREAD`, `INSPECT_GC_LIST`,
+ * `RESOLVE_INDEX`, `SYMBOLIC_EXEC`) issued while execution is busy are queued
+ * FIFO (bounded) and answered once execution is idle, after the final `STATE`.
+ * Queued requests from a superseded load generation are discarded with an
+ * `ERROR` (`code: "STALE_LOAD_GENERATION"`). Queue overflow replies with
+ * `ERROR` (`code: "QUERY_QUEUE_FULL"`, `retryable: true`) without queueing.
+ */
 export type ResponseMeta = {
   workspaceId?: string;
   loadGeneration?: number;
@@ -128,6 +149,7 @@ type StateResponse = {
 type WorkerResponseBase =
   | { type: "READY"; abi: AbiLayout }
   | StateResponse
+  /** `snapshotStep` is the verified execution step at answer time; discard stale pages. */
   | { type: "MEMORY"; bytes: number[]; address: number; length: number; snapshotStep: number; memorySize: number }
   | { type: "INSPECT"; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection }
   | { type: "GC_LIST"; gcList: LuaGcListPage | null }
@@ -157,7 +179,14 @@ type WorkerResponseBase =
       proto: LuaProto[];
     }
   | { type: "COMPILE_ERROR"; message: string }
-  | { type: "ERROR"; message: string }
+  | {
+      type: "ERROR";
+      message: string;
+      /** Machine-readable reason, e.g. "STALE_LOAD_GENERATION" or "QUERY_QUEUE_FULL". */
+      code?: string;
+      /** True when the client may retry the same query after the current state settles. */
+      retryable?: boolean;
+    }
   | { type: "ENGINE_ERROR"; message: string };
 
 export type WorkerResponse = WorkerResponseBase & ResponseMeta;

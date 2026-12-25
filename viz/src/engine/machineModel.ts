@@ -1468,6 +1468,8 @@ export type WatchStatus = "active" | "scope-exited" | "freed" | "unavailable" | 
 export type WatchMatchKind = "binding" | "object-mutation" | "object-freed";
 export type WatchMatch = { change: LuaChange; match: WatchMatchKind };
 
+export type WatchOutcome = "changed" | "complete" | "error" | "cancelled" | "exhausted";
+
 export type WatchEntry = {
   id?: string;
   watch: LuaWatch;
@@ -1477,6 +1479,8 @@ export type WatchEntry = {
   matches?: WatchMatch[];
   lastChange?: LuaChange;
   lastMatchKind?: WatchMatchKind;
+  outcome?: WatchOutcome;
+  outcomeReason?: string;
 };
 
 export type WatchDisplay = {
@@ -1491,6 +1495,10 @@ export type WatchDisplay = {
   last?: WatchMatch;
   lastChange?: LuaChange;
   lastMatchKind?: WatchMatchKind;
+  outcome?: WatchOutcome;
+  outcomeReason?: string;
+  outcomeLabel?: string;
+  outcomeDetail?: string;
 };
 
 export function watchKey(watch: LuaWatch): string {
@@ -1544,7 +1552,9 @@ function scopeMatchesBinding(watch: LuaWatch, change: LuaChange): boolean {
   if (watch.activation !== undefined && change.activation !== watch.activation) return false;
   if (watch.proto !== undefined) {
     const proto = (change as LuaChange & { proto?: number }).proto;
-    if (proto === undefined || proto !== watch.proto) return false;
+    // Most observed changes do not carry a proto address; only reject when
+    // the change explicitly identifies a different prototype.
+    if (proto !== undefined && proto !== watch.proto) return false;
   }
   return true;
 }
@@ -1588,7 +1598,7 @@ function watchFieldMatches(watch: LuaWatch, change: LuaChange): boolean {
  * Classify an observed change against a watch. Returns "binding" for a
  * changed slot/local/upvalue, "object-mutation" for a field/object change,
  * "object-freed" for reclamation of a watched object, and null when the
- * change does not belong to this watch. Scope qualifiers must match exactly.
+ * change does not belong to this watch. Supplied scope qualifiers must match.
  */
 export function classifyWatchChange(watch: LuaWatch, change: LuaChange): WatchMatchKind | null {
   if (!watch || !change) return null;
@@ -1667,6 +1677,444 @@ export function watchMatchLabel(match: WatchMatchKind): string {
   }
 }
 
+export function watchOutcomeLabel(outcome: WatchOutcome): string {
+  switch (outcome) {
+    case "changed": return "changed";
+    case "complete": return "complete";
+    case "error": return "error";
+    case "cancelled": return "cancelled";
+    case "exhausted": return "exhausted";
+    default: return "unavailable";
+  }
+}
+
+export type WatchOutcomeInfo = {
+  outcome: WatchOutcome;
+  reason?: string;
+  change?: LuaChange | null;
+  step?: number | null;
+};
+
+export type WatchStatusContext = {
+  snapshot?: LuaSnapshot | null;
+  proto?: LuaProto | null;
+  protos?: LuaProto[] | null;
+  blocks?: LuaBlock[] | null;
+  inspection?: LuaObjectInspection | null;
+  lastChange?: LuaChange | null;
+  matches?: WatchMatch[];
+  outcome?: WatchOutcomeInfo | null;
+};
+
+export type WatchStatusInput = WatchStatusContext & { watch: LuaWatch };
+
+export type WatchStatusResult = {
+  status: WatchStatus;
+  statusDetail?: string;
+  lastMatchKind?: WatchMatchKind;
+  lastChange?: LuaChange;
+  outcome?: WatchOutcome;
+  outcomeReason?: string;
+};
+
+type PartialWatchStatus = {
+  status?: WatchStatus;
+  detail?: string;
+  matchKind?: WatchMatchKind;
+};
+
+function collectProtoList(list: LuaProto[] | null | undefined, out: LuaProto[] = []): LuaProto[] {
+  for (const item of list ?? []) {
+    if (!item) continue;
+    out.push(item);
+    if (Array.isArray(item.children)) collectProtoList(item.children, out);
+  }
+  return out;
+}
+
+function findWatchProto(context: WatchStatusContext, address: number): LuaProto | undefined {
+  if (context.proto && context.proto.address === address) return context.proto;
+  const list: LuaProto[] = [];
+  collectProtoList(context.protos, list);
+  if (context.proto) collectProtoList([context.proto], list);
+  return list.find((item) => item.address === address);
+}
+
+function currentStatusLuaFrame(snapshot: LuaSnapshot): LuaSnapshot["callInfos"][number] | undefined {
+  const frames = snapshot.callInfos ?? [];
+  return frames.find((frame) => frame.current && frame.isLua)
+    ?? [...frames].reverse().find((frame) => frame.isLua);
+}
+
+function outcomeReasonDetail(reason: string): string {
+  const trimmed = reason.trim();
+  if (!trimmed) return "";
+  const known: Record<string, string> = {
+    "watch-object-freed": "Watched object was freed.",
+    "watch-value-changed": "Watch value changed.",
+    "program-complete": "Program completed before the watch changed.",
+    "program-already-complete": "Program had already completed.",
+    "program-already-errored": "Program had already errored; the watch was not evaluated.",
+    "runtime-error": "Program stopped on a runtime error before the watch changed.",
+    "breakpoint": "Run stopped at a breakpoint before the watch changed.",
+    "step-budget-exhausted": "Run reached the step budget without a change.",
+    "cancelled": "Run was cancelled before the watch changed.",
+  };
+  if (known[trimmed.toLowerCase()]) return known[trimmed.toLowerCase()];
+  return trimmed.endsWith(".") ? trimmed : `${trimmed}.`;
+}
+
+function classifyWatchReason(reason: string | undefined): PartialWatchStatus | undefined {
+  const normalized = reason?.trim().toLowerCase() ?? "";
+  if (!normalized) return undefined;
+  const detail = outcomeReasonDetail(reason!);
+  if (
+    normalized === "watch-object-freed"
+    || /watched object was freed|watched object.*freed|object was freed|object freed/.test(normalized)
+    || /allocation was replaced by a different object/.test(normalized)
+  ) {
+    return { status: "freed", detail };
+  }
+  if (
+    /frame exited|frame .*not active|frame address was reused|left scope|no longer active|not active at this execution position|is not bound to r/.test(normalized)
+  ) {
+    return { status: "scope-exited", detail };
+  }
+  if (
+    /subject could not be resolved|watch subject|not a live object identity|prototype is unavailable|prototype is no longer available|not declared by the active prototype|outside the captured stack window|requires a register or local name|does not resolve to a live upvalue|not present in the active closure|requires a lua closure frame|does not reference a collectable closure|subject is not a table|requires a key|unsupported watch kind/.test(normalized)
+  ) {
+    return { status: "unavailable", detail };
+  }
+  return undefined;
+}
+
+function evaluateWatchOutcome(watch: LuaWatch, outcome: WatchOutcomeInfo | null | undefined): PartialWatchStatus | undefined {
+  if (!outcome) return undefined;
+  const reason = outcome.reason?.trim() ?? "";
+  const reasonClass = classifyWatchReason(reason);
+  const matchKind = outcome.change ? classifyWatchChange(watch, outcome.change) ?? undefined : undefined;
+  if (matchKind === "object-freed") {
+    const step = outcome.step ?? outcome.change?.label?.match(/step (\d+)/i)?.[1];
+    return {
+      status: "freed",
+      detail: `Watched object was freed${step ? ` at step ${step}` : ""}.`,
+      matchKind,
+    };
+  }
+  if (reasonClass) return { ...reasonClass, matchKind };
+  const detailFor = () => (reason ? outcomeReasonDetail(reason) : undefined);
+  if (outcome.outcome === "changed") {
+    const step = outcome.step !== undefined && outcome.step !== null ? ` at step ${outcome.step}` : "";
+    if (matchKind === "binding") {
+      return { status: "active", detail: `Worker observed a binding change${step}.`, matchKind };
+    }
+    if (matchKind === "object-mutation") {
+      return { status: "active", detail: `Worker observed an object mutation${step}.`, matchKind };
+    }
+    if (matchKind === "object-freed") {
+      return { status: "freed", detail: `Worker observed the watched object freed${step}.`, matchKind };
+    }
+    return {
+      status: "active",
+      detail: reason && reason !== "watch-value-changed"
+        ? `Worker observed a change: ${outcomeReasonDetail(reason)}`
+        : `Worker observed a change${step}.`,
+      matchKind,
+    };
+  }
+  if (outcome.outcome === "complete") {
+    return {
+      status: "active",
+      detail: reason ? `Worker completed: ${detailFor()}` : "Worker completed without a change.",
+      matchKind,
+    };
+  }
+  if (outcome.outcome === "cancelled") {
+    return {
+      status: "active",
+      detail: detailFor() ?? "Run was cancelled before the watch changed.",
+      matchKind,
+    };
+  }
+  if (outcome.outcome === "exhausted") {
+    return {
+      status: "active",
+      detail: detailFor() ?? "Run reached the step budget without a change.",
+      matchKind,
+    };
+  }
+  if (outcome.outcome === "error") {
+    if (reason.toLowerCase() === "runtime-error") {
+      return {
+        status: "active",
+        detail: detailFor() ?? "Program stopped on a runtime error before the watch changed.",
+        matchKind,
+      };
+    }
+    if (reason.toLowerCase() === "program-already-errored") {
+      return {
+        status: "unavailable",
+        detail: detailFor() ?? "Program had already errored; the watch was not evaluated.",
+        matchKind,
+      };
+    }
+    return {
+      status: "unavailable",
+      detail: `Worker could not resolve or run this watch${reason ? `: ${outcomeReasonDetail(reason)}` : "."}`,
+      matchKind,
+    };
+  }
+  return undefined;
+}
+
+function evaluateBindingScope(watch: LuaWatch, context: WatchStatusContext): PartialWatchStatus | undefined {
+  if (watch.kind === "field") return undefined;
+  if (watch.kind === "upvalue" && (watch.objectId !== undefined || watch.objectAddress !== undefined)) return undefined;
+  const snapshot = context.snapshot;
+  if (!snapshot) return undefined;
+  const frames = (snapshot.callInfos ?? []).filter((frame) => frame.isLua);
+  let frame: LuaSnapshot["callInfos"][number] | undefined;
+  if (watch.frameAddress !== undefined) {
+    frame = frames.find((item) => item.address === watch.frameAddress);
+    if (!frame) {
+      if (snapshot.step > 0) {
+        return {
+          status: "scope-exited",
+          detail: `Frame ${formatAddress(watch.frameAddress)} is no longer on the stack.`,
+        };
+      }
+      return undefined;
+    }
+  } else if (watch.activation !== undefined) {
+    frame = frames.find((item) => findWatchProto(context, item.proto)?.name === watch.activation);
+    if (!frame) {
+      if (snapshot.step > 0) {
+        return {
+          status: "scope-exited",
+          detail: `Activation "${watch.activation}" is no longer on the stack.`,
+        };
+      }
+      return undefined;
+    }
+  } else if (watch.kind === "register" || watch.kind === "local") {
+    frame = currentStatusLuaFrame(snapshot);
+    if (!frame) {
+      if (snapshot.step > 0) {
+        return { status: "scope-exited", detail: "No Lua frame is active at this position." };
+      }
+      return undefined;
+    }
+  }
+  if (!frame) return undefined;
+  if (watch.proto !== undefined && frame.proto !== watch.proto) {
+    return {
+      status: "scope-exited",
+      detail: `Frame address was reused by a different activation (proto ${frame.proto}).`,
+    };
+  }
+  const proto = findWatchProto(context, frame.proto);
+  if (!proto) {
+    if (watch.kind === "register" || watch.kind === "local" || watch.kind === "upvalue") {
+      return {
+        status: "unavailable",
+        detail: `Prototype ${frame.proto} for the watched frame is unavailable.`,
+      };
+    }
+    return undefined;
+  }
+  if (watch.activation !== undefined && proto.name !== watch.activation) {
+    return {
+      status: "scope-exited",
+      detail: `Frame address was reused by activation "${proto.name || "unknown"}".`,
+    };
+  }
+  const locals = Array.isArray(proto.locals) ? proto.locals : [];
+  const active = locals.filter((local) => local.startPc <= frame!.pc && frame!.pc < local.endPc);
+  if (watch.kind === "local") {
+    const name = watch.local ?? watch.label;
+    if (name && active.findIndex((local) => local.name === name) < 0) {
+      return {
+        status: "scope-exited",
+        detail: `Local ${name} left scope at PC ${frame.pc}.`,
+      };
+    }
+  } else if (watch.kind === "register") {
+    if (watch.register === undefined && watch.local === undefined) {
+      return { status: "unavailable", detail: "Register watch has neither a register nor a local name." };
+    }
+    if (watch.register !== undefined) {
+      if (watch.register < 0 || frame.baseSlot + watch.register >= frame.topSlot) {
+        return {
+          status: "scope-exited",
+          detail: `Register R${watch.register} is outside the active frame's stack window.`,
+        };
+      }
+      if (watch.local && active[watch.register]?.name !== watch.local) {
+        return {
+          status: "scope-exited",
+          detail: `Local ${watch.local} is no longer bound to R${watch.register} at PC ${frame.pc}.`,
+        };
+      }
+    } else if (watch.local) {
+      if (active.findIndex((local) => local.name === watch.local) < 0) {
+        return {
+          status: "scope-exited",
+          detail: `Local ${watch.local} left scope at PC ${frame.pc}.`,
+        };
+      }
+    }
+  } else if (watch.kind === "upvalue") {
+    const name = watch.local ?? watch.label;
+    if (name && !(proto.upvalues ?? []).some((upvalue) => upvalue.name === name)) {
+      return {
+        status: "scope-exited",
+        detail: `Upvalue ${name} is not declared by the active prototype.`,
+      };
+    }
+  }
+  return { status: "active" };
+}
+
+function evaluateObjectStatus(watch: LuaWatch, context: WatchStatusContext): PartialWatchStatus | undefined {
+  const objectTarget = watch.kind === "field" || watch.objectId !== undefined || watch.objectAddress !== undefined;
+  if (!objectTarget) return undefined;
+  if (watch.kind === "field" && !watch.objectId && watch.objectAddress === undefined) {
+    return { status: "unavailable", detail: "Field watch has no object id or object address." };
+  }
+  const inspection = context.inspection;
+  const inspectionMatches = Boolean(inspection && (
+    (watch.objectId !== undefined && inspection.objectId === watch.objectId)
+    || (watch.objectAddress !== undefined && inspection.address === watch.objectAddress)
+  ));
+  const matchingInspection = inspectionMatches ? inspection : undefined;
+  if (matchingInspection?.gc?.freedStep && matchingInspection.gc.freedStep > 0) {
+    return {
+      status: "freed",
+      detail: `Watched object ${matchingInspection.label || matchingInspection.objectId} was freed at step ${matchingInspection.gc.freedStep}.`,
+    };
+  }
+  let address = watch.objectAddress;
+  if (address === undefined && matchingInspection) address = matchingInspection.address;
+  if (address !== undefined && context.blocks?.length) {
+    const attachment = findBlockForAddress(context.blocks, address);
+    if (attachment && !attachment.live) {
+      return {
+        status: "freed",
+        detail: `Watched object ${formatAddress(address)} was freed${attachment.freedStep ? ` at step ${attachment.freedStep}` : ""}.`,
+      };
+    }
+    if (attachment && attachment.live) return { status: "active" };
+  }
+  if (matchingInspection) return { status: "active" };
+  if (inspection && watch.kind === "field" && !inspectionMatches) {
+    return {
+      status: "unknown",
+      detail: `Supplied object inspection is for ${inspection.objectId}, not the watched object.`,
+    };
+  }
+  if (watch.kind === "field" && watch.objectId && !matchingInspection && !context.blocks) {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Combine worker WATCH_RESULT outcome/reason with current blocks, frame
+ * activation, and local scope to produce one watch status and detail copy.
+ */
+export function resolveWatchStatus(input: WatchStatusInput): WatchStatusResult {
+  const { watch, outcome } = input;
+  const lastChange = input.lastChange ?? outcome?.change ?? input.matches?.at(-1)?.change ?? undefined;
+  const matchKind = lastChange ? classifyWatchChange(watch, lastChange) ?? undefined : undefined;
+  const outcomeStatus = evaluateWatchOutcome(watch, outcome);
+  const scopeStatus = evaluateBindingScope(watch, input);
+  const objectStatus = evaluateObjectStatus(watch, input);
+  const outcomeMeta = outcome
+    ? { outcome: outcome.outcome, outcomeReason: outcome.reason }
+    : {};
+
+  let result: WatchStatusResult;
+  if (!watch) {
+    result = { status: "unavailable", statusDetail: "Watch target is unavailable.", ...outcomeMeta };
+  } else if (objectStatus?.status === "freed") {
+    result = { status: "freed", statusDetail: objectStatus.detail, ...outcomeMeta };
+  } else if (outcomeStatus?.status === "freed") {
+    result = { status: "freed", statusDetail: outcomeStatus.detail, ...outcomeMeta };
+  } else if (scopeStatus?.status === "scope-exited") {
+    result = { status: "scope-exited", statusDetail: scopeStatus.detail, ...outcomeMeta };
+  } else if (outcomeStatus?.status === "scope-exited") {
+    result = { status: "scope-exited", statusDetail: outcomeStatus.detail, ...outcomeMeta };
+  } else if (outcomeStatus?.status === "unavailable") {
+    result = { status: "unavailable", statusDetail: outcomeStatus.detail, ...outcomeMeta };
+  } else if (scopeStatus?.status === "unavailable") {
+    result = { status: "unavailable", statusDetail: scopeStatus.detail, ...outcomeMeta };
+  } else if (objectStatus?.status === "unavailable") {
+    result = { status: "unavailable", statusDetail: objectStatus.detail, ...outcomeMeta };
+  } else if (scopeStatus?.status === "active" || objectStatus?.status === "active") {
+    result = {
+      status: "active",
+      statusDetail: outcomeStatus?.status === "active" ? outcomeStatus.detail : undefined,
+      ...outcomeMeta,
+    };
+  } else if (outcomeStatus?.status) {
+    result = {
+      status: outcomeStatus.status,
+      statusDetail: outcomeStatus.detail,
+      ...outcomeMeta,
+    };
+  } else if (scopeStatus?.status === "unknown" || objectStatus?.status === "unknown") {
+    result = {
+      status: "unknown",
+      statusDetail: scopeStatus?.detail ?? objectStatus?.detail,
+      ...outcomeMeta,
+    };
+  } else {
+    const hasEvidence = Boolean(input.snapshot || input.outcome || input.inspection || input.blocks?.length);
+    result = {
+      status: "unknown",
+      statusDetail: hasEvidence
+        ? "Watch status could not be confirmed from the supplied state."
+        : undefined,
+      ...outcomeMeta,
+    };
+  }
+  if (lastChange) result.lastChange = lastChange;
+  if (matchKind) result.lastMatchKind = matchKind;
+  else if (outcomeStatus?.matchKind) result.lastMatchKind = outcomeStatus.matchKind;
+  return result;
+}
+
+/** Apply resolveWatchStatus to a WatchEntry, preserving existing matches/history. */
+export function resolveWatchEntryStatus(entry: WatchEntry, context: WatchStatusContext = {}): WatchEntry {
+  const outcome = context.outcome ?? (entry.outcome
+    ? { outcome: entry.outcome, reason: entry.outcomeReason, change: entry.lastChange ?? null }
+    : null);
+  const result = resolveWatchStatus({
+    ...context,
+    watch: entry.watch,
+    lastChange: context.lastChange ?? entry.lastChange ?? null,
+    matches: context.matches ?? entry.matches,
+    outcome,
+  });
+  return {
+    ...entry,
+    ...(entry.watch ? { watch: entry.watch } : {}),
+    status: result.status,
+    statusDetail: result.statusDetail,
+    ...(entry.lastMatchKind ?? result.lastMatchKind
+      ? { lastMatchKind: entry.lastMatchKind ?? result.lastMatchKind }
+      : {}),
+    ...(entry.lastChange ?? result.lastChange
+      ? { lastChange: entry.lastChange ?? result.lastChange }
+      : {}),
+    ...(entry.outcome
+      ? { outcome: entry.outcome, outcomeReason: entry.outcomeReason }
+      : result.outcome
+        ? { outcome: result.outcome, outcomeReason: result.outcomeReason }
+        : {}),
+  };
+}
+
 export function resolveWatchDisplay(entry: WatchEntry, changes?: LuaChange[] | null): WatchDisplay {
   const id = entry.id ?? watchKey(entry.watch);
   const status = entry.status ?? "unknown";
@@ -1698,6 +2146,10 @@ export function resolveWatchDisplay(entry: WatchEntry, changes?: LuaChange[] | n
   } else {
     last = matches[matches.length - 1];
   }
+  const outcomeLabel = entry.outcome ? watchOutcomeLabel(entry.outcome) : undefined;
+  const outcomeDetail = entry.outcome
+    ? `Worker outcome: ${outcomeLabel}${entry.outcomeReason ? ` — ${entry.outcomeReason}` : ""}.`
+    : undefined;
   return {
     id,
     watch: entry.watch,
@@ -1710,9 +2162,15 @@ export function resolveWatchDisplay(entry: WatchEntry, changes?: LuaChange[] | n
     last,
     lastChange: entry.lastChange ?? last?.change,
     lastMatchKind: last?.match,
+    outcome: entry.outcome,
+    outcomeReason: entry.outcomeReason,
+    outcomeLabel,
+    outcomeDetail,
   };
 }
 
 export function isWatchTerminal(status: WatchStatus | undefined): boolean {
   return status === "scope-exited" || status === "freed" || status === "unavailable";
 }
+
+export * from "./watchTargets";

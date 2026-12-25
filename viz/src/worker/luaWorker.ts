@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import type { WorkerRequest, WorkerResponse, LuaProto, LuaSnapshot, LuaBlock, LuaTrace, AbiLayout, LuaGcSnapshot, LuaTableInspection, LuaStringInspection, LuaSymbolicTrace, LuaGcListPage, LuaValueEntry, LuaThreadInfo, LuaConsoleLine, LuaChange, LuaHistoryEntry, LuaHistoryPage, LuaObjectInspection, LuaObjectRef, LuaObservedValue, LuaTransition, LuaWatch } from "./protocol";
+import type { WorkerRequest, WorkerResponse, ResponseMeta, LuaProto, LuaSnapshot, LuaBlock, LuaTrace, AbiLayout, LuaGcSnapshot, LuaTableInspection, LuaStringInspection, LuaSymbolicTrace, LuaGcListPage, LuaValueEntry, LuaThreadInfo, LuaConsoleLine, LuaChange, LuaHistoryEntry, LuaHistoryPage, LuaObjectInspection, LuaObjectRef, LuaObservedValue, LuaTransition, LuaWatch } from "./protocol";
 import { matchesBreakpoint } from "./breakpoints";
 
 type EmscriptenModule = {
@@ -73,11 +73,100 @@ let executionGeneration = 0;
 let executionBusy = 0;
 const WORKSPACE_ID = "local";
 let loadGeneration = 0;
-const responseMeta = (requestId?: number) => ({
-  workspaceId: WORKSPACE_ID,
-  loadGeneration,
-  ...(requestId === undefined ? {} : { requestId }),
-});
+let stateMeta: ResponseMeta | undefined;
+const READ_ONLY_QUERY_TYPES = new Set<string>([
+  "READ_MEMORY", "INSPECT", "INSPECT_OBJECT", "QUERY_HISTORY",
+  "GET_THREADS", "INSPECT_THREAD", "INSPECT_GC_LIST",
+  "RESOLVE_INDEX", "SYMBOLIC_EXEC",
+]);
+const MAX_QUEUED_QUERIES = 64;
+type QueuedQuery = { request: WorkerRequest; meta: ResponseMeta; generation: number };
+const queryQueue: QueuedQuery[] = [];
+let drainingQueries = false;
+
+function responseMeta(source?: number | ResponseMeta, requestId?: number): ResponseMeta {
+  const meta = typeof source === "object" ? source : stateMeta;
+  const resolvedRequestId = requestId ?? (typeof source === "number" ? source : meta?.requestId);
+  return {
+    workspaceId: meta?.workspaceId ?? WORKSPACE_ID,
+    loadGeneration: meta?.loadGeneration ?? loadGeneration,
+    ...(resolvedRequestId === undefined ? {} : { requestId: resolvedRequestId }),
+  };
+}
+
+function requestMetaFor(request: WorkerRequest, generation = loadGeneration): ResponseMeta {
+  return {
+    workspaceId: request.workspaceId ?? WORKSPACE_ID,
+    loadGeneration: request.loadGeneration ?? generation,
+    ...(request.requestId === undefined ? {} : { requestId: request.requestId }),
+  };
+}
+
+function postEngineError(error: unknown, meta?: ResponseMeta) {
+  self.postMessage({
+    type: "ENGINE_ERROR",
+    message: error instanceof Error ? error.message : String(error),
+    ...responseMeta(meta),
+  } satisfies WorkerResponse);
+}
+
+function postQueryError(message: string, meta: ResponseMeta, code: string, retryable = false) {
+  self.postMessage({
+    type: "ERROR",
+    message,
+    code,
+    ...(retryable ? { retryable: true } : {}),
+    ...responseMeta(meta),
+  } satisfies WorkerResponse);
+}
+
+function isStaleGeneration(meta: ResponseMeta): boolean {
+  return meta.loadGeneration !== undefined && meta.loadGeneration < loadGeneration;
+}
+
+function discardQueuedQueries(): QueuedQuery[] {
+  return queryQueue.splice(0, queryQueue.length);
+}
+
+function replyStaleQueries(entries: QueuedQuery[], reason: string) {
+  for (const entry of entries) {
+    postQueryError(reason, entry.meta, "STALE_LOAD_GENERATION");
+  }
+}
+
+function drainQueuedQueries() {
+  if (drainingQueries || executionBusy > 0) return;
+  drainingQueries = true;
+  try {
+    while (executionBusy === 0 && queryQueue.length > 0) {
+      const entry = queryQueue.shift()!;
+      if (entry.generation !== loadGeneration || isStaleGeneration(entry.meta)) {
+        postQueryError(
+          "Queued query belongs to an earlier load generation and was discarded.",
+          entry.meta,
+          "STALE_LOAD_GENERATION",
+        );
+        continue;
+      }
+      try {
+        handleQueryRequest(entry.request, entry.meta);
+      } catch (error) {
+        postEngineError(error, entry.meta);
+      }
+    }
+  } finally {
+    drainingQueries = false;
+  }
+}
+
+function beginExecution() {
+  executionBusy++;
+}
+
+function endExecution() {
+  if (executionBusy > 0) executionBusy--;
+  if (executionBusy === 0) drainQueuedQueries();
+}
 const gcListNames = [
   "allgc", "sweepgc", "finobj", "tobefnz", "fixedgc", "gray",
   "grayagain", "weak", "ephemeron", "allweak",
@@ -1908,7 +1997,7 @@ function postState(
   self.postMessage(response);
 }
 
-async function initialize() {
+async function initialize(meta: ResponseMeta) {
   const assetUrl = (path: string) => new URL(`${import.meta.env.BASE_URL}wasm/${path}`, self.location.href).href;
   const loaded = await import(/* @vite-ignore */ assetUrl("luaviz.js")) as {
     default: (options: object) => Promise<EmscriptenModule>;
@@ -1918,12 +2007,17 @@ async function initialize() {
   if (status !== 0) throw new Error(`lua_newstate failed with status ${status}`);
   const abi = decode<AbiLayout>(moduleInstance._viz_get_abi_json());
   abiLayout = abi;
-  self.postMessage({ type: "READY", abi } satisfies WorkerResponse);
+  self.postMessage({ type: "READY", abi, ...responseMeta(meta) } satisfies WorkerResponse);
 }
 
 function load(code: string) {
   if (!moduleInstance) throw new Error("Lua runtime has not initialized");
   loadGeneration++;
+  stateMeta = {
+    workspaceId: stateMeta?.workspaceId ?? WORKSPACE_ID,
+    loadGeneration,
+    ...(stateMeta?.requestId === undefined ? {} : { requestId: stateMeta.requestId }),
+  };
   resetHistory();
   currentLedger = buildLedger([]);
   mainThreadAddress = undefined;
@@ -2257,6 +2351,7 @@ async function runToStop(
     | { kind: "complete" },
   maxSteps: number,
   token: number,
+  meta: ResponseMeta,
 ) {
   if (!moduleInstance) return;
   const reply = (
@@ -2267,7 +2362,7 @@ async function runToStop(
     if (token !== stopGeneration) return;
     const cleanSnapshot = snapshot as LuaSnapshot & { transition?: LuaTransition };
     delete cleanSnapshot.transition;
-    self.postMessage({ type: "STOP_RESULT", ...responseMeta(requestId), requestId, stopId, outcome, snapshot: cleanSnapshot, steps, proto } satisfies WorkerResponse);
+    self.postMessage({ type: "STOP_RESULT", ...responseMeta(meta, requestId), requestId, stopId, outcome, snapshot: cleanSnapshot, steps, proto } satisfies WorkerResponse);
   };
   const current = () => token === stopGeneration;
 
@@ -2611,6 +2706,7 @@ async function runUntilChanged(
   maxSteps: number,
   breakpoints: string[] | undefined,
   token: number,
+  meta: ResponseMeta,
 ) {
   if (!moduleInstance) return;
   leaveMicroReplay();
@@ -2631,7 +2727,7 @@ async function runUntilChanged(
   ) => {
     self.postMessage({
       type: "WATCH_RESULT",
-      ...responseMeta(requestId),
+      ...responseMeta(meta, requestId),
       requestId,
       outcome,
       snapshot: replySnapshot,
@@ -2727,344 +2823,382 @@ async function runUntilChanged(
 }
 
 
+function handleQueryRequest(request: WorkerRequest, meta: ResponseMeta) {
+  switch (request.type) {
+    case "INSPECT":
+      tableInspectAddress = request.kind === "table" ? request.address : undefined;
+      stringInspectAddress = request.kind === "string" ? request.address : undefined;
+      if (request.kind === "table") {
+        tableArrayOffset = Math.max(0, Math.trunc(request.arrayOffset ?? 0));
+        tableNodeOffset = Math.max(0, Math.trunc(request.nodeOffset ?? 0));
+      } else if (request.kind === "string") {
+        stringChainOffset = Math.max(0, Math.trunc(request.chainOffset ?? 0));
+      }
+      inspectPageSize = Math.max(1, Math.min(64, Math.trunc(request.pageSize ?? 24)));
+      {
+        const tableInspector = tableInspectAddress !== undefined
+          ? decodeInspector<LuaTableInspection>(moduleInstance!._viz_inspect_table_json(
+            tableInspectAddress, tableArrayOffset, tableNodeOffset, inspectPageSize,
+          ))
+          : undefined;
+        const stringInspector = stringInspectAddress !== undefined
+          ? decodeInspector<LuaStringInspection>(moduleInstance!._viz_inspect_string_json(
+            stringInspectAddress, stringChainOffset, inspectPageSize,
+          ))
+          : undefined;
+        self.postMessage({
+          ...responseMeta(meta),
+          type: "INSPECT",
+          ...(tableInspector ? { tableInspector } : {}),
+          ...(stringInspector ? { stringInspector } : {}),
+        } satisfies WorkerResponse);
+      }
+      break;
+    case "INSPECT_OBJECT": {
+      const resolved = resolveObjectRequest(request);
+      const snapshot = readSnapshotWithTransition().snapshot;
+      if (resolved.error || resolved.address === undefined) {
+        self.postMessage({
+          ...responseMeta(meta, request.requestId),
+          type: "OBJECT",
+          object: null,
+          error: resolved.error ?? "object is unavailable",
+          snapshotStep: snapshot.step,
+        } satisfies WorkerResponse);
+        break;
+      }
+      try {
+        const object = inspectObjectAt(resolved.address, resolved.ledger, snapshot);
+        currentLedger = resolved.ledger;
+        self.postMessage({
+          ...responseMeta(meta, request.requestId),
+          type: "OBJECT",
+          object,
+          snapshotStep: snapshot.step,
+        } satisfies WorkerResponse);
+      } catch (error) {
+        self.postMessage({
+          ...responseMeta(meta, request.requestId),
+          type: "OBJECT",
+          object: null,
+          error: error instanceof Error ? error.message : String(error),
+          snapshotStep: snapshot.step,
+        } satisfies WorkerResponse);
+      }
+      break;
+    }
+    case "QUERY_HISTORY": {
+      const snapshot = readSnapshotWithTransition().snapshot;
+      self.postMessage({
+        ...responseMeta(meta, request.requestId),
+        type: "HISTORY",
+        requestId: request.requestId,
+        snapshotStep: snapshot.step,
+        page: queryHistory(request, snapshot.step),
+      } satisfies WorkerResponse);
+      break;
+    }
+    case "SYMBOLIC_EXEC": {
+      const symbolic = decode<LuaSymbolicTrace>(moduleInstance!._viz_symbolic_json(
+        request.protoAddress, request.lastPc, request.reg,
+      ));
+      self.postMessage({ ...responseMeta(meta), type: "SYMBOLIC", symbolic } satisfies WorkerResponse);
+      break;
+    }
+    case "RESOLVE_INDEX": {
+      const result = decode<{ index: number; valid?: boolean; address?: number; syntheticNil?: boolean; value?: LuaValueEntry; error?: string }>(
+        moduleInstance!._viz_index_json(Math.trunc(request.index)),
+      );
+      self.postMessage({ ...responseMeta(meta), type: "INDEX", result } satisfies WorkerResponse);
+      break;
+    }
+    case "GET_THREADS": {
+      const threads = decode<{ threads: LuaThreadInfo[] }>(moduleInstance!._viz_get_threads_json()).threads;
+      self.postMessage({ ...responseMeta(meta), type: "THREADS", threads } satisfies WorkerResponse);
+      break;
+    }
+    case "INSPECT_THREAD": {
+      const result = decode<LuaSnapshot & { error?: string; transition?: LuaTransition }>(
+        moduleInstance!._viz_get_thread_snapshot_json(request.address >>> 0),
+      );
+      delete result.transition;
+      self.postMessage(
+        result.error
+          ? { ...responseMeta(meta), type: "THREAD_SNAPSHOT", address: request.address, snapshot: null, error: result.error } satisfies WorkerResponse
+          : { ...responseMeta(meta), type: "THREAD_SNAPSHOT", address: request.address, snapshot: result } satisfies WorkerResponse,
+      );
+      break;
+    }
+    case "INSPECT_GC_LIST":
+      gcListName = request.name;
+      gcListOffset = Math.max(0, Math.trunc(request.offset));
+      self.postMessage({ ...responseMeta(meta), type: "GC_LIST", gcList: inspectGcListPage() ?? null } satisfies WorkerResponse);
+      break;
+    case "READ_MEMORY": {
+      if (!moduleInstance) throw new Error("Lua runtime has not initialized");
+      const start = request.address >>> 0;
+      const length = Math.max(0, Math.min(1_048_576, Math.trunc(request.length)));
+      const heap = moduleInstance.HEAPU8;
+      const end = Math.min(start + length, heap.length);
+      const bytes = start >= heap.length ? [] : Array.from(heap.subarray(start, end));
+      self.postMessage({
+        ...responseMeta(meta, request.requestId),
+        type: "MEMORY",
+        address: start,
+        length,
+        snapshotStep: stepNumber,
+        memorySize: heap.length,
+        bytes,
+      } satisfies WorkerResponse);
+      break;
+    }
+    default:
+      throw new Error(`Unsupported query request: ${String(request.type)}`);
+  }
+}
+
+const executionRequests = new Set<string>([
+  "LOAD", "SEEK", "STEP", "RUN_CHUNK", "NEXT_LINE", "GC_STEP", "RESET",
+]);
+
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const request = event.data;
-  const executionRequests = new Set([
-    "LOAD", "SEEK", "STEP", "RUN_CHUNK", "NEXT_LINE", "GC_STEP", "RESET",
-  ]);
-  if (request.type === "MICRO_SEEK") {
-    stopGeneration++;
-    executionGeneration++;
-    const generation = ++microReplayGeneration;
-    executionBusy++;
-    void seekMicro(request.target, generation).catch((error: unknown) => self.postMessage({
-      type: "ENGINE_ERROR",
-      message: error instanceof Error ? error.message : String(error),
-    } satisfies WorkerResponse)).finally(() => { executionBusy--; });
+  const meta = requestMetaFor(request);
+  if (isStaleGeneration(meta)) {
+    postQueryError(
+      `Request load generation ${meta.loadGeneration} is older than current generation ${loadGeneration}.`,
+      meta,
+      "STALE_LOAD_GENERATION",
+    );
     return;
   }
-  if (request.type === "RUN_UNTIL_CHANGED") {
-    microReplayGeneration++;
-    executionGeneration++;
-    const token = ++stopGeneration;
-    executionBusy++;
-    void runUntilChanged(request.requestId, request.watch, request.maxSteps ?? 20_000,
-      request.breakpoints, token).catch((error: unknown) => self.postMessage({
-      type: "ENGINE_ERROR",
-      message: error instanceof Error ? error.message : String(error),
-    } satisfies WorkerResponse)).finally(() => { executionBusy--; });
+  if (request.type === "INIT") {
+    stateMeta = meta;
+    void initialize(meta).catch((error: unknown) => postEngineError(error, meta));
     return;
   }
   if (request.type === "CANCEL_STOP") {
     stopGeneration++;
     return;
   }
+  if (request.type === "MICRO_SEEK") {
+    stopGeneration++;
+    executionGeneration++;
+    const generation = ++microReplayGeneration;
+    stateMeta = meta;
+    beginExecution();
+    void seekMicro(request.target, generation)
+      .catch((error: unknown) => postEngineError(error, meta))
+      .finally(endExecution);
+    return;
+  }
+  if (request.type === "RUN_UNTIL_CHANGED") {
+    microReplayGeneration++;
+    executionGeneration++;
+    const token = ++stopGeneration;
+    stateMeta = meta;
+    beginExecution();
+    void runUntilChanged(request.requestId, request.watch, request.maxSteps ?? 20_000,
+      request.breakpoints, token, meta)
+      .catch((error: unknown) => postEngineError(error, meta))
+      .finally(endExecution);
+    return;
+  }
   if (request.type === "RUN_TO_STOP") {
     microReplayGeneration++;
     executionGeneration++;
     const token = ++stopGeneration;
-    executionBusy++;
-    void runToStop(request.requestId, request.stopId, request.stop, request.maxSteps ?? 10_000, token).catch((error: unknown) => self.postMessage({
-      type: "ENGINE_ERROR",
-      message: error instanceof Error ? error.message : String(error),
-    } satisfies WorkerResponse)).finally(() => { executionBusy--; });
+    stateMeta = meta;
+    beginExecution();
+    void runToStop(request.requestId, request.stopId, request.stop, request.maxSteps ?? 10_000, token, meta)
+      .catch((error: unknown) => postEngineError(error, meta))
+      .finally(endExecution);
     return;
   }
   if (executionRequests.has(request.type)) {
     stopGeneration++;
     microReplayGeneration++;
     executionGeneration++;
-  } else if (executionBusy > 0 && request.type !== "INIT") {
-    // Never answer memory/thread/table/string queries from a heap that is
-    // currently being replayed or reconstructed. The UI reissues them when
-    // the next verified STATE arrives.
-    return;
-  }
-  try {
-    switch (request.type) {
-      case "INIT":
-        void initialize().catch((error: unknown) => self.postMessage({
-          type: "ENGINE_ERROR",
-          message: error instanceof Error ? error.message : String(error),
-        } satisfies WorkerResponse));
-        break;
-      case "LOAD":
-        load(request.code);
-        break;
-      case "STEP": {
-        const token = executionGeneration;
-        if (request.direction < 0) {
-          truncateHistoryFromStep(Math.max(0, stepNumber - 1));
-          executionBusy++;
-          void seekTo(stepNumber - 1, () => token === executionGeneration)
-            .catch((error: unknown) => self.postMessage({
-              type: "ENGINE_ERROR", message: error instanceof Error ? error.message : String(error),
-            } satisfies WorkerResponse)).finally(() => { executionBusy--; });
-        } else {
+    stateMeta = meta;
+    try {
+      switch (request.type) {
+        case "LOAD": {
+          const staleQueries = discardQueuedQueries();
+          try {
+            load(request.code);
+          } finally {
+            replyStaleQueries(
+              staleQueries,
+              `Queued query was discarded because LOAD advanced to generation ${loadGeneration}.`,
+            );
+          }
+          break;
+        }
+        case "STEP": {
+          const token = executionGeneration;
+          if (request.direction < 0) {
+            truncateHistoryFromStep(Math.max(0, stepNumber - 1));
+            beginExecution();
+            void seekTo(stepNumber - 1, () => token === executionGeneration)
+              .catch((error: unknown) => postEngineError(error, meta))
+              .finally(endExecution);
+          } else {
+            leaveMicroReplay();
+            branchFutureGc();
+            const status = advanceOnce();
+            postState(status);
+          }
+          break;
+        }
+        case "SEEK": {
+          const token = executionGeneration;
+          const targetStep = Math.max(0, Math.trunc(request.step));
+          if (targetStep < stepNumber) truncateHistoryFromStep(targetStep);
+          beginExecution();
+          void seekTo(request.step, () => token === executionGeneration)
+            .catch((error: unknown) => postEngineError(error, meta))
+            .finally(endExecution);
+          break;
+        }
+        case "RUN_CHUNK": {
           leaveMicroReplay();
           branchFutureGc();
-          const status = advanceOnce();
-          postState(status);
+          let status = 1;
+          let count = 0;
+          let hitBreakpoint = false;
+          const collected: LuaTransition[] = [];
+          const hooksAtStart = moduleInstance?._viz_get_runtime_hook_total() ?? 0;
+          while (count++ < request.count && status === 1) {
+            status = advanceOnce();
+            const currentState = readSnapshotWithTransition();
+            if (currentState.transition) {
+              collected.push(currentState.transition);
+              if (collected.length > 128) collected.shift();
+            }
+            if ((moduleInstance?._viz_get_runtime_hook_total() ?? 0) - hooksAtStart >= MAX_SLICE_HOOKS) break;
+            if (status === 1 && request.breakpoints?.length &&
+                currentState.snapshot.event.valid &&
+                matchesBreakpoint(request.breakpoints, currentState.snapshot.event.proto, currentState.snapshot.event.pc)) {
+              hitBreakpoint = true;
+              break;
+            }
+          }
+          const grouped = mergeConstituentTransitions(collected, "run");
+          postState(status, undefined, hitBreakpoint, undefined, undefined, undefined, undefined, undefined, undefined,
+            grouped ?? ((transition) => transition ? { ...transition, kind: "run" } : transition));
+          break;
         }
-        break;
-      }
-      case "SEEK": {
-        const token = executionGeneration;
-        const targetStep = Math.max(0, Math.trunc(request.step));
-        if (targetStep < stepNumber) truncateHistoryFromStep(targetStep);
-        executionBusy++;
-        void seekTo(request.step, () => token === executionGeneration)
-          .catch((error: unknown) => self.postMessage({
-            type: "ENGINE_ERROR", message: error instanceof Error ? error.message : String(error),
-          } satisfies WorkerResponse)).finally(() => { executionBusy--; });
-        break;
-      }
-      case "RUN_CHUNK": {
-        leaveMicroReplay();
-        branchFutureGc();
-        let status = 1;
-        let count = 0;
-        let hitBreakpoint = false;
-        const collected: LuaTransition[] = [];
-        const hooksAtStart = moduleInstance?._viz_get_runtime_hook_total() ?? 0;
-        while (count++ < request.count && status === 1) {
-          status = advanceOnce();
-          const currentState = readSnapshotWithTransition();
-          if (currentState.transition) {
-            collected.push(currentState.transition);
-            if (collected.length > 128) collected.shift();
-          }
-          if ((moduleInstance?._viz_get_runtime_hook_total() ?? 0) - hooksAtStart >= MAX_SLICE_HOOKS) break;
-          if (status === 1 && request.breakpoints?.length &&
-              currentState.snapshot.event.valid &&
-              matchesBreakpoint(request.breakpoints, currentState.snapshot.event.proto, currentState.snapshot.event.pc)) {
-            hitBreakpoint = true;
-            break;
-          }
-        }
-        const grouped = mergeConstituentTransitions(collected, "run");
-        postState(status, undefined, hitBreakpoint, undefined, undefined, undefined, undefined, undefined, undefined,
-          grouped ?? ((transition) => transition ? { ...transition, kind: "run" } : transition));
-        break;
-      }
-      case "NEXT_LINE": {
-        const token = executionGeneration;
-        executionBusy++;
-        void stepLine(request.direction ?? 1, token).catch((error: unknown) => self.postMessage({
-          type: "ENGINE_ERROR",
-          message: error instanceof Error ? error.message : String(error),
-          ...responseMeta(),
-        } satisfies WorkerResponse)).finally(() => { executionBusy--; });
-        break;
-      }
-      case "GC_STEP": {
-        if ((request.direction ?? 1) < 0) {
-          leaveMicroReplay();
-          if (gcApplied <= 0 || gcLog.length === 0) {
-            postState(undefined, undefined, false, undefined, undefined, undefined, undefined, undefined, "none",
-              () => undefined);
-            break;
-          }
-          const actionIndex = gcApplied - 1;
-          const action = gcLog[actionIndex];
-          truncateHistoryFromStep(action.atStep);
+        case "NEXT_LINE": {
           const token = executionGeneration;
-          executionBusy++;
-          void seekToCoordinate(action.atStep, actionIndex, () => token === executionGeneration, false)
-            .then((status) => {
-              if (token !== executionGeneration || status === undefined) return;
-              postState(status, undefined, false, undefined, undefined, undefined, undefined, undefined, "reversed",
-                (transition, traces, snapshot) => buildGcReverseTransition(action, actionIndex, traces, snapshot));
-            })
-            .catch((error: unknown) => self.postMessage({
-              type: "ENGINE_ERROR",
-              message: error instanceof Error ? error.message : String(error),
-              ...responseMeta(),
-            } satisfies WorkerResponse))
-            .finally(() => { executionBusy--; });
+          beginExecution();
+          void stepLine(request.direction ?? 1, token)
+            .catch((error: unknown) => postEngineError(error, meta))
+            .finally(endExecution);
           break;
         }
-        leaveMicroReplay();
-        branchFutureGc(true);
-        const gcBefore = moduleInstance ? decode<LuaGcSnapshot>(moduleInstance._viz_get_gc_json()) : undefined;
-        const result = moduleInstance?._viz_gc_step() ?? -1;
-        gcLog.push({ atStep: stepNumber, result });
-        gcApplied = gcLog.length;
-        checkpoints = checkpoints.filter((checkpoint) => checkpoint.step <= stepNumber);
-        postState(undefined, undefined, false, result, undefined, undefined, undefined, undefined, undefined,
-          (transition, traces, snapshot) => buildGcTransition(
-            gcBefore,
-            moduleInstance ? decode<LuaGcSnapshot>(moduleInstance._viz_get_gc_json()) : undefined,
-            traces, result, snapshot.step, snapshot.status,
-          ));
-        break;
-      }
-      case "RESET":
-        loadGeneration++;
-        leaveMicroReplay();
-        moduleInstance?._viz_reset();
-        if (moduleInstance) moduleInstance._viz_init();
-        resetHistory();
-        currentLedger = buildLedger([]);
-        mainThreadAddress = undefined;
-        currentCode = "";
-        stepNumber = 0;
-        proto = [];
-        microBaseHeap = undefined;
-        baseCheckpoint = undefined;
-        checkpoints = [];
-        gcLog = [];
-        gcApplied = 0;
-        traceBaseline = 0;
-        forceTraceReset = true;
-        consoleBaseline = 0;
-        forceConsoleReset = true;
-        activeMicroTarget = undefined;
-        activeMicroHit = false;
-        activeMicroIncomplete = false;
-        tableInspectAddress = undefined;
-        stringInspectAddress = undefined;
-        tableArrayOffset = 0;
-        tableNodeOffset = 0;
-        stringChainOffset = 0;
-        gcListName = undefined;
-        gcListOffset = 0;
-        postState();
-        break;
-      case "INSPECT":
-        tableInspectAddress = request.kind === "table" ? request.address : undefined;
-        stringInspectAddress = request.kind === "string" ? request.address : undefined;
-        if (request.kind === "table") {
-          tableArrayOffset = Math.max(0, Math.trunc(request.arrayOffset ?? 0));
-          tableNodeOffset = Math.max(0, Math.trunc(request.nodeOffset ?? 0));
-        } else if (request.kind === "string") {
-          stringChainOffset = Math.max(0, Math.trunc(request.chainOffset ?? 0));
-        }
-        inspectPageSize = Math.max(1, Math.min(64, Math.trunc(request.pageSize ?? 24)));
-        {
-          const tableInspector = tableInspectAddress !== undefined
-            ? decodeInspector<LuaTableInspection>(moduleInstance!._viz_inspect_table_json(
-              tableInspectAddress, tableArrayOffset, tableNodeOffset, inspectPageSize,
-            ))
-            : undefined;
-          const stringInspector = stringInspectAddress !== undefined
-            ? decodeInspector<LuaStringInspection>(moduleInstance!._viz_inspect_string_json(
-              stringInspectAddress, stringChainOffset, inspectPageSize,
-            ))
-            : undefined;
-          self.postMessage({
-            ...responseMeta(),
-            type: "INSPECT",
-            ...(tableInspector ? { tableInspector } : {}),
-            ...(stringInspector ? { stringInspector } : {}),
-          } satisfies WorkerResponse);
-        }
-        break;
-      case "INSPECT_OBJECT": {
-        const resolved = resolveObjectRequest(request);
-        if (resolved.error || resolved.address === undefined) {
-          self.postMessage({
-            ...responseMeta(request.requestId),
-            type: "OBJECT",
-            object: null,
-            error: resolved.error ?? "object is unavailable",
-            snapshotStep: stepNumber,
-          } satisfies WorkerResponse);
+        case "GC_STEP": {
+          if ((request.direction ?? 1) < 0) {
+            leaveMicroReplay();
+            if (gcApplied <= 0 || gcLog.length === 0) {
+              postState(undefined, undefined, false, undefined, undefined, undefined, undefined, undefined, "none",
+                () => undefined);
+              break;
+            }
+            const actionIndex = gcApplied - 1;
+            const action = gcLog[actionIndex];
+            truncateHistoryFromStep(action.atStep);
+            const token = executionGeneration;
+            beginExecution();
+            void seekToCoordinate(action.atStep, actionIndex, () => token === executionGeneration, false)
+              .then((status) => {
+                if (token !== executionGeneration || status === undefined) return;
+                postState(status, undefined, false, undefined, undefined, undefined, undefined, undefined, "reversed",
+                  (transition, traces, snapshot) => buildGcReverseTransition(action, actionIndex, traces, snapshot));
+              })
+              .catch((error: unknown) => postEngineError(error, meta))
+              .finally(endExecution);
+            break;
+          }
+          leaveMicroReplay();
+          branchFutureGc(true);
+          const gcBefore = moduleInstance ? decode<LuaGcSnapshot>(moduleInstance._viz_get_gc_json()) : undefined;
+          const result = moduleInstance?._viz_gc_step() ?? -1;
+          gcLog.push({ atStep: stepNumber, result });
+          gcApplied = gcLog.length;
+          checkpoints = checkpoints.filter((checkpoint) => checkpoint.step <= stepNumber);
+          postState(undefined, undefined, false, result, undefined, undefined, undefined, undefined, undefined,
+            (transition, traces, snapshot) => buildGcTransition(
+              gcBefore,
+              moduleInstance ? decode<LuaGcSnapshot>(moduleInstance._viz_get_gc_json()) : undefined,
+              traces, result, snapshot.step, snapshot.status,
+            ));
           break;
         }
-        const snapshot = readSnapshotWithTransition().snapshot;
-        try {
-          const object = inspectObjectAt(resolved.address, resolved.ledger, snapshot);
-          currentLedger = resolved.ledger;
-          self.postMessage({
-            ...responseMeta(request.requestId),
-            type: "OBJECT",
-            object,
-            snapshotStep: stepNumber,
-          } satisfies WorkerResponse);
-        } catch (error) {
-          self.postMessage({
-            ...responseMeta(request.requestId),
-            type: "OBJECT",
-            object: null,
-            error: error instanceof Error ? error.message : String(error),
-            snapshotStep: stepNumber,
-          } satisfies WorkerResponse);
+        case "RESET": {
+          const staleQueries = discardQueuedQueries();
+          loadGeneration++;
+          stateMeta = { ...meta, loadGeneration };
+          leaveMicroReplay();
+          moduleInstance?._viz_reset();
+          if (moduleInstance) moduleInstance._viz_init();
+          resetHistory();
+          currentLedger = buildLedger([]);
+          mainThreadAddress = undefined;
+          currentCode = "";
+          stepNumber = 0;
+          proto = [];
+          microBaseHeap = undefined;
+          baseCheckpoint = undefined;
+          checkpoints = [];
+          gcLog = [];
+          gcApplied = 0;
+          traceBaseline = 0;
+          forceTraceReset = true;
+          consoleBaseline = 0;
+          forceConsoleReset = true;
+          activeMicroTarget = undefined;
+          activeMicroHit = false;
+          activeMicroIncomplete = false;
+          tableInspectAddress = undefined;
+          stringInspectAddress = undefined;
+          tableArrayOffset = 0;
+          tableNodeOffset = 0;
+          stringChainOffset = 0;
+          gcListName = undefined;
+          gcListOffset = 0;
+          postState();
+          replyStaleQueries(
+            staleQueries,
+            `Queued query was discarded because RESET advanced to generation ${loadGeneration}.`,
+          );
+          break;
         }
-        break;
       }
-      case "QUERY_HISTORY": {
-        const snapshot = readSnapshotWithTransition().snapshot;
-        self.postMessage({
-          ...responseMeta(request.requestId),
-          type: "HISTORY",
-          requestId: request.requestId,
-          snapshotStep: snapshot.step,
-          page: queryHistory(request, snapshot.step),
-        } satisfies WorkerResponse);
-        break;
-      }
-      case "SYMBOLIC_EXEC": {
-        leaveMicroReplay();
-        const symbolic = decode<LuaSymbolicTrace>(moduleInstance!._viz_symbolic_json(
-          request.protoAddress, request.lastPc, request.reg,
-        ));
-        self.postMessage({ ...responseMeta(), type: "SYMBOLIC", symbolic } satisfies WorkerResponse);
-        break;
-      }
-      case "RESOLVE_INDEX": {
-        const result = decode<{ index: number; valid?: boolean; address?: number; syntheticNil?: boolean; value?: LuaValueEntry; error?: string }>(
-          moduleInstance!._viz_index_json(Math.trunc(request.index)),
-        );
-        self.postMessage({ ...responseMeta(), type: "INDEX", result } satisfies WorkerResponse);
-        break;
-      }
-      case "GET_THREADS": {
-        const threads = decode<{ threads: LuaThreadInfo[] }>(moduleInstance!._viz_get_threads_json()).threads;
-        self.postMessage({ ...responseMeta(), type: "THREADS", threads } satisfies WorkerResponse);
-        break;
-      }
-      case "INSPECT_THREAD": {
-        const result = decode<LuaSnapshot & { error?: string; transition?: LuaTransition }>(
-          moduleInstance!._viz_get_thread_snapshot_json(request.address >>> 0),
-        );
-        delete result.transition;
-        self.postMessage(
-          result.error
-            ? { ...responseMeta(), type: "THREAD_SNAPSHOT", address: request.address, snapshot: null, error: result.error } satisfies WorkerResponse
-            : { ...responseMeta(), type: "THREAD_SNAPSHOT", address: request.address, snapshot: result } satisfies WorkerResponse,
-        );
-        break;
-      }
-      case "INSPECT_GC_LIST":
-        leaveMicroReplay();
-        gcListName = request.name;
-        gcListOffset = Math.max(0, Math.trunc(request.offset));
-        self.postMessage({ ...responseMeta(), type: "GC_LIST", gcList: inspectGcListPage() ?? null } satisfies WorkerResponse);
-        break;
-      case "READ_MEMORY": {
-        if (!moduleInstance) throw new Error("Lua runtime has not initialized");
-        const start = request.address >>> 0;
-        const length = Math.max(0, Math.min(1_048_576, Math.trunc(request.length)));
-        const heap = moduleInstance.HEAPU8;
-        const end = Math.min(start + length, heap.length);
-        const bytes = start >= heap.length ? [] : Array.from(heap.subarray(start, end));
-        self.postMessage({
-          ...responseMeta(request.requestId),
-          type: "MEMORY",
-          address: start,
-          length,
-          snapshotStep: stepNumber,
-          memorySize: heap.length,
-          bytes,
-        } satisfies WorkerResponse);
-        break;
-      }
+    } catch (error) {
+      postEngineError(error, stateMeta ?? meta);
     }
-  } catch (error) {
-    self.postMessage({
-      type: "ENGINE_ERROR",
-      message: error instanceof Error ? error.message : String(error),
-    } satisfies WorkerResponse);
+    return;
   }
+  if (READ_ONLY_QUERY_TYPES.has(request.type)) {
+    if (executionBusy > 0) {
+      if (queryQueue.length >= MAX_QUEUED_QUERIES) {
+        postQueryError(
+          "Query queue is full; retry after the current execution state settles.",
+          meta,
+          "QUERY_QUEUE_FULL",
+          true,
+        );
+        return;
+      }
+      queryQueue.push({ request, meta, generation: loadGeneration });
+      return;
+    }
+    try {
+      handleQueryRequest(request, meta);
+    } catch (error) {
+      postEngineError(error, meta);
+    }
+    return;
+  }
+  postEngineError(new Error(`Unsupported worker request: ${String((request as { type?: unknown }).type)}`), meta);
 };

@@ -269,7 +269,7 @@ async function createWorkerHarness() {
   };
   const requestState = (message) => request(message, (item) => item.type === "STATE" || item.type === "ENGINE_ERROR");
   const cleanup = () => rm(directory, { recursive: true, force: true });
-  return { send, waitFor, request, requestState, cleanup };
+  return { send, waitFor, request, requestState, pending: () => queue.slice(), cleanup };
 }
 
 async function testWorkerMicroPosition() {
@@ -635,8 +635,243 @@ return weak`);
   }
 }
 
+async function testWorkerQueuedQueries() {
+  const harness = await createWorkerHarness();
+  const longProgram = `
+local t = { x = 42 }
+local s = 0
+for i = 1, 2000 do s = s + i end
+return t`;
+  try {
+    await harness.request({ type: "INIT" }, (message) => message.type === "READY");
+    const load = async (code) => {
+      const state = await harness.requestState({ type: "LOAD", code });
+      assert.equal(state.type, "STATE", state.message);
+      return state;
+    };
+    const step = async () => {
+      const state = await harness.requestState({ type: "STEP", direction: 1 });
+      assert.equal(state.type, "STATE", state.message);
+      return state;
+    };
+
+    let state = await load(longProgram);
+    const generation = state.loadGeneration;
+    let tableId;
+    for (let index = 0; index < 40; index++) {
+      state = await step();
+      tableId = state.transition?.changes.find((change) =>
+        change.kind === "object" && change.field === "x" && change.objectId)?.objectId;
+      if (tableId) break;
+      if (state.snapshot.status !== 1) break;
+    }
+    assert.ok(tableId, "table identity captured before queued async seek");
+
+    const seekRequest = {
+      type: "SEEK", step: 1500, workspaceId: "echo-ws", loadGeneration: generation,
+    };
+    harness.send(seekRequest);
+    harness.send({
+      type: "READ_MEMORY", address: 0, length: 32, requestId: 201,
+      workspaceId: "echo-ws", loadGeneration: generation,
+    });
+    harness.send({
+      type: "INSPECT_OBJECT", objectId: tableId, requestId: 202,
+      workspaceId: "echo-ws", loadGeneration: generation,
+    });
+    harness.send({
+      type: "QUERY_HISTORY", requestId: 203, scope: "changes", offset: 0, limit: 20,
+      workspaceId: "echo-ws", loadGeneration: generation,
+    });
+    harness.send({
+      type: "GET_THREADS", requestId: 204,
+      workspaceId: "echo-ws", loadGeneration: generation,
+    });
+
+    const finalState = await harness.waitFor((message) =>
+      message.type === "STATE" && message.snapshot?.step === 1500);
+    assert.equal(finalState.workspaceId, "echo-ws");
+    assert.equal(finalState.loadGeneration, generation);
+    const memory = await harness.waitFor((message) => message.type === "MEMORY");
+    const object = await harness.waitFor((message) => message.type === "OBJECT");
+    const history = await harness.waitFor((message) => message.type === "HISTORY");
+    const threads = await harness.waitFor((message) => message.type === "THREADS");
+    assert.equal(memory.requestId, 201);
+    assert.equal(memory.workspaceId, "echo-ws");
+    assert.equal(memory.loadGeneration, generation);
+    assert.equal(memory.snapshotStep, finalState.snapshot.step);
+    assert.equal(memory.bytes.length, 32);
+    assert.equal(object.requestId, 202);
+    assert.equal(object.workspaceId, "echo-ws");
+    assert.equal(object.loadGeneration, generation);
+    assert.equal(object.snapshotStep, finalState.snapshot.step);
+    assert.equal(object.object.objectId, tableId);
+    assert.equal(object.object.entries.find((entry) => entry.key.value === "x")?.value.value, 42);
+    assert.equal(history.requestId, 203);
+    assert.equal(history.workspaceId, "echo-ws");
+    assert.equal(history.loadGeneration, generation);
+    assert.equal(history.snapshotStep, finalState.snapshot.step);
+    assert.ok(history.page.entries.length > 0);
+    assert.equal(threads.requestId, 204);
+    assert.equal(threads.workspaceId, "echo-ws");
+    assert.equal(threads.loadGeneration, generation);
+    assert.ok(threads.threads.length > 0);
+
+    // A newer LOAD discards queries still queued behind the superseded seek.
+    state = await load(`
+local s = 0
+for i = 1, 4000 do s = s + i end
+return s`);
+    const loadGeneration = state.loadGeneration;
+    harness.send({ type: "SEEK", step: 3000, loadGeneration });
+    harness.send({ type: "READ_MEMORY", address: 0, length: 16, requestId: 301, workspaceId: "echo-ws", loadGeneration });
+    harness.send({ type: "INSPECT_OBJECT", objectId: "missing-object", requestId: 302, workspaceId: "echo-ws", loadGeneration });
+    harness.send({ type: "QUERY_HISTORY", requestId: 303, scope: "changes", offset: 0, limit: 10, workspaceId: "echo-ws", loadGeneration });
+    harness.send({ type: "LOAD", code: "return 1", workspaceId: "echo-ws", loadGeneration });
+    const loaded = await harness.waitFor((message) =>
+      message.type === "STATE" && message.loadGeneration === loadGeneration + 1);
+    assert.equal(loaded.snapshot.step, 0);
+    for (const requestId of [301, 302, 303]) {
+      const stale = await harness.waitFor((message) =>
+        message.type === "ERROR" && message.requestId === requestId);
+      assert.equal(stale.code, "STALE_LOAD_GENERATION");
+      assert.equal(stale.workspaceId, "echo-ws");
+      assert.equal(stale.loadGeneration, loadGeneration);
+    }
+    assert.ok(!harness.pending().some((message) =>
+      message.requestId === 301 || message.requestId === 302 || message.requestId === 303),
+      "stale queued queries never run against the new load generation");
+    const current = await harness.request({
+      type: "QUERY_HISTORY", requestId: 304, scope: "changes", offset: 0, limit: 10,
+      workspaceId: "echo-ws", loadGeneration: loadGeneration + 1,
+    }, (message) => message.type === "HISTORY");
+    assert.equal(current.snapshotStep, 0);
+    assert.equal(current.loadGeneration, loadGeneration + 1);
+
+    // RESET also discards stale queued queries from the previous generation.
+    state = await load(`
+local s = 0
+for i = 1, 4000 do s = s + i end
+return s`);
+    const resetGeneration = state.loadGeneration;
+    harness.send({ type: "SEEK", step: 3000, loadGeneration: resetGeneration });
+    harness.send({ type: "QUERY_HISTORY", requestId: 401, scope: "events", offset: 0, limit: 5, loadGeneration: resetGeneration });
+    harness.send({ type: "RESET", loadGeneration: resetGeneration });
+    const resetState = await harness.waitFor((message) =>
+      message.type === "STATE" && message.loadGeneration === resetGeneration + 1);
+    assert.equal(resetState.snapshot.step, 0);
+    const resetStale = await harness.waitFor((message) =>
+      message.type === "ERROR" && message.requestId === 401);
+    assert.equal(resetStale.code, "STALE_LOAD_GENERATION");
+    assert.equal(resetStale.loadGeneration, resetGeneration);
+    assert.ok(!harness.pending().some((message) => message.requestId === 401));
+  } finally {
+    await harness.cleanup();
+  }
+}
+
+async function testWorkerRequestIdentity() {
+  const harness = await createWorkerHarness();
+  try {
+    await harness.request({ type: "INIT" }, (message) => message.type === "READY");
+    const loaded = await harness.requestState({ type: "LOAD", code: "local a = 1\nreturn a" });
+    assert.equal(loaded.type, "STATE", loaded.message);
+    const generation = loaded.loadGeneration;
+
+    const staleQuery = await harness.request({
+      type: "QUERY_HISTORY", requestId: 501, scope: "changes", offset: 0, limit: 10,
+      workspaceId: "stale-ws", loadGeneration: generation - 1,
+    }, (message) => message.type === "ERROR" || message.type === "HISTORY");
+    assert.equal(staleQuery.type, "ERROR");
+    assert.equal(staleQuery.code, "STALE_LOAD_GENERATION");
+    assert.equal(staleQuery.workspaceId, "stale-ws");
+    assert.equal(staleQuery.loadGeneration, generation - 1);
+    assert.equal(staleQuery.requestId, 501);
+
+    harness.send({
+      type: "STEP", direction: 1, requestId: 502,
+      workspaceId: "stale-ws", loadGeneration: generation - 1,
+    });
+    const staleExecution = await harness.waitFor((message) =>
+      message.requestId === 502 && (message.type === "ERROR" || message.type === "STATE" || message.type === "ENGINE_ERROR"));
+    assert.equal(staleExecution.type, "ERROR");
+    assert.equal(staleExecution.code, "STALE_LOAD_GENERATION");
+    assert.ok(!harness.pending().some((message) => message.type === "STATE"),
+      "stale execution request does not run");
+
+    const echoedQuery = await harness.request({
+      type: "QUERY_HISTORY", requestId: 503, scope: "changes", offset: 0, limit: 10,
+      workspaceId: "custom-ws", loadGeneration: generation,
+    }, (message) => message.type === "HISTORY" || message.type === "ERROR");
+    assert.equal(echoedQuery.type, "HISTORY");
+    assert.equal(echoedQuery.workspaceId, "custom-ws");
+    assert.equal(echoedQuery.loadGeneration, generation);
+    assert.equal(echoedQuery.requestId, 503);
+    assert.equal(echoedQuery.snapshotStep, 0, "stale STEP did not advance execution");
+
+    const stepped = await harness.requestState({
+      type: "STEP", direction: 1, requestId: 504,
+      workspaceId: "step-ws", loadGeneration: generation,
+    });
+    assert.equal(stepped.type, "STATE", stepped.message);
+    assert.equal(stepped.workspaceId, "step-ws");
+    assert.equal(stepped.loadGeneration, generation);
+    assert.equal(stepped.requestId, 504);
+    assert.ok(stepped.snapshot.step > 0);
+  } finally {
+    await harness.cleanup();
+  }
+}
+
+async function testWorkerQueryQueueBound() {
+  const harness = await createWorkerHarness();
+  try {
+    await harness.request({ type: "INIT" }, (message) => message.type === "READY");
+    const loaded = await harness.requestState({
+      type: "LOAD",
+      code: "local s = 0\nfor i = 1, 4000 do s = s + i end\nreturn s",
+    });
+    assert.equal(loaded.type, "STATE", loaded.message);
+    const generation = loaded.loadGeneration;
+    harness.send({ type: "SEEK", step: 3000, loadGeneration: generation });
+    const total = 70;
+    for (let index = 0; index < total; index++) {
+      harness.send({
+        type: "GET_THREADS", requestId: 600 + index,
+        workspaceId: "queue-ws", loadGeneration: generation,
+      });
+    }
+    const overflow = [];
+    for (let index = 0; index < total - 64; index++) {
+      const error = await harness.waitFor((message) => message.type === "ERROR");
+      assert.equal(error.code, "QUERY_QUEUE_FULL");
+      assert.equal(error.retryable, true);
+      assert.equal(error.workspaceId, "queue-ws");
+      assert.equal(error.loadGeneration, generation);
+      overflow.push(error.requestId);
+    }
+    assert.deepEqual(overflow, [664, 665, 666, 667, 668, 669]);
+    const finalState = await harness.waitFor((message) =>
+      message.type === "STATE" && message.snapshot?.step === 3000);
+    assert.equal(finalState.loadGeneration, generation);
+    const answered = [];
+    for (let index = 0; index < 64; index++) {
+      const threads = await harness.waitFor((message) => message.type === "THREADS");
+      assert.equal(threads.workspaceId, "queue-ws");
+      assert.equal(threads.loadGeneration, generation);
+      answered.push(threads.requestId);
+    }
+    assert.deepEqual(answered, Array.from({ length: 64 }, (_, index) => 600 + index));
+  } finally {
+    await harness.cleanup();
+  }
+}
+
 await testDirectTransitions();
 await testAddressReuseIdentity();
 await testWorkerMicroPosition();
 await testWorkerRuntime();
+await testWorkerQueuedQueries();
+await testWorkerRequestIdentity();
+await testWorkerQueryQueueBound();
 console.log("Runtime transition, inspection, history, watch and GC evidence tests passed");

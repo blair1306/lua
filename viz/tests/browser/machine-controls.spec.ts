@@ -179,7 +179,7 @@ for (const viewport of VIEWPORTS) {
       await enterProgram(page, COROUTINE);
       await showPane(page, "calls");
 
-      const threadSelect = page.getByLabel("Inspect thread");
+      const threadSelect = page.getByLabel("Inspect thread", { exact: true });
       await expect(threadSelect).toBeVisible();
       const hasSuspended = async () => (await threadSelect.locator("option").allTextContents())
         .some((text) => text.includes("yield") && !text.includes("active"));

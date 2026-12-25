@@ -162,6 +162,8 @@ for (const requirement of [
   "src/workbench/ChangesPane.tsx",
   "src/engine/machineModel.ts",
   "src/engine/sourceBundle.ts",
+  "src/engine/watchTargets.ts",
+  "src/engine/referenceTargets.ts",
   "src/workbench/EditorPane.tsx",
   "src/workbench/HeapCanvas.tsx",
   "src/workbench/HexViewer.tsx",
@@ -173,6 +175,7 @@ for (const requirement of [
   "tests/browser/machine-controls.spec.ts",
   "tests/browser/machine-gc.spec.ts",
   "tests/browser/machine-state.spec.ts",
+  "tests/browser/machine-history.spec.ts",
   "tests/runtime-transitions.mjs",
   "scripts/run-browser-tests.mjs",
 ]) {

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import "../machine-v2-frames.css";
 import type { LuaCallInfo, LuaProto, LuaSnapshot, LuaThreadInfo } from "../worker/protocol";
+import { formatAddress } from "../engine/machineModel";
+import { addressButtonTitle, parseLuaAddress } from "../engine/referenceTargets";
 import { liveLocalName } from "./locals";
 
 function displayValue(value: string | number | boolean) {
@@ -21,19 +23,24 @@ export function MachineFramesPane({
   protos,
   onInspectValue,
   onInspectUpvalue,
+  onInspectAddress,
   selectedRegister,
   threads,
   inspectedThread,
   onSelectThread,
+  defaultShowPhysical = false,
 }: {
   snapshot?: LuaSnapshot;
   protos: LuaProto[];
   onInspectValue?: (slot: number) => void;
   onInspectUpvalue?: (address: number) => void;
+  /** Inspect any rendered Lua address (stack slots, captures, pointer values) by numeric address. */
+  onInspectAddress?: (address: number) => void;
   selectedRegister?: number;
   threads?: LuaThreadInfo[];
   inspectedThread?: { address: number; snapshot: LuaSnapshot };
   onSelectThread?: (address?: number) => void;
+  defaultShowPhysical?: boolean;
 }) {
   const byAddress = useMemo(() => new Map(protos.map((proto) => [proto.address, proto])), [protos]);
   const inspecting = Boolean(inspectedThread);
@@ -41,7 +48,7 @@ export function MachineFramesPane({
   const frames = useMemo(() => [...(shown?.callInfos ?? [])].reverse(), [shown?.callInfos]);
   const current = frames.find((frame) => frame.current) ?? frames[0];
   const [selectedAddress, setSelectedAddress] = useState<number>();
-  const [showPhysical, setShowPhysical] = useState(false);
+  const [showPhysical, setShowPhysical] = useState(defaultShowPhysical);
 
   useEffect(() => {
     setSelectedAddress(undefined);
@@ -81,7 +88,7 @@ export function MachineFramesPane({
             aria-current={isSelected ? "true" : undefined}
             className={`machine-v2-frame ${liveFrame ? "machine-v2-frame-live" : ""} ${isSelected ? "machine-v2-frame-selected" : ""}`}
             onClick={() => setSelectedAddress(frame.address)}
-            title={`CallInfo @0x${frame.address.toString(16)} · base slot ${frame.baseSlot}`}
+            title={`CallInfo ${formatAddress(frame.address)} · base slot ${frame.baseSlot}`}
           >
             <span className="machine-v2-frame-marker" aria-hidden="true">{liveFrame ? "▸" : " "}</span>
             <span className="machine-v2-frame-name">{frameName(frame, byAddress)}</span>
@@ -114,28 +121,62 @@ export function MachineFramesPane({
           {registers.map((slot, index) => {
             const local = frameLookupName(selected, byAddress, slot.slot - selected.baseSlot);
             const captures = shown?.openUpvalues.filter((upvalue) => upvalue.slot === slot.slot) ?? [];
-            const pointer = typeof slot.value === "string" && slot.value.startsWith("@0x");
+            const pointerAddress = typeof slot.value === "string" ? parseLuaAddress(slot.value) : undefined;
+            const valueAction = onInspectValue
+              ? () => onInspectValue(slot.slot)
+              : pointerAddress !== undefined && onInspectAddress
+                ? () => onInspectAddress(pointerAddress)
+                : undefined;
+            const slotTitle = addressButtonTitle(slot.address, `stack slot ${slot.slot}`);
             const selectedLive = !inspecting && current?.address === selected.address && selectedRegister === index;
             return <div className={`machine-v2-register-row ${captures.length ? "machine-v2-register-captured" : ""} ${selectedLive ? "machine-v2-register-selected" : ""}`} role="row" key={slot.slot}>
-              {showPhysical && <code role="cell" title={`StackValue @0x${slot.address.toString(16)}`}>{slot.slot}</code>}
+              {showPhysical && <code role="cell" className="machine-v2-slot-cell" title={`StackValue ${formatAddress(slot.address)}`}>
+                <span className="machine-v2-slot-index">{slot.slot}</span>
+                {onInspectAddress
+                  ? <button
+                    type="button"
+                    className="machine-v2-link machine-v2-address-link machine-v2-slot-address"
+                    onClick={() => onInspectAddress(slot.address)}
+                    title={slotTitle}
+                    aria-label={slotTitle}
+                  >{formatAddress(slot.address)}</button>
+                  : <span className="machine-v2-slot-address">{formatAddress(slot.address)}</span>}
+              </code>}
               <code role="cell">R{index}</code>
               <span role="cell" className="machine-v2-register-name">{local || "—"}</span>
               <span role="cell" className={`machine-v2-type machine-v2-type-${slot.tag}`}>{slot.tag}</span>
               <button
+                type="button"
                 role="cell"
                 className="machine-v2-register-value"
                 aria-pressed={selectedLive}
-                disabled={!onInspectValue}
-                title={pointer ? `Inspect object ${slot.value}` : `Inspect ${local || `R${index}`} in the stack`}
-                onClick={() => onInspectValue?.(slot.slot)}
+                disabled={!valueAction}
+                title={pointerAddress !== undefined
+                  ? `${addressButtonTitle(pointerAddress, `object in ${local || `R${index}`}`)} · select register`
+                  : `Inspect ${local || `R${index}`} in the stack`}
+                onClick={valueAction}
               >{displayValue(slot.value)}</button>
               {captures.length > 0 && <div className="machine-v2-captures">
                 <span>captured by</span>
-                {captures.map((capture) => <button
-                  key={capture.address}
-                  onClick={() => onInspectUpvalue?.(capture.address)}
-                  title={`Open UpVal @0x${capture.address.toString(16)} points to slot ${capture.slot}`}
-                >UpVal @0x{capture.address.toString(16).slice(-6)}</button>)}
+                {captures.map((capture) => {
+                  const captureTitle = addressButtonTitle(capture.address, `UpVal pointing to slot ${capture.slot}`);
+                  const captureAction = onInspectAddress
+                    ? () => onInspectAddress(capture.address)
+                    : onInspectUpvalue
+                      ? () => onInspectUpvalue(capture.address)
+                      : undefined;
+                  const label = `UpVal @0x${capture.address.toString(16).slice(-6)}`;
+                  return captureAction
+                    ? <button
+                      type="button"
+                      key={capture.address}
+                      className="machine-v2-link machine-v2-address-link"
+                      onClick={captureAction}
+                      title={captureTitle}
+                      aria-label={captureTitle}
+                    >{label}</button>
+                    : <span key={capture.address} className="machine-v2-capture-address" title={captureTitle}>{label}</span>;
+                })}
               </div>}
             </div>;
           })}

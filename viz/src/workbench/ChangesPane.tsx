@@ -54,6 +54,12 @@ export type ChangesPaneProps = {
   canNextChange?: boolean;
   changeFilter?: string;
   onFilterChange?: (query: string) => void;
+  /** Explicit seek action, separate from selecting a change for inspection. */
+  onGoToChange?: (change: LuaChange, group: ChangeGroup) => void;
+  onLoadOlderChanges?: () => void;
+  canLoadOlderChanges?: boolean;
+  loadingChanges?: boolean;
+  changeSeekStatus?: string;
 
   /* Watches tab */
   watchEntries?: WatchEntry[];
@@ -80,6 +86,10 @@ export type ChangesPaneProps = {
   onEventKindChange?: (kind: string) => void;
   eventSubject?: string;
   onEventSubjectChange?: (subject: string) => void;
+  onLoadOlderEvents?: () => void;
+  canLoadOlderEvents?: boolean;
+  loadingEvents?: boolean;
+  eventTotal?: number;
 
   /* Console / Raw memory slots */
   console?: ReactNode;
@@ -112,6 +122,11 @@ export function ChangesPane({
   canNextChange,
   changeFilter,
   onFilterChange,
+  onGoToChange,
+  onLoadOlderChanges,
+  canLoadOlderChanges,
+  loadingChanges,
+  changeSeekStatus,
   watchEntries = [],
   watchChanges,
   watchAvailability,
@@ -132,6 +147,10 @@ export function ChangesPane({
   onEventKindChange,
   eventSubject,
   onEventSubjectChange,
+  onLoadOlderEvents,
+  canLoadOlderEvents,
+  loadingEvents,
+  eventTotal,
   console,
   rawMemory,
   className,
@@ -272,6 +291,7 @@ export function ChangesPane({
       className="machine-v2-tabpanel"
     >
       <AvailabilityNotices availability={changeAvailability} noun="changes" />
+      {changeSeekStatus ? <p className="machine-v2-history-status" role="status">{changeSeekStatus}</p> : null}
       <div className="machine-v2-changes-toolbar">
         <label className="machine-v2-filter-label">
           <span>Filter</span>
@@ -306,6 +326,16 @@ export function ChangesPane({
           >Next →</button>
         </div>
       </div>
+      {onLoadOlderChanges ? <div className="machine-v2-history-bar" role="group" aria-label="Change history paging">
+        <button
+          type="button"
+          className="machine-v2-button"
+          onClick={onLoadOlderChanges}
+          disabled={!canLoadOlderChanges || loadingChanges}
+          title="Load older retained changes from the worker history"
+        >Load older</button>
+        {loadingChanges ? <span role="status">Loading older changes…</span> : null}
+      </div> : null}
       {!hasAnyChanges
         ? <div className="machine-v2-empty" role="status">
           <strong>{changesUnavailable ? "Changes unavailable" : "No changes"}</strong>
@@ -328,7 +358,7 @@ export function ChangesPane({
               <ul className="machine-v2-change-list">
                 {rows.map(({ change, index }) => {
                   const selected = change.id === selectedChangeId;
-                  return <li key={`${change.id}-${index}`}>
+                  return <li key={`${change.id}-${index}`} className="machine-v2-change-item">
                     <button
                       type="button"
                       className={`machine-v2-change-row machine-v2-change-row-button machine-v2-change-${change.kind} ${selected ? "machine-v2-change-row-selected" : ""}`}
@@ -356,6 +386,13 @@ export function ChangesPane({
                         {change.activation ?? ""}{change.frameAddress !== undefined ? ` · frame 0x${change.frameAddress.toString(16)}` : ""}
                       </span> : null}
                     </button>
+                    <button
+                      type="button"
+                      className="machine-v2-button machine-v2-go-change"
+                      onClick={() => onGoToChange?.(change, group)}
+                      disabled={!onGoToChange}
+                      title={onGoToChange ? "Seek execution to this change's recorded step" : "Go to change callback was not supplied"}
+                    >Go to change</button>
                   </li>;
                 })}
               </ul>
@@ -414,8 +451,18 @@ export function ChangesPane({
           />
         </label>
         {hasEventFilters && <button type="button" className="machine-v2-button" onClick={() => { setKindFilter(""); setSubjectFilter(""); }}>Clear filters</button>}
-        <span className="machine-v2-filter-count" role="status">{filteredEvents.length} of {allEvents.length} events</span>
+        <span className="machine-v2-filter-count" role="status">{filteredEvents.length} of {Math.max(eventTotal ?? allEvents.length, filteredEvents.length)} events</span>
       </div>
+      {onLoadOlderEvents ? <div className="machine-v2-history-bar" role="group" aria-label="Event history paging">
+        <button
+          type="button"
+          className="machine-v2-button"
+          onClick={onLoadOlderEvents}
+          disabled={!canLoadOlderEvents || loadingEvents}
+          title="Load older retained events from the worker history"
+        >Load older</button>
+        {loadingEvents ? <span role="status">Loading older events…</span> : null}
+      </div> : null}
       <p className="machine-v2-footnote">
         Browsing an event leaves execution in place. <strong>Go to event</strong> explicitly seeks execution to that occurrence; available history may be partial or gapped.
       </p>

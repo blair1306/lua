@@ -455,4 +455,54 @@ describe("ChangesPane and WatchPanel rendering", () => {
     expect(html).toContain("freed");
     expect(html).toContain("No further observations — the watched object was freed.");
   });
+
+  it("renders previous/next recorded match navigation and worker outcome detail", () => {
+    const watch: LuaWatch = { kind: "field", objectId: "table:1", key: "x" };
+    const matches = [1, 2, 3].map((value, index) => ({
+      match: "object-mutation" as const,
+      change: {
+        id: `m${index}`,
+        kind: "object" as const,
+        label: "x",
+        subject: "table:1",
+        objectId: "table:1",
+        field: "x",
+        before: { tag: "integer", value: value - 1 },
+        after: { tag: "integer", value },
+      },
+    }));
+    const html = renderToStaticMarkup(createElement(WatchPanel, {
+      entries: [
+        { watch, status: "active", matches },
+        {
+          watch: { kind: "register", register: 1, frameAddress: 900 },
+          status: "active",
+          outcome: "cancelled",
+          outcomeReason: "cancelled",
+        },
+        {
+          watch: { kind: "local", local: "a", activation: "main chunk" },
+          status: "freed",
+          outcome: "complete",
+          outcomeReason: "watch-object-freed",
+        },
+      ],
+      onAddWatch: () => undefined,
+      onRemoveWatch: () => undefined,
+      onRunUntilChanged: () => undefined,
+      onCancelRun: () => undefined,
+      onSelectMatch: () => undefined,
+    }));
+    expect(html).toContain("aria-label=\"Previous recorded match for table:1.x\"");
+    expect(html).toContain("aria-label=\"Next recorded match for table:1.x\"");
+    expect(html).toContain("3 of 3");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Next recorded match/);
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*aria-label="Previous recorded match/);
+    expect(html).toContain("Recorded matches for table:1.x");
+    expect(html).toContain("Worker outcome: cancelled — cancelled.");
+    expect(html).toContain("Worker outcome: complete — watch-object-freed.");
+    expect(html).toContain("Run until changed");
+    expect(html).toContain("Pin a watch");
+    expect(html).toContain("Add watch");
+  });
 });
