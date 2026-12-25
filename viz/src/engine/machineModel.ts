@@ -1573,8 +1573,13 @@ function localNameMatch(want: string | undefined, change: LuaChange): boolean {
 
 function watchObjectMatches(watch: LuaWatch, change: LuaChange): boolean {
   if (watch.objectId !== undefined) {
-    if (change.objectId === watch.objectId) return true;
-    if (typeof change.subject === "string" && change.subject === watch.objectId) return true;
+    // An address is not a substitute for an object id: Lua can reuse the
+    // address after collection, so an address-only event cannot identify the
+    // watched incarnation.
+    return change.objectId === watch.objectId
+      || (typeof change.subject === "string" && change.subject === watch.objectId)
+      || change.before?.objectId === watch.objectId
+      || change.after?.objectId === watch.objectId;
   }
   if (watch.objectAddress !== undefined) {
     if (change.subject === watch.objectAddress) return true;
@@ -1984,7 +1989,7 @@ function evaluateObjectStatus(watch: LuaWatch, context: WatchStatusContext): Par
   const inspection = context.inspection;
   const inspectionMatches = Boolean(inspection && (
     (watch.objectId !== undefined && inspection.objectId === watch.objectId)
-    || (watch.objectAddress !== undefined && inspection.address === watch.objectAddress)
+    || (watch.objectId === undefined && watch.objectAddress !== undefined && inspection.address === watch.objectAddress)
   ));
   const matchingInspection = inspectionMatches ? inspection : undefined;
   if (matchingInspection?.gc?.freedStep && matchingInspection.gc.freedStep > 0) {
@@ -1993,10 +1998,22 @@ function evaluateObjectStatus(watch: LuaWatch, context: WatchStatusContext): Par
       detail: `Watched object ${matchingInspection.label || matchingInspection.objectId} was freed at step ${matchingInspection.gc.freedStep}.`,
     };
   }
-  let address = watch.objectAddress;
-  if (address === undefined && matchingInspection) address = matchingInspection.address;
+  let address = matchingInspection?.address ?? watch.objectAddress;
   if (address !== undefined && context.blocks?.length) {
+    const incarnations = context.blocks.filter((block) => block.address === address);
     const attachment = findBlockForAddress(context.blocks, address);
+    // Blocks describe address lifetimes, not object ids. They can prove that
+    // an address-only target is currently allocated, but cannot prove that a
+    // stale id still denotes the new allocation at the same address.
+    if (watch.objectId !== undefined && !matchingInspection) {
+      if (incarnations.some((block) => block.freed !== 0) && attachment?.live) {
+        return { status: "unknown", detail: `Address ${formatAddress(address)} has been reused; allocation history cannot confirm object ${watch.objectId}.` };
+      }
+      if (attachment && !attachment.live) {
+        return { status: "freed", detail: `Watched object ${watch.objectId} was freed${attachment.freedStep ? ` at step ${attachment.freedStep}` : ""}.` };
+      }
+      return { status: "unknown", detail: `Allocation data cannot confirm object id ${watch.objectId} at ${formatAddress(address)}.` };
+    }
     if (attachment && !attachment.live) {
       return {
         status: "freed",
@@ -2006,6 +2023,9 @@ function evaluateObjectStatus(watch: LuaWatch, context: WatchStatusContext): Par
     if (attachment && attachment.live) return { status: "active" };
   }
   if (matchingInspection) return { status: "active" };
+  if (watch.objectId !== undefined && address !== undefined && !matchingInspection) {
+    return { status: "unknown", detail: `No inspection confirms that object id ${watch.objectId} is the current object at ${formatAddress(address)}.` };
+  }
   if (inspection && watch.kind === "field" && !inspectionMatches) {
     return {
       status: "unknown",

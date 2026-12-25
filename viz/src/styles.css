@@ -50,11 +50,8 @@ button { cursor: pointer; }
 .toolbar button:focus-visible, .toolbar select:focus-visible, .mode-switch button:focus-visible { outline: 2px solid var(--ink-link); outline-offset: 1px; }
 .select-label { gap: 6px; color: var(--muted); font-size: 10px; }
 .select-label select { width: 195px; font-size: 11px; color: #282824; }
-.timeline { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 12px; border-bottom: 1px solid var(--line); background: #ededE9; font: 10px var(--mono); }
 .timeline-label, .section-label, .chapter-eyebrow { color: #666660; font-weight: 700; letter-spacing: .06em; font-size: 9px; }
 .timeline-current { color: #494943; white-space: nowrap; }
-.timeline input { flex: 1; height: 3px; accent-color: #526b8e; }
-.timeline-event { overflow: hidden; max-width: 42%; color: #696962; text-overflow: ellipsis; white-space: nowrap; }
 .workbench-grid { flex: 1; min-height: 0; display: grid; gap: 0; background: var(--line); }
 .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); }
 .editor-pane { grid-area: editor; }
@@ -689,8 +686,6 @@ button { cursor: pointer; }
   .toolbar-controls, .toolbar-right { flex-wrap: wrap; }
   .toolbar-controls { flex: 1 1 100%; min-width: 0; }
   .workspace-select select { width: 140px; }
-  .timeline { padding: 0 6px; gap: 6px; }
-  .timeline-event { max-width: 34%; }
   .study-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; overflow: auto; }
   .study-program { min-height: 260px; }
   .study-center { grid-template-rows: minmax(260px, 52vh) minmax(340px, auto); min-height: 600px; }

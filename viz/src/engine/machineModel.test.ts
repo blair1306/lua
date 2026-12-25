@@ -278,6 +278,42 @@ describe("watch matching and display", () => {
     expect(resolveWatchDisplay({ watch: fieldWatch, status: "freed" }).statusLabel).toBe("object freed");
   });
 
+  it("keeps address-only field watches usable without conflating stale object ids", () => {
+    const byAddress: LuaWatch = { kind: "field", objectAddress: 0x1000, key: "x" };
+    const oldMutation: LuaChange = {
+      id: "old", kind: "object", label: "x", subject: 0x1000, field: "x",
+      after: { tag: "integer", value: 1 },
+    };
+    const reusedIdMutation: LuaChange = {
+      ...oldMutation, id: "new", objectId: "table:new",
+    };
+    expect(classifyWatchChange(byAddress, oldMutation)).toBe("object-mutation");
+    expect(classifyWatchChange(
+      { kind: "field", objectId: "table:old", objectAddress: 0x1000, key: "x" },
+      reusedIdMutation,
+    )).toBeNull();
+    expect(classifyWatchChange(
+      { kind: "field", objectId: "table:old", objectAddress: 0x1000, key: "x" },
+      { id: "address-only", kind: "free", label: "free", subject: 0x1000 },
+    )).toBeNull();
+
+    const reusedBlocks: LuaBlock[] = [
+      { id: "old", address: 0x1000, size: 32, tag: 5, born: 1, freed: 7 },
+      { id: "new", address: 0x1000, size: 32, tag: 5, born: 8, freed: 0 },
+    ];
+    expect(resolveWatchStatus({ watch: byAddress, blocks: reusedBlocks }).status).toBe("active");
+    const stale = resolveWatchStatus({
+      watch: { kind: "field", objectId: "table:old", objectAddress: 0x1000, key: "x" },
+      blocks: reusedBlocks,
+    });
+    expect(stale.status).toBe("unknown");
+    expect(stale.statusDetail).toContain("reused");
+    expect(resolveWatchStatus({
+      watch: { kind: "field", objectId: "table:old", objectAddress: 0x1000, key: "x" },
+      inspection: { objectId: "table:new", address: 0x1000, kind: "table", label: "new", references: [] },
+    }).status).toBe("unknown");
+  });
+
   it("combines worker outcome, frame scope and blocks into active, exited, freed and unavailable status", () => {
     const registerWatch: LuaWatch = {
       kind: "register", register: 1, frameAddress: 900, activation: "main chunk", proto: 500,

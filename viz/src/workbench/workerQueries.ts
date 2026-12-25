@@ -1099,8 +1099,8 @@ export class WorkerQueryTracker<
         keys.add(pending.key);
       }
     }
-    const retriesRemoved = this.removeRetries(() => true);
     for (const entry of this.retryQueue.values()) keys.add(entry.key);
+    const retriesRemoved = this.removeRetries(() => true);
     return {
       pending: settledCount,
       retriesRemoved,
@@ -1130,6 +1130,8 @@ export class WorkerQueryTracker<
         keys.add(pending.key);
       }
     }
+    const matchingRetries = Array.from(this.retryQueue.values()).filter((entry) => entry.epoch === target);
+    for (const entry of matchingRetries) keys.add(entry.key);
     const retriesRemoved = this.removeRetries((entry) => entry.epoch === target);
     return {
       pending: settledCount,
@@ -1169,6 +1171,8 @@ export class WorkerQueryTracker<
         keys.add(pending.key);
       }
     }
+    const matchingRetries = Array.from(this.retryQueue.values()).filter((entry) => matches(entry.loadGeneration));
+    for (const entry of matchingRetries) keys.add(entry.key);
     const retriesRemoved = this.removeRetries((entry) => matches(entry.loadGeneration));
     return {
       pending: settledCount,

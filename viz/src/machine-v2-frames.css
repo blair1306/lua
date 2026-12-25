@@ -19,6 +19,7 @@
 .machine-v2-register-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .machine-v2-register-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .machine-v2-register-selected { border-left: 3px solid #526b8e; padding-left: 5px; }
+.machine-v2-register-object-highlighted { background: #eaf2ff; box-shadow: inset 3px 0 #3971b8; }
 .machine-v2-type { overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .machine-v2-type-integer::before, .machine-v2-type-number::before { content: "◆ "; }
 .machine-v2-type-table::before, .machine-v2-type-string::before, .machine-v2-type-function::before { content: "↗ "; }
@@ -27,6 +28,9 @@
 .machine-v2-register-value:disabled { text-decoration: none; cursor: default; }
 .machine-v2-captures { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; padding: 2px 0 0; font-size: 8px; }
 .machine-v2-captures button { height: 19px; padding: 0 4px; border: 1px solid #d8c8df; font: inherit; }
+.machine-v2-upvalue-summary { display: grid; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--machine-border, #ddd); font-size: 11px; }
+.machine-v2-upvalue-cell { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 5px 7px; border-left: 3px solid #8c69a5; background: #faf7fc; }
+.machine-v2-upvalue-cell > span { color: #555; }
 .machine-v2-frame-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 5px 8px; font: 8px var(--mono, monospace); }
 .machine-v2-empty { margin: 0; padding: 10px 8px; font: 10px/1.45 var(--mono, monospace); }
 .machine-v2-register-row:has(.machine-v2-slot-cell) { grid-template-columns: 46px 28px minmax(46px, 1fr) 58px minmax(58px, 1.4fr); }

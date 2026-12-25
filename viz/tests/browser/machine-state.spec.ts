@@ -99,6 +99,25 @@ test("directly pins an observed frame local into Watches", async ({ page }) => {
   await expect(page.locator(".machine-v2-watch-row").filter({ hasText: "local x" })).toBeVisible();
 });
 
+test("visual timeline exposes recorded execution ticks and seeks only on activation", async ({ page }) => {
+  test.setTimeout(60_000);
+  await waitReady(page);
+  for (let index = 0; index < 4; index++) {
+    const before = await stepNumber(page);
+    await page.getByRole("button", { name: "Step forward", exact: true }).click();
+    await expect.poll(() => stepNumber(page)).toBe(before + 1);
+  }
+  await page.getByRole("button", { name: "Tracks", exact: true }).click();
+  await expect(page.getByRole("group", { name: "Timeline tracks" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Events", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Execution", exact: true }).click();
+  const tick = page.getByRole("button", { name: /^transition at 1:/ }).first();
+  await expect(tick).toBeVisible();
+  expect(await stepNumber(page)).toBe(4);
+  await tick.click({ timeout: 5_000 });
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBe(1);
+});
+
 test("saved replay target restores text at step zero and seeks only on explicit replay", async ({ page }) => {
   test.setTimeout(90_000);
   await waitReady(page);
@@ -115,4 +134,28 @@ test("saved replay target restores text at step zero and seeks only on explicit 
   await page.locator(".replay-banner").getByRole("button", { name: "Replay to step 2" }).click();
   await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBe(2);
   await expect(page.locator(".replay-banner")).toHaveCount(0);
+});
+
+test("visual experiment requires an explicit prediction and reports only captured runtime changes", async ({ page }) => {
+  test.setTimeout(60_000);
+  await waitReady(page);
+  const example = page.getByLabel("Choose an example");
+  await example.selectOption("locals");
+  await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", /local count = 2/);
+  await expect(page.getByRole("button", { name: "Step once", exact: true })).toBeDisabled();
+  await page.getByRole("radio", { name: "At least one state change will be recorded" }).check();
+  const step = page.getByRole("button", { name: "Step once", exact: true });
+  await expect(step).toBeEnabled();
+  await step.click();
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect(page.locator(".ve-comparison")).toContainText("Observed:");
+  await expect(page.locator(".ve-comparison")).toContainText(/recorded state change/);
+  const firstOutcome = await page.locator(".ve-comparison p").nth(1).innerText();
+  const stepForward = page.getByRole("button", { name: "Step forward" });
+  if (await stepForward.isEnabled()) {
+    const before = await stepNumber(page);
+    await stepForward.click();
+    await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBeGreaterThan(before);
+    await expect(page.locator(".ve-comparison p").nth(1)).toHaveText(firstOutcome);
+  }
 });

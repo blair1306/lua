@@ -126,7 +126,11 @@ describe("worker query invalidation and bounded retry", () => {
     expect(queued).toMatchObject({ ok: true, created: true });
     const fullQueue = tracker.scheduleRetry({ kind: "K", key: "other", now: 0 });
     expect(fullQueue).toMatchObject({ ok: false, reason: "retry-queue-full" });
-    expect(tracker.invalidate(1)).toMatchObject({ pending: 1, retriesRemoved: 1 });
+    expect(tracker.invalidate(1)).toMatchObject({
+      pending: 1,
+      retriesRemoved: 1,
+      keys: expect.arrayContaining(["active", "queued"]),
+    });
     if (active.ok) await expect(active.promise).resolves.toMatchObject({ ok: false, reason: "epoch-invalidated" });
     expect(tracker.stats()).toMatchObject({ pending: 0, activeKeys: 0, retryQueue: 0 });
     expect(tracker.cancelAll()).toMatchObject({ pending: 0, retriesRemoved: 0 });

@@ -120,8 +120,6 @@
   .execution-controls { order: 2; flex: 1 1 100%; min-width: 0; }
   .toolbar-right { order: 1; }
   .workspace-select { order: 2; }
-  .timeline { height: 30px; }
-  .timeline-event { max-width: 27%; }
   .machine-v2-bottom .machine-v2-changes { height: 172px; }
 }
 

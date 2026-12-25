@@ -395,6 +395,18 @@ function formatRuntimeAddress(address: number | undefined): string {
   return address === undefined ? "?" : `@0x${Math.trunc(address).toString(16).padStart(8, "0")}`;
 }
 
+function sameObjectIdentity(
+  left: { objectId?: string; address?: number },
+  right: { objectId?: string; address?: number },
+): boolean {
+  const hasSharedId = left.objectId !== undefined && right.objectId !== undefined;
+  const hasSharedAddress = left.address !== undefined && right.address !== undefined;
+  if (hasSharedId && left.objectId !== right.objectId) return false;
+  if (hasSharedAddress && left.address !== right.address) return false;
+  return (hasSharedId && left.objectId === right.objectId)
+    || (hasSharedAddress && left.address === right.address);
+}
+
 function resolveObjectIdentity(context: WatchTargetContext):
   | { ok: true; objectId?: string; address?: number; label?: string }
   | { ok: false; reason: WatchTargetFailureReason; message: string } {
@@ -406,8 +418,10 @@ function resolveObjectIdentity(context: WatchTargetContext):
   }
   if (selected) {
     if (inspection) {
-      const matches = (selected.objectId !== undefined && inspection.objectId === selected.objectId)
-        || (selected.address !== undefined && inspection.address === selected.address);
+      const matches = sameObjectIdentity(selected, {
+        objectId: inspection.objectId,
+        address: inspection.address,
+      });
       if (!matches) {
         return {
           ok: false,
@@ -605,16 +619,13 @@ function watchMatchesObservedObject(
   address: number | undefined,
   objectId: string | undefined,
 ): boolean {
-  if (watch.objectId && objectId && watch.objectId === objectId) return true;
-  if (watch.objectAddress !== undefined && address !== undefined && watch.objectAddress === address) return true;
+  const watchIdentity = { objectId: watch.objectId, address: watch.objectAddress };
+  if (sameObjectIdentity(watchIdentity, { objectId, address })) return true;
   const inspection = context.inspection;
-  if (watch.objectId && inspection && inspection.objectId === watch.objectId && address !== undefined && inspection.address === address) {
-    return true;
-  }
-  if (watch.objectAddress !== undefined && inspection && inspection.address === watch.objectAddress && objectId && inspection.objectId === objectId) {
-    return true;
-  }
-  return false;
+  return Boolean(inspection && sameObjectIdentity(watchIdentity, {
+    objectId: inspection.objectId,
+    address: inspection.address,
+  }) && sameObjectIdentity({ objectId: inspection.objectId, address: inspection.address }, { objectId, address }));
 }
 
 function autoStableRoot(watch: LuaWatch, context: WatchTargetContext): StableWatchRoot | undefined {

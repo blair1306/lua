@@ -47,6 +47,16 @@ export type OperationCausality = {
   currentValueText?: string;
   scopeLabel?: string;
   lastWrite?: { step?: number | null; label: string; arrow: string };
+  /** Evidence source for the displayed current value (not a causal claim). */
+  currentValueSource?: string;
+  /** Recorded transition endpoints, when both are present. */
+  comparison?: { before: string; after: string; label?: string };
+  /** Other observed bindings that currently reference the same object. */
+  aliases?: string[];
+  /** Binding replacement and object/field mutation are different events. */
+  distinction?: string;
+  recentWrites?: Array<{ step: number | null; category: string; label: string; arrow: string }>;
+  historyStatus?: string;
 };
 
 export type OperationPaneProps = {
@@ -261,7 +271,7 @@ export function OperationPane({
     C implementation{cImplementationLabel ? ` · ${cImplementationLabel}` : ""}
   </button>;
 
-  return <section className={`machine-v2-pane machine-v2-operation ${className ?? ""}`} aria-label="Current operation">
+  return <section className={`machine-v2-pane machine-v2-operation ${className ?? ""}`} aria-label="Current operation" tabIndex={0}>
     <header className="machine-v2-pane-head">
       <div className="machine-v2-pane-title">
         <h2>Current operation</h2>
@@ -287,13 +297,28 @@ export function OperationPane({
         {causality.currentValueText && <div className="machine-v2-causality-value">
           <span className="machine-v2-kicker">Current value</span>
           <code>{causality.currentValueText}</code>
-          <span className="machine-v2-muted">{causality.scopeLabel ?? "scope unavailable"}</span>
+          <span className="machine-v2-muted">{causality.currentValueSource ?? causality.scopeLabel ?? "Current value source unavailable"}</span>
         </div>}
         {causality.lastWrite && <div className="machine-v2-causality-value">
           <span className="machine-v2-kicker">Last observed write · step {causality.lastWrite.step ?? "—"}</span>
           <span>{causality.lastWrite.label}</span>
           <code>{causality.lastWrite.arrow}</code>
         </div>}
+        {causality.comparison && <div className="machine-v2-causality-value">
+          <span className="machine-v2-kicker">{causality.comparison.label ?? "Recorded before / after"}</span>
+          <code>{causality.comparison.before} → {causality.comparison.after}</code>
+        </div>}
+        {causality.aliases?.length ? <p className="machine-v2-description">
+          Current aliases: {causality.aliases.join(", ")}
+        </p> : null}
+        {causality.distinction && <p className="machine-v2-muted">{causality.distinction}</p>}
+        {causality.recentWrites && causality.recentWrites.length > 1 && <ol className="machine-v2-causality-history" aria-label="Recent observed writes">
+          {causality.recentWrites.map((write, index) => <li key={`${write.step ?? "unknown"}-${index}`}>
+            <span>step {write.step ?? "—"} · {write.category} · {write.label}</span>
+            <code>{write.arrow}</code>
+          </li>)}
+        </ol>}
+        {causality.historyStatus && <p className="machine-v2-muted">{causality.historyStatus}</p>}
       </section>}
       {!live && <div className="machine-v2-notice machine-v2-notice-selected" role="status">
         Viewing a selected historical transition. Execution position is unchanged; use Return to execution to follow live state.

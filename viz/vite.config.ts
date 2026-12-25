@@ -46,7 +46,7 @@ export default defineConfig({
     cssMinify: "lightningcss",
     terserOptions: {
       ecma: 2022,
-      compress: { passes: 2, unsafe: true },
+      compress: { passes: 2, unsafe: true, pure_getters: true, unsafe_arrows: true, drop_console: true },
       mangle: true,
       format: { comments: false },
     },

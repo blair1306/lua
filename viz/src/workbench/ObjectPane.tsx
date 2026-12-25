@@ -25,6 +25,8 @@ export type { ObjectSelectionTarget, ObjectReferenceGraph, ObjectGraphNode, Obje
 export type ObjectPaneProps = {
   inspection?: LuaObjectInspection | null;
   selectedObjectId?: string | null;
+  /** Stable cross-pane selection identity. A matching object ID or address is highlighted. */
+  highlightedTarget?: ObjectSelectionTarget | null;
   snapshot?: LuaSnapshot | null;
   proto?: LuaProto | null;
   blocks?: LuaBlock[] | null;
@@ -222,6 +224,7 @@ function relationLabel(relationship: string): string {
 export function ObjectPane({
   inspection,
   selectedObjectId,
+  highlightedTarget,
   snapshot,
   proto,
   blocks,
@@ -309,6 +312,10 @@ export function ObjectPane({
     : selectedObjectId
       ? { objectId: selectedObjectId }
       : null;
+  const inspectionHighlighted = Boolean(inspection && highlightedTarget && (
+    (highlightedTarget.objectId && highlightedTarget.objectId === inspection.objectId)
+    || (highlightedTarget.address !== undefined && highlightedTarget.address === inspection.address)
+  ));
   const blockAssist = selectedNode?.block
     ? { block: selectedNode.block, live: selectedNode.blockLive !== false, freedStep: selectedNode.freedStep }
     : findBlockForAddress(blocks, inspection?.address);
@@ -372,6 +379,10 @@ export function ObjectPane({
 
   const renderNodeList = (nodes: ObjectGraphNode[]) => <ul className="machine-v2-object-node-list">
     {nodes.map((node) => {
+      const externallyHighlighted = Boolean(highlightedTarget && (
+        (highlightedTarget.objectId && highlightedTarget.objectId === node.objectId)
+        || (highlightedTarget.address !== undefined && highlightedTarget.address === node.address)
+      ));
       if (!onInspectAddress) {
         const content = <>
           <div className="machine-v2-node-title">
@@ -391,13 +402,13 @@ export function ObjectPane({
             </span>)}
           </div> : null}
         </>;
-        return <li className={`machine-v2-object-node ${node.selected ? "machine-v2-object-node-selected" : ""}`} key={node.id}>
+        return <li className={`machine-v2-object-node ${node.selected ? "machine-v2-object-node-selected" : ""} ${externallyHighlighted ? "machine-v2-object-node-highlighted" : ""}`} key={node.id} aria-label={externallyHighlighted ? `${node.label}, selected in another pane` : undefined}>
           {onSelectObject
             ? <button type="button" className="machine-v2-node-select" onClick={() => selectNode(node)} aria-pressed={node.selected}>{content}</button>
             : <div className="machine-v2-node-select">{content}</div>}
         </li>;
       }
-      return <li className={`machine-v2-object-node ${node.selected ? "machine-v2-object-node-selected" : ""}`} key={node.id}>
+      return <li className={`machine-v2-object-node ${node.selected ? "machine-v2-object-node-selected" : ""} ${externallyHighlighted ? "machine-v2-object-node-highlighted" : ""}`} key={node.id} aria-label={externallyHighlighted ? `${node.label}, selected in another pane` : undefined}>
         <div className="machine-v2-node-select">
           <div className="machine-v2-node-title">
             <SelectableAddressText
@@ -490,7 +501,7 @@ export function ObjectPane({
           Allocation block was freed{blockAssist.freedStep !== undefined ? ` at step ${blockAssist.freedStep}` : ""}; displayed contents are historical and must not be attributed to a newer live block at this address.
         </div>}
 
-        <section className="machine-v2-section machine-v2-object-identity">
+        <section className={`machine-v2-section machine-v2-object-identity ${inspectionHighlighted ? "machine-v2-object-identity-highlighted" : ""}`} aria-label={inspectionHighlighted ? `${inspection.label || inspection.objectId}, selected in another pane` : undefined}>
           <div className="machine-v2-section-head">
             <h3><AddressText text={inspection.label || inspection.objectId} subject={`${inspection.kind} object`} onInspectAddress={onInspectAddress} /></h3>
             <AddressControl address={inspection.address} subject={`${inspection.kind} object`} onInspectAddress={onInspectAddress} />

@@ -27,10 +27,13 @@ export function MachineFramesPane({
   onPinWatch,
   onInspectAddress,
   selectedRegister,
+  highlightedObjectAddress,
   threads,
   inspectedThread,
   onSelectThread,
   defaultShowPhysical = false,
+  closureCaptures = [],
+  transitions = [],
 }: {
   snapshot?: LuaSnapshot;
   protos: LuaProto[];
@@ -40,10 +43,15 @@ export function MachineFramesPane({
   /** Inspect any rendered Lua address (stack slots, captures, pointer values) by numeric address. */
   onInspectAddress?: (address: number) => void;
   selectedRegister?: number;
+  /** Object address selected in another pane; matching pointer-valued registers are highlighted. */
+  highlightedObjectAddress?: number;
   threads?: LuaThreadInfo[];
   inspectedThread?: { address: number; snapshot: LuaSnapshot };
   onSelectThread?: (address?: number) => void;
   defaultShowPhysical?: boolean;
+  /** Explicit closure→UpVal evidence; absent evidence is never inferred from stack slots. */
+  closureCaptures?: Array<{ closureAddress: number; upvalueAddresses: number[] }>;
+  transitions?: Array<{ step: number; fromStep: number; toStep: number; opcode: string | null; changes: Array<{ kind: string; subject: string | number; label: string }> }>;
 }) {
   const byAddress = useMemo(() => new Map(protos.map((proto) => [proto.address, proto])), [protos]);
   const inspecting = Boolean(inspectedThread);
@@ -133,7 +141,8 @@ export function MachineFramesPane({
                 : undefined;
             const slotTitle = addressButtonTitle(slot.address, `stack slot ${slot.slot}`);
             const selectedLive = !inspecting && current?.address === selected.address && selectedRegister === index;
-            return <div className={`machine-v2-register-row ${captures.length ? "machine-v2-register-captured" : ""} ${selectedLive ? "machine-v2-register-selected" : ""}`} role="row" key={slot.slot}>
+            const objectHighlighted = pointerAddress !== undefined && pointerAddress === highlightedObjectAddress;
+            return <div className={`machine-v2-register-row ${captures.length ? "machine-v2-register-captured" : ""} ${selectedLive ? "machine-v2-register-selected" : ""} ${objectHighlighted ? "machine-v2-register-object-highlighted" : ""}`} role="row" key={slot.slot} aria-label={objectHighlighted ? `Register R${index}, references selected object` : undefined}>
               {showPhysical && <code role="cell" className="machine-v2-slot-cell" title={`StackValue ${formatAddress(slot.address)}`}>
                 <span className="machine-v2-slot-index">{slot.slot}</span>
                 {onInspectAddress
@@ -207,6 +216,53 @@ export function MachineFramesPane({
           <span>capacity {shown.stackCapacity ?? "—"}</span>
           {selected.pc >= 0 && <span>PC {selected.pc}</span>}
         </div>}
+        {shown && <section className="machine-v2-upvalue-summary" aria-label="Upvalue captures and lifecycle">
+          <strong>Upvalues</strong>
+          {(() => {
+            const observed = new Map<number, (typeof shown.openUpvalues)[number] | undefined>(
+              shown.openUpvalues.map((upvalue) => [upvalue.address, upvalue]),
+            );
+            for (const transition of transitions) for (const change of transition.changes) {
+              if (change.kind === "upvalue") {
+                const address = typeof change.subject === "number" ? change.subject : Number(change.subject);
+                if (Number.isFinite(address) && !observed.has(address)) observed.set(address, undefined);
+              }
+            }
+            return observed.size === 0
+              ? <span>No upvalues observed in the current snapshot or supplied history.</span>
+              : [...observed.entries()].map(([address, upvalue]) => {
+              const owners = closureCaptures.filter((closure) => closure.upvalueAddresses.includes(address));
+              const history = transitions.filter((transition) =>
+                transition.changes.some((change) => change.kind === "upvalue" && String(change.subject) === String(address)));
+              const closedObserved = !upvalue && history.some((item) => item.opcode === "CLOSE");
+              const inspectTitle = addressButtonTitle(address, "shared upvalue cell");
+              const inspectCell = onInspectUpvalue
+                ? () => onInspectUpvalue(address)
+                : onInspectAddress
+                  ? () => onInspectAddress(address)
+                  : undefined;
+              return <div key={address} className="machine-v2-upvalue-cell">
+                {inspectCell
+                  ? <button type="button" className="machine-v2-link machine-v2-address-link"
+                    title={inspectTitle}
+                    aria-label={inspectTitle}
+                    onClick={inspectCell}
+                  >UpVal cell {formatAddress(address)}</button>
+                  : <span className="machine-v2-capture-address" title={inspectTitle}>UpVal cell {formatAddress(address)}</span>}
+                <span>{upvalue
+                  ? `open · stack slot ${upvalue.slot} (${formatAddress(upvalue.stackAddress)})`
+                  : closedObserved ? "close instruction observed; no longer listed among open cells"
+                    : "historical upvalue change observed; lifecycle state unavailable"}</span>
+                {owners.length > 0
+                  ? <span>shared by {owners.map((owner) => formatAddress(owner.closureAddress)).join(", ")}</span>
+                  : <span>closure owners unavailable; sharing not established</span>}
+                {history.length
+                  ? <span>history: {history.map((item) => `${item.opcode === "CLOSE" ? "CLOSE instruction observed" : item.opcode ?? "upvalue transition"} ${item.fromStep}→${item.toStep}` ).join("; ")}</span>
+                  : <span>close transition unavailable in supplied history</span>}
+              </div>;
+            });
+          })()}
+        </section>}
       </>}
     </div>
   </section>;

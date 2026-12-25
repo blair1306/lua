@@ -795,6 +795,17 @@ function selectLuaFrame(
         message: `Frame ${formatAddress(request.frameAddress)} is not an active Lua frame at this position.`,
       };
     }
+    if (isNonEmptyString(request.activation)) {
+      const proto = findProtoByAddress(input.proto, input.protos, frame.proto);
+      const name = proto && typeof proto.name === "string" ? proto.name.trim() : "";
+      if (name !== request.activation.trim()) {
+        return {
+          ok: false,
+          message: `Frame ${formatAddress(request.frameAddress)} does not belong to activation "${request.activation.trim()}".`,
+        };
+      }
+      return { ok: true, frame, proto };
+    }
     return {
       ok: true,
       frame,
@@ -805,13 +816,21 @@ function selectLuaFrame(
   if (isNonEmptyString(request.activation)) {
     const wanted = request.activation.trim();
     let sawNamedProto = false;
+    const matches: Array<{ frame: LuaCallInfo; proto: LuaProto | null }> = [];
     for (const frame of frames) {
       const proto = findProtoByAddress(input.proto, input.protos, frame.proto);
       const name = proto && typeof proto.name === "string" ? proto.name.trim() : "";
       if (name) {
         sawNamedProto = true;
-        if (name === wanted) return { ok: true, frame, proto };
+        if (name === wanted) matches.push({ frame, proto });
       }
+    }
+    if (matches.length === 1) return { ok: true, ...matches[0] };
+    if (matches.length > 1) {
+      return {
+        ok: false,
+        message: `Activation "${wanted}" matches multiple active frames; select a frame address to disambiguate.`,
+      };
     }
     return {
       ok: false,
@@ -1322,14 +1341,15 @@ function bindingTransitionStatus(
       message: `The supplied transition belongs to frame ${formatAddress(transition.frameAddress)}, not ${formatAddress(info.frameAddress)}.`,
     };
   }
+  const activation = info.activation ?? info.scope?.activation ?? null;
   if (
-    info.activation !== null
+    activation !== null
     && isNonEmptyString(transition.activation)
-    && transition.activation.trim() !== info.activation
+    && transition.activation.trim() !== activation
   ) {
     return {
       status: "scope-mismatch",
-      message: `The supplied transition belongs to activation "${transition.activation.trim()}", not "${info.activation}".`,
+      message: `The supplied transition belongs to activation "${transition.activation.trim()}", not "${activation}".`,
     };
   }
   if (

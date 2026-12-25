@@ -227,6 +227,9 @@ for (const viewport of VIEWPORTS) {
       await enterProgram(page, DEMO);
       await stepForward(page, 4);
 
+      await showPane(page, "objects");
+      const automaticallyInspectedId = await selectedObjectId(page);
+      await expect(page.locator(".machine-diagram")).toContainText(automaticallyInspectedId);
       await showPane(page, "calls");
       const row0 = registerRow(page, 0);
       const row1 = registerRow(page, 1);
@@ -241,6 +244,10 @@ for (const viewport of VIEWPORTS) {
 
       await registerRow(page, 0).locator("button.machine-v2-register-value").click();
       const sharedId = await selectedObjectId(page);
+      expect(sharedId).toBe(automaticallyInspectedId);
+      await expect(page.locator(".machine-diagram")).toContainText("Stack / registers");
+      await expect(page.locator(".machine-diagram")).toContainText(sharedId);
+      await expect(page.locator(".machine-diagram")).toContainText("integer: 42");
       await expect(objectSection(page, "Frame references and aliases")).toContainText("R0 (a)");
       await expect(objectSection(page, "Frame references and aliases")).toContainText("R1 (b)");
       await expect(objectSection(page, "Typed contents")).toContainText("string \"x\"");
@@ -416,6 +423,8 @@ for (const viewport of VIEWPORTS) {
       await expect(page.locator(".machine-v2-object-pane")).toContainText("upvalue");
       await expect(page.locator(".machine-v2-object-pane")).toContainText("integer 0");
       await expect(page.locator(".machine-v2-object-pane")).toContainText("upvalue opened");
+      await showPane(page, "calls");
+      await expect(page.locator(".machine-v2-upvalue-summary")).toContainText("shared by");
       await showPane(page, "operation");
       await expect(page.locator(".machine-v2-operation")).toContainText("upvalue opened");
       await expect(page.locator(".machine-v2-operation")).toContainText("local x");

@@ -81,6 +81,41 @@ describe("causality", () => {
     expect(register?.scope?.frameAddress).toBe(900);
   });
 
+  it("does not attribute an activation-name selection to an arbitrary recursive frame", () => {
+    const recursive = snapshot({
+      callInfos: [
+        {
+          address: 900, funcSlot: 0, baseSlot: 1, topSlot: 3, callstatus: 0,
+          isLua: true, current: false, proto: 500, pc: 3,
+        },
+        {
+          address: 901, funcSlot: 1, baseSlot: 3, topSlot: 5, callstatus: 0,
+          isLua: true, current: true, proto: 500, pc: 3,
+        },
+      ],
+      stack: [
+        { slot: 1, address: 101, tag: "integer", value: 12 },
+        { slot: 2, address: 102, tag: "table", value: "@0x1000" },
+        { slot: 3, address: 103, tag: "integer", value: 21 },
+        { slot: 4, address: 104, tag: "integer", value: 22 },
+      ],
+    });
+    const input = { snapshot: recursive, proto: proto(), thread: 7 };
+
+    expect(deriveBindingCausality(input, {
+      kind: "local", local: "x", activation: "main",
+    })).toMatchObject({
+      available: false,
+      message: 'Activation "main" matches multiple active frames; select a frame address to disambiguate.',
+    });
+    expect(deriveBindingCausality(input, {
+      kind: "local", local: "x", activation: "main", frameAddress: 901,
+    })).toMatchObject({ available: true, frameAddress: 901, slot: 3, currentValue: value(21) });
+    expect(deriveBindingCausality(input, {
+      kind: "local", local: "x", activation: "other", frameAddress: 901,
+    })).toMatchObject({ available: false, frameAddress: null });
+  });
+
   it("keeps all current writes in order and identifies the last write", () => {
     const input = {
       ...base(),
@@ -93,6 +128,41 @@ describe("causality", () => {
     expect(result?.writes.map((write) => write.change.id)).toEqual(["a", "b"]);
     expect(result?.lastWrite?.change.id).toBe("b");
     expect(result?.afterMatchesCurrent).toBe(true);
+  });
+
+  it("links a prior binding write only with stable temporal scope evidence", () => {
+    const prior = transition([
+      change({ id: "prior-write", kind: "binding", register: 0, local: "x", before: value(4), after: value(12) }),
+    ], {
+      id: "step-3", step: 3, fromStep: 2, toStep: 3, activation: "main",
+      frameAddress: 900, proto: 500,
+    });
+    const result = deriveCausality({
+      ...base(),
+      selection: { kind: "local", local: "x" },
+      recentTransitions: [prior],
+    });
+    expect(result.history.entries[0]).toMatchObject({
+      change: { id: "prior-write" }, step: 3, current: false,
+      before: value(4), after: value(12),
+    });
+
+    const unsafe = deriveRecentWriteHistory({
+      ...base(),
+      selection: { kind: "local", local: "x" },
+      recentTransitions: [transition([
+        change({ id: "unscoped", kind: "binding", register: 0, local: "x", after: value(12) }),
+      ], { activation: null, frameAddress: undefined, proto: undefined })],
+    });
+    expect(unsafe.entries).toEqual([]);
+    expect(unsafe.identityLimited).toBe(true);
+  });
+
+  it("does not infer a write from matching current values when transition evidence is absent", () => {
+    const result = deriveBindingCausality(base(), { kind: "local", local: "x" });
+    expect(result?.currentValue).toEqual(value(12));
+    expect(result?.lastWrite).toBeNull();
+    expect(result?.writeStatus).toBe("transition-unavailable");
   });
 
   it("distinguishes object field mutations from bindings that point at that object", () => {
@@ -114,6 +184,9 @@ describe("causality", () => {
     expect(field?.mutations.map((item) => item.change.id)).toEqual(["field"]);
     expect(field?.bindings.map((item) => item.change.id)).toEqual(["binding"]);
     expect(field?.status).toBe("mutated");
+    expect(field?.lastMutation?.change.id).toBe("field");
+    expect(field?.before).toEqual(value(8));
+    expect(field?.after).toEqual(value(9));
   });
 
   it("reports unavailable and partial observations without throwing", () => {

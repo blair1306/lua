@@ -192,6 +192,18 @@ describe("watch target derivation", () => {
       inspection: inspection(),
       selectedObject: { objectId: "table:other" },
     })).toMatchObject({ ok: false, reason: "inspection-mismatch" });
+    expect(deriveObjectWatchTarget({
+      inspection: inspection(),
+      selectedObject: { objectId: "table:1", address: 0x2000 },
+    })).toMatchObject({ ok: false, reason: "inspection-mismatch" });
+    expect(deriveObjectWatchTarget({
+      inspection: inspection(),
+      selectedObject: { objectId: "table:other", address: 0x1000 },
+    })).toMatchObject({ ok: false, reason: "inspection-mismatch" });
+    expect(deriveObjectWatchTarget({
+      inspection: inspection({ objectId: undefined }),
+      selectedObject: { objectId: "table:1", address: 0x1000 },
+    })).toMatchObject({ ok: true });
     expect(deriveObjectWatchTarget({ inspection: inspection({ gc: { freedStep: 12 } }) }))
       .toMatchObject({ ok: false, reason: "object-freed" });
     expect(deriveObjectWatchTarget({ selectedObject: { address: 0x2000 }, blocks }))
@@ -317,6 +329,28 @@ describe("persisted MachineWatch intent", () => {
       expect(unresolved.limitations).toEqual(expect.arrayContaining([OBJECT_FIELD_WATCH_LIMITATIONS[1]]));
     }
     expect(toMachineWatch(field, { ...ctx, id: "x".repeat(201) })).toBeNull();
+  });
+
+  it("does not resolve a watch to a different object through a matching address", () => {
+    const context = {
+      snapshot: snapshot(),
+      proto: proto(),
+      inspection: inspection({ objectId: "table:replacement" }),
+    };
+    const staleId = persistWatchIntent({
+      kind: "field",
+      objectId: "table:1",
+      objectAddress: 0x1000,
+      key: "x",
+    }, context);
+    expect(staleId).toMatchObject({ ok: false, reason: "object-unresolved" });
+
+    const addressOnly = persistWatchIntent({
+      kind: "field",
+      objectAddress: 0x1000,
+      key: "x",
+    }, context);
+    expect(addressOnly).toMatchObject({ ok: true });
   });
 
   it("produces MachineWatch intent accepted by workspace validation", () => {

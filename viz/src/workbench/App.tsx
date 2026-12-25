@@ -28,8 +28,15 @@ import { latestTraceHook, mergeTraceWindow, retainedTraceHook } from "./traceWin
 import { liveLocalName } from "./locals";
 import { EditorPane } from "./EditorPane";
 import { registerAccess } from "../engine/registerAccess";
+import { deriveCausality } from "../engine/causality";
 import { MachineFramesPane } from "./MachineFramesPane";
 import { MachineWorkspace, type WorkspaceAreaKey } from "./MachineWorkspace";
+import { ExecutionTimeline, type ExecutionTimelineItem } from "./ExecutionTimeline";
+import { MachineWelcome, MACHINE_WELCOME_EXAMPLES } from "./MachineWelcome";
+import { MachineDiagram } from "./MachineDiagram";
+import { InstructionVisual } from "./InstructionVisual";
+import { GCReachabilityView } from "./GCReachabilityView";
+import { VisualExperiment, type VisualExperimentEvidence } from "./VisualExperiment";
 import { OperationPane, type OperationCausality, type PinWatchRequest } from "./OperationPane";
 import { ObjectPane } from "./ObjectPane";
 import { ChangesPane, type ChangesTab } from "./ChangesPane";
@@ -62,6 +69,36 @@ const demo = `local a = { x = 42 }
 local b = a
 b.x = 100
 return a.x`;
+
+const MACHINE_VISUAL_EXPERIMENTS = [
+  {
+    id: "locals",
+    title: "A local value",
+    prompt: "The program starts by loading the literal 2. Will the first VM instruction record any state change?",
+    predictions: [
+      { id: "changed", label: "At least one state change will be recorded" },
+      { id: "unchanged", label: "No state changes will be recorded" },
+    ],
+  },
+  {
+    id: "branch",
+    title: "A small branch",
+    prompt: "The first instruction evaluates the branch condition. Will it change VM state before the jump is taken?",
+    predictions: [
+      { id: "changed", label: "At least one state change will be recorded" },
+      { id: "unchanged", label: "No state changes will be recorded" },
+    ],
+  },
+  {
+    id: "function",
+    title: "A function call",
+    prompt: "The first instruction initializes the function's local value. Will that initialization appear in captured changes?",
+    predictions: [
+      { id: "changed", label: "At least one state change will be recorded" },
+      { id: "unchanged", label: "No state changes will be recorded" },
+    ],
+  },
+] as const;
 
 type WorkspaceMode = "machine" | "compiler" | "memory" | "gc" | "reference" | "guide" | "map" | "guided" | "workbench";
 
@@ -251,6 +288,7 @@ function App() {
   const [allocationLedger, setAllocationLedger] = useState<LuaBlock[]>([]);
   const [hoveredSourceLine, setHoveredSourceLine] = useState<number | null>(null);
   const [compileDiagnostic, setCompileDiagnostic] = useState<string>();
+  const [programLoadPending, setProgramLoadPending] = useState(false);
   const compileErrorLine = compileDiagnostic
     ? Number(compileDiagnostic.match(/:(\d+):/)?.[1] ?? 0) || null
     : null;
@@ -300,6 +338,13 @@ function App() {
   const [selectedChangeId, setSelectedChangeId] = useState<string>();
   const [selectedEventKey, setSelectedEventKey] = useState<string>();
   const [selectedRegister, setSelectedRegister] = useState<number>();
+  const [visualExperimentId, setVisualExperimentId] = useState<string>();
+  const [visualExperimentEvidence, setVisualExperimentEvidence] = useState<VisualExperimentEvidence>();
+  const visualExperimentRequestedRef = useRef<string>();
+  const visualExperimentIdRef = useRef<string>();
+  const visualExperimentBaselineRef = useRef<number>();
+  const visualExperimentEvidenceRef = useRef<VisualExperimentEvidence>();
+  const [visualExperimentResetKey, setVisualExperimentResetKey] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<ChangesTab>("changes");
   const [narrowWorkspaceTab, setNarrowWorkspaceTab] = useState<WorkspaceAreaKey>("operation");
   const [busyWatchId, setBusyWatchId] = useState<string>();
@@ -443,7 +488,7 @@ function App() {
 
   const queryHistoryPage = (scope: "changes" | "events", params: {
     offset: number; limit: number; kind?: string; subject?: string | number;
-  }, epoch: number) => new Promise<LuaHistoryPage | null>((resolve) => {
+  }, epoch: number, retries = 0) => new Promise<LuaHistoryPage | null>((resolve) => {
     const worker = workerRef.current;
     if (!worker) {
       resolve(null);
@@ -454,15 +499,19 @@ function App() {
     const loadGeneration = workerLoadGenerationRef.current;
     const send = () => worker.postMessage({
       type: "QUERY_HISTORY",
-      requestId,
-      loadGeneration,
       scope,
       offset: Math.max(0, Math.trunc(params.offset)),
       limit: Math.max(1, Math.min(128, Math.trunc(params.limit))),
       ...(params.kind ? { kind: params.kind } : {}),
       ...(params.subject !== undefined ? { subject: params.subject } : {}),
+      requestId,
+      loadGeneration,
     });
-    historyWaitersRef.current.set(requestId, { resolve, epoch, loadGeneration, retry: send });
+    const retry = () => {
+      historyWaitersRef.current.delete(requestId);
+      void queryHistoryPage(scope, params, epoch, retries + 1).then(resolve);
+    };
+    historyWaitersRef.current.set(requestId, { resolve, epoch, loadGeneration, retry, retries });
     send();
   });
 
@@ -998,6 +1047,7 @@ function App() {
     workerRef.current?.postMessage({ type: "RESOLVE_INDEX", index });
   };
   const handleCodeChange = (value: string) => {
+    setProgramLoadPending(true);
     const inReferenceLesson = workspaceMode === "guided" && chapterIndex >= 0 && activeChapterFixture !== undefined;
     if (inReferenceLesson) {
       if (!experimentActive) archiveExperiment(experimentCode, value);
@@ -1165,6 +1215,7 @@ function App() {
           : "Lua 5.5.1 runtime ready");
       } else if (response.type === "STATE") {
         setCompileDiagnostic(undefined);
+        setProgramLoadPending(false);
         if (response.status === 1 && response.snapshot.step === 0 && pendingSeekRef.current > 0) {
           const target = pendingSeekRef.current;
           pendingSeekRef.current = 0;
@@ -1176,6 +1227,27 @@ function App() {
         const pendingChangeSeek = pendingChangeSeekRef.current;
         if (response.transition) {
           const nextTransition = response.transition;
+          if (visualExperimentRequestedRef.current
+              && visualExperimentRequestedRef.current === visualExperimentIdRef.current
+              && visualExperimentEvidenceRef.current === undefined
+              && visualExperimentBaselineRef.current !== undefined
+              && nextTransition.toStep > visualExperimentBaselineRef.current) {
+            const evidence: VisualExperimentEvidence = nextTransition.changes.length > 0 ? {
+              status: "captured",
+              outcomeId: "changed",
+              observed: `${nextTransition.description} · ${nextTransition.changes.length} recorded state change${nextTransition.changes.length === 1 ? "" : "s"}.`,
+              detail: nextTransition.changes.map((change) => change.label).join("; "),
+            } : nextTransition.changesTruncated ? {
+              status: "unavailable",
+              reason: "The recorded change list is truncated, so absence of changes cannot be established.",
+            } : {
+              status: "captured",
+              outcomeId: "unchanged",
+              observed: `${nextTransition.description} · no state changes were recorded.`,
+            };
+            visualExperimentEvidenceRef.current = evidence;
+            setVisualExperimentEvidence(evidence);
+          }
           if (pendingChangeSeek) {
             pendingChangeSeekRef.current = undefined;
             const arrivedStep = response.snapshot.step;
@@ -1399,6 +1471,7 @@ function App() {
           setMessage(`Thread inspection failed: ${response.error}`);
         }
       } else if (response.type === "COMPILE_ERROR") {
+        setProgramLoadPending(false);
         setCompileDiagnostic(response.message);
         setRunning(false);
         setMessage(`Lua compile error · previous disassembly retained as stale — ${response.message}`);
@@ -1450,6 +1523,7 @@ function App() {
                 : `Watch finished at step ${response.snapshot.step} without a change`);
       } else if (response.type === "ENGINE_ERROR") {
         setEngineReady(false);
+        setProgramLoadPending(false);
         setRunning(false);
         setMessage(`WASM engine unavailable: ${response.message}`);
       }
@@ -1981,6 +2055,37 @@ function App() {
       snapshot, proto: liveProto, protos: allProtos, blocks, inspection: selectedObject, outcome,
     });
   });
+  const timelineTracks = useMemo(() => {
+    const executionItems: ExecutionTimelineItem[] = transitions.map((item) => ({
+      kind: "transition",
+      position: item.step,
+      transition: item,
+    }));
+    const eventItems: ExecutionTimelineItem[] = eventEntries.flatMap((entry) => entry.trace
+      ? [{ kind: "event" as const, position: entry.trace.step, event: entry.trace }]
+      : []);
+    const watchItems: ExecutionTimelineItem[] = [];
+    for (const watch of watches) {
+      for (const entry of mergedChangeEntries) {
+        if (!entry.change || !watchMatches(watch, [entry.change]).length) continue;
+        watchItems.push({
+          kind: "watch-match",
+          position: entry.step ?? 0,
+          change: entry.change,
+          watchLabel: watch.label || watch.local || watch.kind,
+        });
+      }
+    }
+    return [
+      { id: "execution", label: "Execution", items: executionItems },
+      { id: "events", label: "Events", items: eventItems },
+      { id: "watches", label: "Watches", items: watchItems },
+    ];
+  }, [transitions, eventEntries, watches, mergedChangeEntries]);
+  const timelineEnd = Math.max(maxStep, step, 100);
+  const timelineStart = 0;
+  const timelineEarliest = historyRange?.earliestStep ?? transitions[0]?.fromStep ?? 0;
+  const timelineLatest = historyRange?.latestStep ?? transitions.at(-1)?.toStep ?? step;
   useEffect(() => {
     if (workspaceMode !== "machine" || !snapshot || machineWatches.length === 0) return;
     const context = { snapshot, proto: liveProto, protos: allProtos, inspection: selectedObject, selectedObject: objectTarget, blocks };
@@ -2464,54 +2569,196 @@ function App() {
       }}
     /> : <div className="machine-v2-empty" role="status"><strong>Instructions unavailable</strong><p>{compileDiagnostic ? "Fix the compile error to rebuild bytecode." : "Wait for the Lua compiler."}</p></div>}
   </section>;
-  const causalityRegister = selectedRegister ?? (!selectedHistoricalTransition
-    ? [...(displayedTransition?.changes ?? [])].reverse().find((change) => change.register !== undefined)?.register
-    : undefined);
+  const causalityRegister = selectedRegister
+    ?? [...(displayedTransition?.changes ?? [])].reverse().find((change) => change.register !== undefined)?.register;
   const machineCausality = useMemo<OperationCausality | undefined>(() => {
     if (causalityRegister === undefined) return undefined;
     const frame = snapshot?.callInfos.find((item) => item.current && item.isLua)
       ?? [...(snapshot?.callInfos ?? [])].reverse().find((item) => item.isLua);
-    const proto = frame ? allProtos.find((item) => item.address === frame.proto) : undefined;
-    const local = proto?.locals.find((item) =>
-      item.startPc <= (frame?.pc ?? -1) && (frame?.pc ?? -1) < item.endPc)?.name;
-    const slot = frame && snapshot
-      ? snapshot.stack.find((item) => item.slot === frame.baseSlot + causalityRegister)
-      : undefined;
-    const transition = displayedTransition && !selectedHistoricalTransition
-      && (!frame || displayedTransition.frameAddress === null || displayedTransition.frameAddress === frame.address)
-      ? displayedTransition
-      : undefined;
-    const registerOf = (change: LuaChange) => change.register
-      ?? (typeof change.subject === "string" ? Number(change.subject.match(/^R(\d+)$/i)?.[1]) : undefined);
-    const matching = (transition?.changes ?? []).filter((change) =>
-      (change.kind === "register" || change.kind === "binding")
-      && registerOf(change) === causalityRegister
-      && (change.frameAddress === undefined || !frame || change.frameAddress === frame.address));
-    const last = matching.at(-1);
-    const valueText = (value: LuaChange["after"]) =>
-      value ? `${value.tag} ${String(value.value)}` : "unavailable";
-    const arrow = last
-      ? `${valueText(last.before)} → ${valueText(last.after)}`
-      : undefined;
-    const writeMessage = last
-      ? `Observed ${last.kind} write${last.local ? ` to local ${last.local}` : ""}${transition?.step !== undefined ? ` at step ${transition.step}` : ""}.`
-      : "No observed write to this register at the current transition.";
+    const historyThrough = selectedHistoricalTransition
+      ? displayedTransition?.toStep ?? snapshot?.step ?? Number.POSITIVE_INFINITY
+      : snapshot?.step ?? Number.POSITIVE_INFINITY;
+    const historyTransitions = transitions.filter((item) => item.toStep <= historyThrough);
+    const explanation = deriveCausality({
+      snapshot,
+      protos: allProtos,
+      transition: displayedTransition,
+      recentTransitions: historyTransitions,
+      inspection: selectedObject,
+      historyLimit: 8,
+      selection: {
+        kind: "register",
+        register: causalityRegister,
+        ...(frame ? { frameAddress: frame.address } : {}),
+        ...(displayedTransition?.activation ? { activation: displayedTransition.activation } : {}),
+        ...(displayedTransition?.thread !== null && displayedTransition?.thread !== undefined
+          ? { thread: displayedTransition.thread }
+          : {}),
+      },
+    });
+    const binding = explanation.binding;
+    const recentWrites = explanation.history.entries.map((entry) => ({
+      step: entry.step,
+      category: entry.match.categoryLabel,
+      label: entry.match.label,
+      arrow: entry.arrow,
+    }));
+    const last = explanation.history.entries[0];
+    const historyStatus = explanation.history.identityLimited
+      ? "Some older transitions were skipped because stable binding scope could not be verified."
+      : explanation.history.partial
+        ? "Recent-write history is partial because one or more captured change lists were truncated."
+        : !explanation.history.available && explanation.history.unavailableReason
+          ? explanation.history.unavailableReason
+          : transitions.length >= 300
+            ? "Only the retained transition window is available; earlier writes may not be loaded."
+            : undefined;
     return {
-      available: Boolean(slot),
-      label: `R${causalityRegister}${local ? ` · ${local}` : ""}`,
-      writeMessage: slot ? writeMessage : `R${causalityRegister} is not captured in the active frame window.`,
-      ...(slot ? { currentValueText: `${slot.tag} ${String(slot.value)}` } : {}),
-      scopeLabel: frame ? `${proto?.name || "Lua frame"} · frame @0x${frame.address.toString(16)}` : "scope unavailable",
+      available: binding?.available ?? false,
+      label: binding?.label ?? `R${causalityRegister}`,
+      writeMessage: binding?.writeMessage ?? explanation.summary,
+      ...(binding?.currentValue ? { currentValueText: binding.currentValueText } : {}),
+      scopeLabel: binding?.scope?.label ?? "scope unavailable",
+      ...(snapshot ? {
+        currentValueSource: selectedHistoricalTransition
+          ? `Live runtime snapshot at step ${snapshot.step}; comparison below is from the selected recorded transition.`
+          : `Live runtime snapshot at step ${snapshot.step}.`,
+      } : {}),
       ...(last ? {
         lastWrite: {
-          step: transition?.step,
-          label: last.label,
-          arrow: arrow!,
+          step: last.step,
+          label: last.match.label,
+          arrow: last.arrow,
+        },
+        comparison: {
+          before: last.before ? `${last.before.tag} ${String(last.before.value)}` : "unavailable",
+          after: last.after ? `${last.after.tag} ${String(last.after.value)}` : "unavailable",
+          label: selectedHistoricalTransition ? "Selected historical write" : "Most recent observed write",
         },
       } : {}),
+      ...(explanation.aliases.length ? { aliases: explanation.aliases.map((alias) => `${alias.label} · ${alias.relationship}`) } : {}),
+      ...(last ? { distinction: last.match.categoryLabel } : {}),
+      ...(recentWrites.length ? { recentWrites } : {}),
+      ...(historyStatus ? { historyStatus } : {}),
     };
-  }, [snapshot, allProtos, displayedTransition, selectedHistoricalTransition, causalityRegister]);
-  const machineOperation = <OperationPane
+  }, [snapshot, allProtos, displayedTransition, selectedHistoricalTransition, causalityRegister, transitions, selectedObject]);
+  const selectedRegisterPointerAddress = useMemo(() => {
+    if (selectedRegister === undefined) return undefined;
+    const frame = snapshot?.callInfos.find((item) => item.current && item.isLua)
+      ?? [...(snapshot?.callInfos ?? [])].reverse().find((item) => item.isLua);
+    const slot = frame && snapshot
+      ? snapshot.stack.find((item) => item.slot === frame.baseSlot + selectedRegister)
+      : undefined;
+    const match = typeof slot?.value === "string" ? slot.value.match(/^@0x([0-9a-f]+)$/i) : null;
+    return match ? Number.parseInt(match[1], 16) : undefined;
+  }, [snapshot, selectedRegister]);
+  const highlightedTarget = selectedRegister !== undefined
+    ? (selectedRegisterPointerAddress === undefined ? undefined : { address: selectedRegisterPointerAddress })
+    : selectedObject
+      ? { objectId: selectedObject.objectId, address: selectedObject.address }
+      : objectTarget;
+  const highlightedObjectAddress = highlightedTarget?.address
+    ?? (highlightedTarget?.objectId === selectedObject?.objectId ? selectedObject?.address : undefined);
+  const machineVisualClosureCaptures = selectedObject?.kind === "closure"
+    ? [{
+        closureAddress: selectedObject.address,
+        upvalueAddresses: selectedObject.references
+          .filter((ref) => ref.relationship === "capture" && ref.kind === "upvalue")
+          .map((ref) => ref.address),
+      }]
+    : selectedObject?.kind === "upvalue"
+      ? (selectedObject.incoming ?? [])
+        .filter((ref) => ref.relationship === "capture" && ref.kind === "closure")
+        .map((ref) => ({ closureAddress: ref.address, upvalueAddresses: [selectedObject.address] }))
+      : [];
+  const machineFrameTransitions = transitions.slice(-256).map((item) => ({
+    step: item.step,
+    fromStep: item.fromStep,
+    toStep: item.toStep,
+    opcode: item.opcode,
+    changes: item.changes,
+  }));
+  const visualExperiment = <VisualExperiment
+    key={visualExperimentResetKey}
+    examples={MACHINE_VISUAL_EXPERIMENTS}
+    evidence={visualExperimentEvidence}
+    canExecute={engineReady && snapshot?.status === 1 && !programLoadPending && !compileDiagnostic && !running}
+    onSelect={(example) => {
+      const sourceExample = MACHINE_WELCOME_EXAMPLES.find((item) => item.id === example.id);
+      visualExperimentIdRef.current = example.id;
+      visualExperimentRequestedRef.current = undefined;
+      visualExperimentBaselineRef.current = undefined;
+      visualExperimentEvidenceRef.current = undefined;
+      setVisualExperimentId(example.id);
+      setVisualExperimentEvidence(undefined);
+      if (sourceExample) {
+        setProgramLoadPending(true);
+        setCode(sourceExample.source);
+        setMessage(`Loaded example: ${sourceExample.title} · step when ready`);
+      }
+    }}
+    onStep={({ example }) => {
+      visualExperimentIdRef.current = example.id;
+      visualExperimentRequestedRef.current = example.id;
+      visualExperimentBaselineRef.current = snapshot?.step;
+      visualExperimentEvidenceRef.current = undefined;
+      setVisualExperimentId(example.id);
+      setVisualExperimentEvidence(undefined);
+      performStep(1);
+    }}
+    onRun={({ example }) => {
+      visualExperimentIdRef.current = example.id;
+      visualExperimentRequestedRef.current = example.id;
+      visualExperimentBaselineRef.current = snapshot?.step;
+      visualExperimentEvidenceRef.current = undefined;
+      setVisualExperimentId(example.id);
+      setVisualExperimentEvidence(undefined);
+      setRunning(true);
+    }}
+  />;
+  const machineOperation = <div className="machine-v2-operation-stack">
+    {snapshot?.step === 0 && !transition
+      ? <MachineWelcome
+        programText={code}
+        bytecodeCount={decodedRows.length}
+        compileError={compileDiagnostic}
+        compileState={compileDiagnostic ? "error" : engineReady && snapshot && !programLoadPending ? "ready" : "compiling"}
+        onStep={() => {
+          if (visualExperimentId) {
+            visualExperimentRequestedRef.current = visualExperimentId;
+            visualExperimentIdRef.current = visualExperimentId;
+            visualExperimentBaselineRef.current = snapshot?.step;
+            visualExperimentEvidenceRef.current = undefined;
+            setVisualExperimentEvidence(undefined);
+          }
+          performStep(1);
+        }}
+        onRun={() => {
+          if (visualExperimentId) {
+            visualExperimentRequestedRef.current = visualExperimentId;
+            visualExperimentIdRef.current = visualExperimentId;
+            visualExperimentBaselineRef.current = snapshot?.step;
+            visualExperimentEvidenceRef.current = undefined;
+            setVisualExperimentEvidence(undefined);
+          }
+          setRunning(true);
+        }}
+        onChooseExample={(example) => {
+          setProgramLoadPending(true);
+          setCode(example.source);
+          setMessage(`Loaded example: ${example.title} · step when ready`);
+          setVisualExperimentId(undefined);
+          visualExperimentIdRef.current = undefined;
+          visualExperimentRequestedRef.current = undefined;
+          visualExperimentBaselineRef.current = undefined;
+          visualExperimentEvidenceRef.current = undefined;
+          setVisualExperimentEvidence(undefined);
+          setVisualExperimentResetKey((value) => value + 1);
+        }}
+      />
+      : <>
+    <InstructionVisual instruction={displayedDecoded} transition={displayedTransition} />
+    <OperationPane
     transition={displayedTransition}
     causality={machineCausality}
     nextInstruction={liveCursor}
@@ -2535,14 +2782,29 @@ function App() {
       source: `lopcodes.h / lvm.c · ${displayedDecoded.name}`,
     } : undefined}
     unavailableReason={compileDiagnostic ? "The current program has a compile error." : undefined}
-  />;
-  const machineObject = <ObjectPane
+    />
+      </>}
+    {visualExperiment}
+  </div>;
+  const machineObject = <div className="machine-v2-object-composite">
+    <MachineDiagram
+      snapshot={snapshot}
+      inspection={selectedObject}
+      transition={displayedTransition}
+      selectedTarget={objectTarget}
+      highlightedTarget={highlightedTarget}
+      onSelectTarget={selectObjectTarget}
+      maxRegisters={8}
+      maxFields={8}
+    />
+    <ObjectPane
     inspection={selectedObject}
     selectedObjectId={selectedObject?.objectId ?? objectTarget?.objectId}
+    highlightedTarget={highlightedTarget}
     snapshot={snapshot}
     proto={liveProto}
     blocks={blocks}
-    changes={transition?.changes ?? []}
+    changes={displayedTransition?.changes ?? []}
     traces={traces}
     onSelectObject={selectObjectTarget}
     onInspectAddress={inspectAddress}
@@ -2554,7 +2816,35 @@ function App() {
       : objectTarget && !selectedObject
         ? "Select a register or linked value to inspect an object."
         : undefined}
-  />;
+    />
+    <details className="machine-v2-gc-reachability">
+      <summary>GC reachability evidence</summary>
+      <GCReachabilityView
+        inspection={selectedObject ?? null}
+        traces={traces}
+        selectedObjectId={selectedObject?.objectId}
+        onSelectObject={selectObjectTarget}
+      />
+    </details>
+  </div>;
+  useEffect(() => {
+    if (workspaceMode !== "machine" || !snapshot || objectTarget || compileDiagnostic || sharedLinkPreview) return;
+    const activeFrame = snapshot.callInfos.find((frame) => frame.current && frame.isLua)
+      ?? [...snapshot.callInfos].reverse().find((frame) => frame.isLua);
+    if (!activeFrame) return;
+    const windowSlots = snapshot.stack.filter((slot) => slot.slot >= activeFrame.baseSlot && slot.slot < activeFrame.topSlot);
+    for (const slot of windowSlots) {
+      if (typeof slot.value !== "string" || !slot.value.startsWith("@0x")) continue;
+      const address = Number.parseInt(slot.value.slice(3), 16);
+      const block = blocks.find((candidate) => candidate.address === address && candidate.freed === 0);
+      if (!block) continue;
+      const [kind] = allocationKind(block.tag, block.size, abi);
+      if (kind === "table") {
+        setObjectTarget({ address });
+        return;
+      }
+    }
+  }, [workspaceMode, snapshot?.step, snapshot?.status, objectTarget, blocks, abi, compileDiagnostic, sharedLinkPreview]);
   const machineConsole = <div className="machine-v2-console-lines" role="log" aria-label="Program console">
     {consoleLines.length ? consoleLines.map((line, index) => <div className={`console-line console-${line.stream}`} key={`${line.seq}-${index}`}>
       <span className="console-seq">{line.step}</span><span>{line.stream}</span><code>{line.text}</code>
@@ -2813,11 +3103,23 @@ function App() {
         </div>
       </header>
 
-      <div className="timeline">
-        <span className="timeline-label">EXECUTION</span><span className="timeline-current">Step {String(step).padStart(5, "0")}</span>
-        <input aria-label="Execution timeline" type="range" min="0" max={Math.max(maxStep, step, 100)} value={step} disabled={Boolean(sharedLinkPreview)} onChange={(event) => { invalidateHistory(); workerRef.current?.postMessage({ type: "SEEK", step: Number(event.target.value) }); }} />
-        <span className="timeline-event">{message}</span>
-      </div>
+      <ExecutionTimeline
+        tracks={timelineTracks}
+        cursor={step}
+        range={{ start: timelineStart, end: timelineEnd }}
+        message={message}
+        history={{
+          earliest: timelineEarliest,
+          latest: timelineLatest,
+          hasEarlier: timelineEarliest > 0,
+          hasLater: timelineLatest < timelineEnd && timelineLatest < maxStep,
+        }}
+        unavailable={!snapshot ? "No runtime position has been recorded yet." : false}
+        onSeek={sharedLinkPreview ? undefined : (position) => {
+          invalidateHistory();
+          workerRef.current?.postMessage({ type: "SEEK", step: position });
+        }}
+      />
 
       {workspaceNotice && <div className="workspace-notice" role="status">{workspaceNotice}<button onClick={() => setWorkspaceNotice(undefined)}>Dismiss</button></div>}
       {savedReplayTarget && step === 0 && !sharedLinkPreview && <div className="shared-link-banner replay-banner" role="status">
@@ -2881,6 +3183,9 @@ function App() {
             onInspectAddress={inspectAddress}
             onPinWatch={inspectedThread ? undefined : pinWatchTarget}
             selectedRegister={selectedRegister}
+            highlightedObjectAddress={highlightedObjectAddress}
+            closureCaptures={machineVisualClosureCaptures}
+            transitions={machineFrameTransitions}
           />}
           operation={machineOperation}
           objectMemory={machineObject}
@@ -3064,6 +3369,9 @@ function App() {
               onInspectUpvalue={(address) => selectObjectTarget({ address })}
               onPinWatch={pinWatchTarget}
               selectedRegister={selectedRegister}
+              highlightedObjectAddress={highlightedObjectAddress}
+              closureCaptures={machineVisualClosureCaptures}
+              transitions={machineFrameTransitions}
             />
           </section>
         </section>

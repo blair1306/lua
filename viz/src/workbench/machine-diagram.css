@@ -1,0 +1,33 @@
+.machine-diagram {
+  color: var(--machine-v2-text, #202a35);
+  background: var(--machine-v2-panel, #fff);
+  border: 1px solid var(--machine-v2-border, #cbd5df);
+  border-radius: 8px;
+  padding: 1rem;
+  position: relative;
+}
+.machine-diagram h2, .machine-diagram h3 { margin: 0 0 .55rem; }
+.machine-diagram h2 { font-size: 1rem; }
+.machine-diagram h3 { font-size: .84rem; }
+.machine-diagram-scroll { overflow-x: auto; position: relative; }
+.machine-diagram-lines { position: absolute; inset: 0; pointer-events: none; overflow: visible; z-index: 1; }
+.machine-diagram-lines path { fill: none; stroke: #5680a3; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.machine-diagram-columns { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(220px, 1fr) minmax(220px, 1fr); gap: 1.25rem; min-width: 720px; position: relative; }
+.machine-diagram-row, .machine-diagram-object { box-sizing: border-box; min-height: 40px; width: 100%; padding: .35rem .5rem; margin: 0 0 .25rem; border: 1px solid #d2dce5; border-radius: 5px; background: #f5f8fa; color: inherit; display: flex; flex-direction: column; justify-content: center; gap: .12rem; text-align: left; overflow-wrap: anywhere; }
+.machine-diagram-object { cursor: pointer; font: inherit; }
+.machine-diagram-object:hover, .machine-diagram-object:focus-visible { border-color: #3476a8; outline: 2px solid #3476a8; outline-offset: 1px; }
+.machine-diagram-object.is-target { border-color: #b77a00; box-shadow: inset 3px 0 #b77a00; }
+.machine-diagram code, .machine-diagram .machine-diagram-row { font-size: .77rem; }
+.machine-diagram-status, .machine-diagram-evidence { color: #526273; font-size: .75rem; }
+.machine-diagram-changes { border-top: 1px solid #394858; margin-top: .7rem; padding-top: .7rem; }
+.machine-diagram-changes ul { margin: 0; padding-left: 1.25rem; }
+.machine-diagram-changes li { margin: .25rem 0; font-size: .8rem; overflow-wrap: anywhere; }
+.machine-diagram-relationships { margin-top: .55rem; padding: .4rem .55rem; border-left: 3px solid #5680a3; background: #f5f8fa; }
+.machine-diagram-relationships p { margin: .2rem 0; font-size: .75rem; overflow-wrap: anywhere; }
+.machine-diagram-relationships code { font-size: inherit; }
+@media (max-width: 700px) {
+  .machine-diagram { padding: .7rem; }
+  .machine-diagram-scroll { overflow-x: visible; }
+  .machine-diagram-columns { grid-template-columns: minmax(0, 1fr); min-width: 0; gap: .9rem; }
+  .machine-diagram-lines { display: none; }
+}

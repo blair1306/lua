@@ -5,6 +5,7 @@ import type { LuaChange, LuaHistoryEntry, LuaObjectInspection, LuaTransition, Lu
 import { ChangesPane } from "./ChangesPane";
 import { MachineWorkspace } from "./MachineWorkspace";
 import { ObjectPane } from "./ObjectPane";
+import { MachineFramesPane } from "./MachineFramesPane";
 import { OperationPane } from "./OperationPane";
 import { WatchPanel } from "./WatchPanel";
 
@@ -184,6 +185,22 @@ describe("OperationPane rendering", () => {
 });
 
 describe("ObjectPane rendering", () => {
+  it("highlights an externally selected object by stable ID or address", () => {
+    const byId = renderToStaticMarkup(createElement(ObjectPane, {
+      inspection,
+      highlightedTarget: { objectId: "table:1" },
+    }));
+    expect(byId).toContain("machine-v2-object-identity-highlighted");
+    expect(byId).toContain("selected in another pane");
+    const byAddress = renderToStaticMarkup(createElement(ObjectPane, {
+      inspection,
+      highlightedTarget: { address: 0x1000 },
+    }));
+    expect(byAddress).toContain("machine-v2-object-identity-highlighted");
+    const unset = renderToStaticMarkup(createElement(ObjectPane, { inspection }));
+    expect(unset).not.toContain("machine-v2-object-identity-highlighted");
+  });
+
   it("shows unavailable object state without inventing data", () => {
     const html = renderToStaticMarkup(createElement(ObjectPane, { unavailableReason: "not loaded" }));
     expect(html).toContain("Object inspection unavailable");
@@ -255,6 +272,89 @@ describe("ObjectPane rendering", () => {
     expect(html).toContain("verified");
     expect(html).toContain("Last-step changes");
     expect(html).toContain("Unavailable — last-step changes were not supplied");
+  });
+});
+
+describe("MachineFramesPane cross-pane highlighting", () => {
+  it("highlights pointer registers matching an externally selected object address", () => {
+    const html = renderToStaticMarkup(createElement(MachineFramesPane, {
+      protos: [],
+      snapshot: {
+        step: 1, status: 1, result: { count: 0, startSlot: 0 },
+        event: { valid: true, proto: 500, pc: 0, word: 0, line: 1 }, frames: 1,
+        callInfos: [{ address: 900, funcSlot: 0, baseSlot: 0, topSlot: 1, callstatus: 0, isLua: true, current: true, proto: 500, pc: 0 }],
+        stack: [{ slot: 0, address: 100, tag: "table", value: "@0x00001000" }],
+        openUpvalues: [], tbc: [],
+      },
+      highlightedObjectAddress: 0x1000,
+    }));
+    expect(html).toContain("machine-v2-register-object-highlighted");
+    expect(html).toContain("references selected object");
+    const unset = renderToStaticMarkup(createElement(MachineFramesPane, {
+      protos: [],
+      snapshot: {
+        step: 1, status: 1, result: { count: 0, startSlot: 0 },
+        event: { valid: true, proto: 500, pc: 0, word: 0, line: 1 }, frames: 1,
+        callInfos: [{ address: 900, funcSlot: 0, baseSlot: 0, topSlot: 1, callstatus: 0, isLua: true, current: true, proto: 500, pc: 0 }],
+        stack: [{ slot: 0, address: 100, tag: "table", value: "@0x00001000" }],
+        openUpvalues: [], tbc: [],
+      },
+    }));
+    expect(unset).not.toContain("machine-v2-register-object-highlighted");
+  });
+
+  it("shows one evidenced shared cell for two closures, and only calls it closed when history says so", () => {
+    const html = renderToStaticMarkup(createElement(MachineFramesPane, {
+      protos: [],
+      snapshot: {
+        step: 8, status: 1, result: { count: 0, startSlot: 0 },
+        event: { valid: true, proto: 500, pc: 0, word: 0, line: 1 }, frames: 1,
+        callInfos: [{ address: 900, funcSlot: 0, baseSlot: 0, topSlot: 1, callstatus: 0, isLua: true, current: true, proto: 500, pc: 0 }],
+        stack: [{ slot: 0, address: 100, tag: "integer", value: 7 }],
+        openUpvalues: [{ address: 700, slot: 0, stackAddress: 100 }], tbc: [],
+      },
+      closureCaptures: [
+        { closureAddress: 801, upvalueAddresses: [700] },
+        { closureAddress: 802, upvalueAddresses: [700] },
+      ],
+      transitions: [{ step: 9, fromStep: 8, toStep: 9, opcode: "CLOSE", changes: [{ kind: "upvalue", subject: 700, label: "closed capture" }] }],
+    }));
+    expect(html).toContain("UpVal cell @0x000002bc");
+    expect(html).toContain("shared by @0x00000321, @0x00000322");
+    expect(html).toContain("CLOSE instruction observed 8→9");
+    expect(html).toContain("open · stack slot 0");
+  });
+
+  it("marks owner and close lifecycle unavailable when evidence is missing", () => {
+    const html = renderToStaticMarkup(createElement(MachineFramesPane, {
+      protos: [],
+      snapshot: {
+        step: 1, status: 1, result: { count: 0, startSlot: 0 },
+        event: { valid: true, proto: 500, pc: 0, word: 0, line: 1 }, frames: 1,
+        callInfos: [{ address: 900, funcSlot: 0, baseSlot: 0, topSlot: 1, callstatus: 0, isLua: true, current: true, proto: 500, pc: 0 }],
+        stack: [{ slot: 0, address: 100, tag: "integer", value: 7 }],
+        openUpvalues: [{ address: 700, slot: 0, stackAddress: 100 }], tbc: [],
+      },
+    }));
+    expect(html).toContain("closure owners unavailable; sharing not established");
+    expect(html).toContain("close transition unavailable in supplied history");
+  });
+
+  it("retains a historically observed closed upvalue when it is absent from the open-cell snapshot", () => {
+    const html = renderToStaticMarkup(createElement(MachineFramesPane, {
+      protos: [],
+      snapshot: {
+        step: 9, status: 1, result: { count: 0, startSlot: 0 },
+        event: { valid: true, proto: 500, pc: 0, word: 0, line: 1 }, frames: 1,
+        callInfos: [{ address: 900, funcSlot: 0, baseSlot: 0, topSlot: 1, callstatus: 0, isLua: true, current: true, proto: 500, pc: 0 }],
+        stack: [{ slot: 0, address: 100, tag: "integer", value: 7 }],
+        openUpvalues: [], tbc: [],
+      },
+      transitions: [{ step: 9, fromStep: 8, toStep: 9, opcode: "CLOSE", changes: [{ kind: "upvalue", subject: 700, label: "closed capture" }] }],
+    }));
+    expect(html).toContain("UpVal cell @0x000002bc");
+    expect(html).toContain("close instruction observed; no longer listed among open cells");
+    expect(html).not.toContain("No upvalues observed in the current snapshot or supplied history.");
   });
 });
 
