@@ -445,15 +445,14 @@ test("canvas heap map is keyboard accessible and Memory exposes all saved preset
   const size = await canvas.evaluate((element: HTMLCanvasElement) => ({ width: element.width, height: element.height }));
   expect(size.width).toBeGreaterThan(100);
   expect(size.height).toBeGreaterThan(20);
-  const colors = await canvas.evaluate((element: HTMLCanvasElement) => {
+  await expect(page.getByLabel("Select heap allocation").locator("option")).not.toHaveCount(0);
+  await expect.poll(async () => canvas.evaluate((element: HTMLCanvasElement) => {
     const context = element.getContext("2d")!;
     const data = context.getImageData(0, 0, Math.min(160, element.width), Math.min(40, element.height)).data;
     const unique = new Set<string>();
     for (let i = 0; i < data.length; i += 16) unique.add(`${data[i]},${data[i + 1]},${data[i + 2]}`);
     return unique.size;
-  });
-  expect(colors).toBeGreaterThan(1);
-  await expect(page.getByLabel("Select heap allocation").locator("option")).not.toHaveCount(0);
+  }), { timeout: 10_000 }).toBeGreaterThan(1);
   await canvas.focus();
   await page.keyboard.press("ArrowRight");
   await expect(page.locator(".heap-canvas-status")).toContainText("0x");
