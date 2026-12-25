@@ -142,6 +142,17 @@ describe("OperationPane pointer links", () => {
     expectAccessibleAddressButtons(html);
     expectNoNestedButtons(html);
   });
+
+  it("renders direct pin actions for observed operation registers and changes", () => {
+    const html = renderToStaticMarkup(createElement(OperationPane, {
+      transition,
+      nextInstruction: { proto: 500, pc: 4, line: 4 },
+      onPinWatch: () => undefined,
+    }));
+    expect(html).toContain('aria-label="Pin register R1 from this frame"');
+    expect(html).toContain('aria-label="Pin register R2 from this frame"');
+    expectNoNestedButtons(html);
+  });
 });
 
 const references: LuaObjectRef[] = Array.from({ length: 20 }, (_, index) => ({
@@ -251,6 +262,15 @@ describe("ObjectPane pointer links and on-demand exploration", () => {
     expectAddressButton(physical, 0x2000);
     expectNoNestedButtons(physical);
   });
+
+  it("offers direct pin actions for inspected table fields", () => {
+    const html = renderToStaticMarkup(createElement(ObjectPane, {
+      inspection: { ...inspection, truncated: false },
+      onPinWatch: () => undefined,
+    }));
+    expect(html).toContain('aria-label="Pin table field x"');
+    expectNoNestedButtons(html);
+  });
 });
 
 const snapshot: LuaSnapshot = {
@@ -309,6 +329,16 @@ describe("MachineFramesPane pointer links", () => {
     expect(html).toMatch(/<button[^>]*class="machine-v2-register-value"[^>]*title="[^"]*@0x00001000/);
     expect(html).toContain("CallInfo @0x00000900");
     expectAccessibleAddressButtons(html);
+    expectNoNestedButtons(html);
+  });
+
+  it("offers direct pin actions for live registers without nesting buttons", () => {
+    const html = renderToStaticMarkup(createElement(MachineFramesPane, {
+      snapshot,
+      protos,
+      onPinWatch: () => undefined,
+    }));
+    expect(html).toContain('aria-label="Pin register R0 from frame @0x00000900"');
     expectNoNestedButtons(html);
   });
 });

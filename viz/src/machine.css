@@ -1937,3 +1937,36 @@ div.machine-v2-node-select:hover {
 .machine-v2-show-more { margin-top: 2px; }
 .machine-v2-address-text { overflow-wrap: anywhere; }
 .machine-v2-capture-address { color: #63447a; font: inherit; }
+.machine-v2-causality {
+  border-left: 3px solid var(--accent, #5d8fd1);
+  padding-left: 0.85rem;
+}
+
+.machine-v2-causality-value {
+  display: grid;
+  grid-template-columns: minmax(7rem, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.25rem 0.65rem;
+  margin-top: 0.45rem;
+}
+
+.machine-v2-causality-value .machine-v2-kicker {
+  grid-column: 1 / -1;
+}
+
+.machine-v2-causality code {
+  overflow-wrap: anywhere;
+}
+
+.machine-v2-button:focus-visible,
+.machine-v2-link:focus-visible,
+.machine-v2-address-link:focus-visible {
+  outline: 2px solid var(--focus, #8cbcff);
+  outline-offset: 2px;
+}
+
+@media (max-width: 760px) {
+  .machine-v2-causality-value {
+    grid-template-columns: 1fr;
+  }
+}

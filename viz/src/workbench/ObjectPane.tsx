@@ -18,6 +18,7 @@ import {
 } from "../engine/machineModel";
 import { addressButtonTitle, parseLuaAddress, splitAddressText } from "../engine/referenceTargets";
 import "../machine.css";
+import type { PinWatchRequest } from "./OperationPane";
 
 export type { ObjectSelectionTarget, ObjectReferenceGraph, ObjectGraphNode, ObjectGraphEdge } from "../engine/machineModel";
 
@@ -36,6 +37,7 @@ export type ObjectPaneProps = {
   graph?: ObjectReferenceGraph | null;
   unavailableReason?: string;
   onSelectObject?: (target: ObjectSelectionTarget) => void;
+  onPinWatch?: (request: PinWatchRequest) => void;
   /** Inspect any rendered Lua address by numeric address. */
   onInspectAddress?: (address: number) => void;
   onRequestIncoming?: (target: ObjectSelectionTarget) => void;
@@ -229,6 +231,7 @@ export function ObjectPane({
   graph: suppliedGraph,
   unavailableReason,
   onSelectObject,
+  onPinWatch,
   onInspectAddress,
   onRequestIncoming,
   onRequestOutgoing,
@@ -676,9 +679,22 @@ export function ObjectPane({
                     const changed = changedEntries.has(index);
                     const evidenceForEntry = evidenceByEntry.get(index);
                     return <li className={`machine-v2-entry-row ${changed ? "machine-v2-entry-changed" : ""}`} key={`logical-${index}-${formatObservedValue(entry.key)}`}>
-                      <div className="machine-v2-entry-key">
-                        <LinkedTypedValue value={entry.key} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
-                      </div>
+                        <div className="machine-v2-entry-key">
+                          <LinkedTypedValue value={entry.key} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
+                        </div>
+                        {onPinWatch && <button
+                          type="button"
+                          className="machine-v2-button"
+                          title={`Pin table field ${entryKeyLabel(entry.key)}`}
+                          aria-label={`Pin table field ${entryKeyLabel(entry.key)}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const key = entry.key.tag.toLowerCase() === "number" && typeof entry.key.value === "number"
+                              ? entry.key.value
+                              : String(entry.key.value);
+                            onPinWatch({ kind: "field", objectId: inspection.objectId, objectAddress: inspection.address, key });
+                          }}
+                        >Pin</button>}
                       <span className="machine-v2-entry-arrow" aria-hidden="true">→</span>
                       <div className="machine-v2-entry-value">
                         <LinkedTypedValue value={entry.value} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
@@ -719,7 +735,22 @@ export function ObjectPane({
                           <td>{entry.storage ?? "unspecified"}</td>
                           <td>{entry.nodeIndex !== undefined ? `node #${entry.nodeIndex}` : entry.storage === "array" ? "array" : "—"}</td>
                           <td>{entry.mainPosition !== undefined ? `#${entry.mainPosition}` : "—"}</td>
-                          <td><LinkedTypedValue value={entry.key} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} /></td>
+                        <td>
+                          <LinkedTypedValue value={entry.key} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
+                          {onPinWatch && <button
+                            type="button"
+                            className="machine-v2-button"
+                            title={`Pin table field ${entryKeyLabel(entry.key)}`}
+                            aria-label={`Pin table field ${entryKeyLabel(entry.key)}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              const key = entry.key.tag.toLowerCase() === "number" && typeof entry.key.value === "number"
+                                ? entry.key.value
+                                : String(entry.key.value);
+                              onPinWatch({ kind: "field", objectId: inspection.objectId, objectAddress: inspection.address, key });
+                            }}
+                          >Pin</button>}
+                        </td>
                           <td><LinkedTypedValue value={entry.value} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} /></td>
                           <td>
                             {collision ? <span className="machine-v2-badge machine-v2-badge-collision">collision: stored #{entry.nodeIndex} ≠ main #{entry.mainPosition}</span>

@@ -81,6 +81,24 @@ test("saved local watch intent restores after explicit replay", async ({ page })
   await expect(page.locator(".machine-v2-watch-row").filter({ hasText: "local b" })).toBeVisible({ timeout: 15_000 });
 });
 
+test("directly pins an observed frame local into Watches", async ({ page }) => {
+  test.setTimeout(60_000);
+  await waitReady(page);
+  const editor = page.getByLabel("Lua source editor");
+  await editor.fill("local x = 7\nlocal y = x\nreturn y");
+  await expect(page.locator(".compile-diagnostic")).toHaveCount(0, { timeout: 10_000 });
+  await page.waitForTimeout(700);
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await expect.poll(() => stepNumber(page)).toBe(1);
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await expect.poll(() => stepNumber(page)).toBe(2);
+  const pin = page.getByRole("button", { name: /Pin local x from frame/ }).first();
+  await expect(pin).toBeVisible();
+  await pin.click();
+  await page.getByRole("tab", { name: /^Watches/ }).click();
+  await expect(page.locator(".machine-v2-watch-row").filter({ hasText: "local x" })).toBeVisible();
+});
+
 test("saved replay target restores text at step zero and seeks only on explicit replay", async ({ page }) => {
   test.setTimeout(90_000);
   await waitReady(page);

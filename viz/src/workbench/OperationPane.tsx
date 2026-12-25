@@ -19,6 +19,12 @@ import "../machine.css";
 
 export type { ObjectSelectionTarget } from "../engine/machineModel";
 
+/** UI intent for adding a directly observed value to watches. */
+export type PinWatchRequest =
+  | { kind: "register"; register: number; frameAddress: number; activation?: string; proto?: number }
+  | { kind: "local"; local: string; frameAddress: number; activation?: string; proto?: number }
+  | { kind: "field"; objectId?: string; objectAddress?: number; key: string | number };
+
 export type PossibleEffect = {
   label: string;
   register?: number;
@@ -34,9 +40,20 @@ export type OperationStaticEffects = {
   source?: string;
 };
 
+export type OperationCausality = {
+  available: boolean;
+  label: string;
+  writeMessage: string;
+  currentValueText?: string;
+  scopeLabel?: string;
+  lastWrite?: { step?: number | null; label: string; arrow: string };
+};
+
 export type OperationPaneProps = {
   /** Last observed (or selected historical) transition. */
   transition?: LuaTransition | null;
+  /** Verified causality for the selected live register/object target. */
+  causality?: OperationCausality | null;
   /** Current live next instruction, shown separately from the transition. */
   nextInstruction?: LiveCursor | null;
   protoNames?: Record<number, string>;
@@ -45,6 +62,7 @@ export type OperationPaneProps = {
   liveTransitionId?: string;
   onReturnToLive?: () => void;
   onSelectRegister?: (register: number) => void;
+  onPinWatch?: (request: PinWatchRequest) => void;
   onSelectObject?: (target: ObjectSelectionTarget) => void;
   /** Inspect any rendered Lua address by numeric address. */
   onInspectAddress?: (address: number) => void;
@@ -191,12 +209,14 @@ function registerTarget(change: LuaChange): number | undefined {
 
 export function OperationPane({
   transition,
+  causality,
   nextInstruction,
   protoNames,
   isLive,
   liveTransitionId,
   onReturnToLive,
   onSelectRegister,
+  onPinWatch,
   onSelectObject,
   onInspectAddress,
   onSelectPc,
@@ -256,6 +276,25 @@ export function OperationPane({
     </header>
 
     <div className="machine-v2-pane-body">
+      {causality && <section className="machine-v2-section machine-v2-causality" aria-label="Value causality">
+        <div className="machine-v2-section-head">
+          <h3>Why this value?</h3>
+          <span className={`machine-v2-badge ${causality.available ? "machine-v2-badge-observed" : "machine-v2-badge-unavailable"}`}>
+            {causality.label}
+          </span>
+        </div>
+        <p className="machine-v2-description">{causality.writeMessage}</p>
+        {causality.currentValueText && <div className="machine-v2-causality-value">
+          <span className="machine-v2-kicker">Current value</span>
+          <code>{causality.currentValueText}</code>
+          <span className="machine-v2-muted">{causality.scopeLabel ?? "scope unavailable"}</span>
+        </div>}
+        {causality.lastWrite && <div className="machine-v2-causality-value">
+          <span className="machine-v2-kicker">Last observed write · step {causality.lastWrite.step ?? "—"}</span>
+          <span>{causality.lastWrite.label}</span>
+          <code>{causality.lastWrite.arrow}</code>
+        </div>}
+      </section>}
       {!live && <div className="machine-v2-notice machine-v2-notice-selected" role="status">
         Viewing a selected historical transition. Execution position is unchanged; use Return to execution to follow live state.
       </div>}
@@ -327,7 +366,8 @@ export function OperationPane({
             {transition.operands.map((operand, index) => <li className="machine-v2-operand-row" key={`${operand.label}-${operand.register ?? "noreg"}-${index}`}>
               <span className="machine-v2-operand-label">{operand.label}</span>
               {operand.register !== undefined && operand.register !== null ? (
-                onSelectRegister
+                <span className="machine-v2-operand-register">
+                {onSelectRegister
                   ? <button
                     type="button"
                     className="machine-v2-link machine-v2-register-link"
@@ -335,6 +375,11 @@ export function OperationPane({
                     title="Select this register"
                   >R{operand.register}</button>
                   : <span className="machine-v2-register-tag">R{operand.register}</span>
+                }
+                {onPinWatch && transition.frameAddress !== undefined && transition.frameAddress !== null
+                  ? <button type="button" className="machine-v2-button" title={`Pin register R${operand.register} from this frame`} aria-label={`Pin register R${operand.register} from this frame`} onClick={(event) => { event.stopPropagation(); onPinWatch({ kind: "register", register: operand.register!, frameAddress: transition.frameAddress!, activation: transition.activation ?? undefined, proto: transition.proto ?? undefined }); }}>Pin</button>
+                  : null}
+                </span>
               ) : <span className="machine-v2-muted">not a register</span>}
               <span className="machine-v2-chip machine-v2-chip-observed-read">
                 <LinkedValue value={operand.value} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
@@ -413,6 +458,12 @@ export function OperationPane({
                     <ObjectTargetControl target={target} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
                     {register === undefined && !target ? <span><AddressText text={formatSubject(change.subject)} onInspectAddress={onInspectAddress} /></span> : null}
                     {change.local ? <span className="machine-v2-muted">local {change.local}</span> : null}
+                    {onPinWatch && change.frameAddress !== undefined && change.frameAddress !== null && register !== undefined
+                      ? <button type="button" className="machine-v2-button" title={`Pin register R${register} from this frame`} aria-label={`Pin register R${register} from this frame`} onClick={(event) => { event.stopPropagation(); onPinWatch({ kind: "register", register, frameAddress: change.frameAddress!, activation: change.activation ?? transition.activation ?? undefined, proto: transition.proto ?? undefined }); }}>Pin register</button>
+                      : null}
+                    {onPinWatch && change.frameAddress !== undefined && change.frameAddress !== null && change.local
+                      ? <button type="button" className="machine-v2-button" title={`Pin local ${change.local} from this frame`} aria-label={`Pin local ${change.local} from this frame`} onClick={(event) => { event.stopPropagation(); onPinWatch({ kind: "local", local: change.local!, frameAddress: change.frameAddress!, activation: change.activation ?? transition.activation ?? undefined, proto: transition.proto ?? undefined }); }}>Pin local</button>
+                      : null}
                     {change.field !== undefined ? <span className="machine-v2-muted">field {change.field}</span> : null}
                   </span>
                   <span className="machine-v2-change-values"><ObservedValue value={change.before} onInspectAddress={onInspectAddress} /> <span aria-hidden="true">→</span> <ObservedValue value={change.after} onInspectAddress={onInspectAddress} /></span>

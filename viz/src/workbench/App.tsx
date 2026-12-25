@@ -30,11 +30,11 @@ import { EditorPane } from "./EditorPane";
 import { registerAccess } from "../engine/registerAccess";
 import { MachineFramesPane } from "./MachineFramesPane";
 import { MachineWorkspace, type WorkspaceAreaKey } from "./MachineWorkspace";
-import { OperationPane } from "./OperationPane";
+import { OperationPane, type OperationCausality, type PinWatchRequest } from "./OperationPane";
 import { ObjectPane } from "./ObjectPane";
 import { ChangesPane, type ChangesTab } from "./ChangesPane";
 import { eventRowKey, filterEvents, groupChangesByTransition, groupChangesForTransition, resolveWatchEntryStatus, watchKey, watchMatches, type DataAvailability, type WatchEntry, type WatchOutcome } from "../engine/machineModel";
-import { persistWatchIntent, resolveMachineWatch } from "../engine/watchTargets";
+import { deriveWatchTarget, persistWatchIntent, resolveMachineWatch } from "../engine/watchTargets";
 import { GuidePane } from "./GuidePane";
 import { BytecodePane } from "./BytecodePane";
 import { buildInstructionConcepts } from "../engine/walkthrough";
@@ -354,6 +354,7 @@ function App() {
   const experimentDrafts = chapterIndex >= 0 ? experimentHistoryByChapter[chapterIndex] ?? [] : [];
   const workerRef = useRef<Worker | undefined>(undefined);
   const workerLoadGenerationRef = useRef(0);
+  const workerRequestIdRef = useRef(0);
   const renderStartRef = useRef(0);
   const sourcePaneRef = useRef<HTMLDivElement>(null);
   const sourceScrollOffsets = useRef(new Map<string, number>());
@@ -364,16 +365,68 @@ function App() {
   const microTargetRef = useRef(0);
   const historyEpochRef = useRef(0);
   const historySeqRef = useRef(0);
-  const historyWaitersRef = useRef(new Map<number, { resolve: (page: LuaHistoryPage | null) => void; epoch: number; loadGeneration: number }>());
+  const historyWaitersRef = useRef(new Map<number, {
+    resolve: (page: LuaHistoryPage | null) => void;
+    epoch: number;
+    loadGeneration: number;
+    retry?: () => void;
+    retries?: number;
+    timer?: number;
+  }>());
   const changeHistoryTokenRef = useRef(0);
   const eventBaseHistoryTokenRef = useRef(0);
   const eventFilterHistoryTokenRef = useRef(0);
   const pendingChangeSeekRef = useRef<{ changeId: string; transitionId?: string; step: number; label: string }>();
   const hasEventFilters = Boolean(eventKindFilter.trim() || eventSubjectFilter.trim());
 
+  const settleRejectedWorkerQuery = (requestId: number | undefined, message: string, code?: string): boolean => {
+    if (requestId === undefined) return false;
+    const waiter = historyWaitersRef.current.get(requestId);
+    if (waiter) {
+      if (code === "QUERY_QUEUE_FULL" && waiter.retry && (waiter.retries ?? 0) < 2) {
+        const attempt = (waiter.retries ?? 0) + 1;
+        waiter.retries = attempt;
+        if (waiter.timer !== undefined) window.clearTimeout(waiter.timer);
+        waiter.timer = window.setTimeout(() => {
+          waiter.timer = undefined;
+          if (historyWaitersRef.current.get(requestId) !== waiter || waiter.epoch !== historyEpochRef.current) return;
+          waiter.retry?.();
+        }, 80 * attempt);
+        return true;
+      }
+      if (waiter.timer !== undefined) window.clearTimeout(waiter.timer);
+      historyWaitersRef.current.delete(requestId);
+      waiter.resolve(null);
+    }
+    const pageStart = memoryPageRequestsRef.current.get(requestId);
+    if (pageStart !== undefined) {
+      memoryPageRequestsRef.current.delete(requestId);
+      memoryPendingPagesRef.current.delete(pageStart);
+      setMemoryPagesVersion((value) => value + 1);
+      setMessage(`Memory read at step ${memoryStepRef.current} was rejected${code ? ` (${code})` : ""} — page can be requested again.`);
+    }
+    if (requestId === objectRequestRef.current) {
+      setSelectedObject(undefined);
+      setObjectError(code === "QUERY_QUEUE_FULL"
+        ? "Object inspection is busy; retry after the current operation settles."
+        : code === "STALE_LOAD_GENERATION"
+          ? "Object inspection belonged to an earlier load generation; inspect again."
+          : `Object inspection failed: ${message}`);
+    }
+    if (requestId === watchRequestRef.current) {
+      setBusyWatchId(undefined);
+      setRunning(false);
+      setWatchOutcome({ outcome: "error", reason: message, step });
+    }
+    return false;
+  };
+
   const invalidateHistory = (clearPending = true) => {
     historyEpochRef.current++;
-    for (const waiter of historyWaitersRef.current.values()) waiter.resolve(null);
+    for (const waiter of historyWaitersRef.current.values()) {
+      if (waiter.timer !== undefined) window.clearTimeout(waiter.timer);
+      waiter.resolve(null);
+    }
     historyWaitersRef.current.clear();
     changeHistoryTokenRef.current++;
     eventBaseHistoryTokenRef.current++;
@@ -396,18 +449,21 @@ function App() {
       resolve(null);
       return;
     }
-    const requestId = ++historySeqRef.current;
+    const requestId = ++workerRequestIdRef.current;
+    historySeqRef.current = requestId;
     const loadGeneration = workerLoadGenerationRef.current;
-    historyWaitersRef.current.set(requestId, { resolve, epoch, loadGeneration });
-    worker.postMessage({
+    const send = () => worker.postMessage({
       type: "QUERY_HISTORY",
       requestId,
+      loadGeneration,
       scope,
       offset: Math.max(0, Math.trunc(params.offset)),
       limit: Math.max(1, Math.min(128, Math.trunc(params.limit))),
       ...(params.kind ? { kind: params.kind } : {}),
       ...(params.subject !== undefined ? { subject: params.subject } : {}),
     });
+    historyWaitersRef.current.set(requestId, { resolve, epoch, loadGeneration, retry: send });
+    send();
   });
 
   const fetchHistoryPage = async (scope: "changes" | "events", offset: number, limit: number, epoch: number, kind?: string, subject?: string) => {
@@ -851,7 +907,8 @@ function App() {
       loadIntoRuntime(fixture);
       setMessage(`Loaded fixture for ${stop.fixtureLabel ?? stop.investigationTitle ?? stop.title}`);
     }
-    const requestId = ++stopRequestRef.current;
+    const requestId = ++workerRequestIdRef.current;
+    stopRequestRef.current = requestId;
     let spec: { kind: "reach-opcode"; opcode: number; protoAddress?: number; occurrence?: number } | { kind: "step-once"; fromStep?: number } | { kind: "complete" };
     if (stop.action.kind === "reach-opcode") {
       const targetName = stop.action.opcode;
@@ -1093,7 +1150,11 @@ function App() {
       if (response.type === "STATE") renderStartRef.current = performance.now();
       if (response.workspaceId && response.workspaceId !== "local") return;
       if (response.loadGeneration !== undefined) {
-        if (response.loadGeneration < workerLoadGenerationRef.current) return;
+        if (response.loadGeneration < workerLoadGenerationRef.current) {
+          if (response.type === "ERROR")
+            settleRejectedWorkerQuery(response.requestId, response.message, response.code ?? "STALE_LOAD_GENERATION");
+          return;
+        }
         workerLoadGenerationRef.current = response.loadGeneration;
       }
       if (response.type === "READY") {
@@ -1281,6 +1342,25 @@ function App() {
         } else {
           setLessonError(result.error ?? "Evidence did not verify this stop.");
         }
+      } else if (response.type === "ERROR") {
+        if (response.code === "STALE_LOAD_GENERATION") {
+          settleRejectedWorkerQuery(response.requestId, response.message, response.code);
+          return;
+        }
+        if (response.code === "QUERY_QUEUE_FULL") {
+          const scheduled = settleRejectedWorkerQuery(response.requestId, response.message, response.code);
+          setMessage(scheduled
+            ? "Worker query queue is busy; retrying the inspection after the current operation."
+            : response.retryable
+              ? "Worker query queue is busy; the inspection was rejected and can be retried after the current operation."
+              : "Worker query queue is busy; the inspection was rejected.");
+          return;
+        }
+        settleRejectedWorkerQuery(response.requestId, response.message, response.code);
+        setRunning(false);
+        setMessage(`Lua error: ${response.message}`);
+        setConsoleOpen(true);
+        setConsoleLines((current) => [...current, { seq: -1, step, stream: "error", text: response.message }].slice(-400));
       } else if (response.type === "MEMORY") {
         if (response.snapshotStep !== memoryStepRef.current) return;
         setMemorySize(response.memorySize);
@@ -1322,16 +1402,6 @@ function App() {
         setCompileDiagnostic(response.message);
         setRunning(false);
         setMessage(`Lua compile error · previous disassembly retained as stale — ${response.message}`);
-      } else if (response.type === "ERROR") {
-        if (response.code === "STALE_LOAD_GENERATION") return;
-        if (response.code === "QUERY_QUEUE_FULL") {
-          setMessage("Worker query queue is busy; retry the inspection after the current operation.");
-          return;
-        }
-        setRunning(false);
-        setMessage(`Lua error: ${response.message}`);
-        setConsoleOpen(true);
-        setConsoleLines((current) => [...current, { seq: -1, step, stream: "error", text: response.message }].slice(-400));
       } else if (response.type === "OBJECT") {
         if (response.requestId !== undefined && response.requestId !== objectRequestRef.current) return;
         setSelectedObject(response.object ?? undefined);
@@ -1480,24 +1550,28 @@ function App() {
 
   useEffect(() => {
     if (!objectTarget || !engineReady || compileDiagnostic || sharedLinkPreview) return;
-    const requestId = ++objectRequestRef.current;
+    const requestId = ++workerRequestIdRef.current;
+    objectRequestRef.current = requestId;
     setObjectError(undefined);
     workerRef.current?.postMessage({
       type: "INSPECT_OBJECT",
       requestId,
+      loadGeneration: workerLoadGenerationRef.current,
       ...(objectTarget.objectId ? { objectId: objectTarget.objectId } : { address: objectTarget.address }),
     });
   }, [objectTarget?.address, objectTarget?.objectId, snapshot?.step, snapshot?.status, transition?.id, memoryRevision, engineReady]);
 
   useEffect(() => {
     if (memoryTarget) {
-      const requestId = ++memoryRequestIdRef.current;
+      const requestId = ++workerRequestIdRef.current;
+      memoryRequestIdRef.current = requestId;
       focusMemoryRequestRef.current = requestId;
       workerRef.current?.postMessage({
         type: "READ_MEMORY",
         address: memoryTarget.address,
         length: Math.min(1024, Math.max(256, memoryTarget.size)),
         requestId,
+        loadGeneration: workerLoadGenerationRef.current,
       });
     }
   }, [memoryTarget?.address, memoryTarget?.size, memoryRevision]);
@@ -1506,13 +1580,15 @@ function App() {
   const requestMemoryPage = useCallback((pageStart: number) => {
     if (memoryPendingPagesRef.current.has(pageStart)) return;
     memoryPendingPagesRef.current.add(pageStart);
-    const requestId = ++memoryRequestIdRef.current;
+    const requestId = ++workerRequestIdRef.current;
+    memoryRequestIdRef.current = requestId;
     memoryPageRequestsRef.current.set(requestId, pageStart);
     workerRef.current?.postMessage({
       type: "READ_MEMORY",
       address: pageStart,
       length: HEX_PAGE_SIZE,
       requestId,
+      loadGeneration: workerLoadGenerationRef.current,
     });
   }, []);
 
@@ -1967,9 +2043,43 @@ function App() {
     }
     setInspectorTab("watches");
   };
+  const pinWatchTarget = (request: PinWatchRequest) => {
+    const targetContext = {
+      snapshot,
+      proto: liveProto,
+      protos: allProtos,
+      inspection: selectedObject,
+      selectedObject: request.kind === "field"
+        ? { objectId: request.objectId, address: request.objectAddress }
+        : objectTarget,
+      blocks,
+    };
+    const result = request.kind === "register"
+      ? deriveWatchTarget(targetContext, {
+        kind: "register",
+        register: request.register,
+        frameAddress: request.frameAddress,
+        activation: request.activation,
+      })
+      : request.kind === "local"
+        ? deriveWatchTarget(targetContext, {
+          kind: "local",
+          local: request.local,
+          frameAddress: request.frameAddress,
+          activation: request.activation,
+        })
+        : deriveWatchTarget(targetContext, { kind: "field", key: request.key });
+    if (!result.ok) {
+      setMessage(`Could not pin watch · ${result.message}`);
+      return;
+    }
+    addWatch(result.watch);
+    setMessage(`Pinned ${result.watch.label || result.watch.local || (result.watch.kind === "field" ? String(result.watch.key ?? "object") : result.watch.kind)} to Watches`);
+  };
   const runWatch = (watch: LuaWatch, id: string) => {
     if (!engineReady || compileDiagnostic || sharedLinkPreview) return;
-    const requestId = ++watchRequestRef.current;
+    const requestId = ++workerRequestIdRef.current;
+    watchRequestRef.current = requestId;
     watchIdRef.current = id;
     setBusyWatchId(id);
     setWatchOutcome(undefined);
@@ -1977,6 +2087,7 @@ function App() {
     workerRef.current?.postMessage({
       type: "RUN_UNTIL_CHANGED",
       requestId,
+      loadGeneration: workerLoadGenerationRef.current,
       watch,
       breakpoints: [...breakpoints, ...breakpointTargets],
       maxSteps: 20_000,
@@ -2353,14 +2464,63 @@ function App() {
       }}
     /> : <div className="machine-v2-empty" role="status"><strong>Instructions unavailable</strong><p>{compileDiagnostic ? "Fix the compile error to rebuild bytecode." : "Wait for the Lua compiler."}</p></div>}
   </section>;
+  const causalityRegister = selectedRegister ?? (!selectedHistoricalTransition
+    ? [...(displayedTransition?.changes ?? [])].reverse().find((change) => change.register !== undefined)?.register
+    : undefined);
+  const machineCausality = useMemo<OperationCausality | undefined>(() => {
+    if (causalityRegister === undefined) return undefined;
+    const frame = snapshot?.callInfos.find((item) => item.current && item.isLua)
+      ?? [...(snapshot?.callInfos ?? [])].reverse().find((item) => item.isLua);
+    const proto = frame ? allProtos.find((item) => item.address === frame.proto) : undefined;
+    const local = proto?.locals.find((item) =>
+      item.startPc <= (frame?.pc ?? -1) && (frame?.pc ?? -1) < item.endPc)?.name;
+    const slot = frame && snapshot
+      ? snapshot.stack.find((item) => item.slot === frame.baseSlot + causalityRegister)
+      : undefined;
+    const transition = displayedTransition && !selectedHistoricalTransition
+      && (!frame || displayedTransition.frameAddress === null || displayedTransition.frameAddress === frame.address)
+      ? displayedTransition
+      : undefined;
+    const registerOf = (change: LuaChange) => change.register
+      ?? (typeof change.subject === "string" ? Number(change.subject.match(/^R(\d+)$/i)?.[1]) : undefined);
+    const matching = (transition?.changes ?? []).filter((change) =>
+      (change.kind === "register" || change.kind === "binding")
+      && registerOf(change) === causalityRegister
+      && (change.frameAddress === undefined || !frame || change.frameAddress === frame.address));
+    const last = matching.at(-1);
+    const valueText = (value: LuaChange["after"]) =>
+      value ? `${value.tag} ${String(value.value)}` : "unavailable";
+    const arrow = last
+      ? `${valueText(last.before)} → ${valueText(last.after)}`
+      : undefined;
+    const writeMessage = last
+      ? `Observed ${last.kind} write${last.local ? ` to local ${last.local}` : ""}${transition?.step !== undefined ? ` at step ${transition.step}` : ""}.`
+      : "No observed write to this register at the current transition.";
+    return {
+      available: Boolean(slot),
+      label: `R${causalityRegister}${local ? ` · ${local}` : ""}`,
+      writeMessage: slot ? writeMessage : `R${causalityRegister} is not captured in the active frame window.`,
+      ...(slot ? { currentValueText: `${slot.tag} ${String(slot.value)}` } : {}),
+      scopeLabel: frame ? `${proto?.name || "Lua frame"} · frame @0x${frame.address.toString(16)}` : "scope unavailable",
+      ...(last ? {
+        lastWrite: {
+          step: transition?.step,
+          label: last.label,
+          arrow: arrow!,
+        },
+      } : {}),
+    };
+  }, [snapshot, allProtos, displayedTransition, selectedHistoricalTransition, causalityRegister]);
   const machineOperation = <OperationPane
     transition={displayedTransition}
+    causality={machineCausality}
     nextInstruction={liveCursor}
     protoNames={allProtoNames}
     isLive={!selectedHistoricalTransition}
     liveTransitionId={transition?.id}
     onReturnToLive={returnToExecution}
     onSelectRegister={(register) => setSelectedRegister(register)}
+    onPinWatch={pinWatchTarget}
     onSelectObject={selectObjectTarget}
     onInspectAddress={inspectAddress}
     onSelectPc={({ proto, pc }) => {
@@ -2386,14 +2546,7 @@ function App() {
     traces={traces}
     onSelectObject={selectObjectTarget}
     onInspectAddress={inspectAddress}
-    onRequestIncoming={() => {
-      const target = selectedObject ? { objectId: selectedObject.objectId, address: selectedObject.address } : objectTarget;
-      if (target) selectObjectTarget(target);
-    }}
-    onRequestOutgoing={() => {
-      const target = selectedObject ? { objectId: selectedObject.objectId, address: selectedObject.address } : objectTarget;
-      if (target) selectObjectTarget(target);
-    }}
+    onPinWatch={pinWatchTarget}
     onOpenCImplementation={openObjectImplementation}
     onReturnToExecution={returnToObjectExecution}
     unavailableReason={objectError
@@ -2726,6 +2879,7 @@ function App() {
             onInspectValue={inspectedThread ? undefined : inspectSlot}
             onInspectUpvalue={inspectedThread ? undefined : (address) => selectObjectTarget({ address })}
             onInspectAddress={inspectAddress}
+            onPinWatch={inspectedThread ? undefined : pinWatchTarget}
             selectedRegister={selectedRegister}
           />}
           operation={machineOperation}
@@ -2908,6 +3062,7 @@ function App() {
               protos={allProtos}
               onInspectValue={inspectSlot}
               onInspectUpvalue={(address) => selectObjectTarget({ address })}
+              onPinWatch={pinWatchTarget}
               selectedRegister={selectedRegister}
             />
           </section>

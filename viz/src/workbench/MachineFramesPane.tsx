@@ -4,6 +4,7 @@ import type { LuaCallInfo, LuaProto, LuaSnapshot, LuaThreadInfo } from "../worke
 import { formatAddress } from "../engine/machineModel";
 import { addressButtonTitle, parseLuaAddress } from "../engine/referenceTargets";
 import { liveLocalName } from "./locals";
+import type { PinWatchRequest } from "./OperationPane";
 
 function displayValue(value: string | number | boolean) {
   return typeof value === "string" ? value : String(value);
@@ -23,6 +24,7 @@ export function MachineFramesPane({
   protos,
   onInspectValue,
   onInspectUpvalue,
+  onPinWatch,
   onInspectAddress,
   selectedRegister,
   threads,
@@ -34,6 +36,7 @@ export function MachineFramesPane({
   protos: LuaProto[];
   onInspectValue?: (slot: number) => void;
   onInspectUpvalue?: (address: number) => void;
+  onPinWatch?: (request: PinWatchRequest) => void;
   /** Inspect any rendered Lua address (stack slots, captures, pointer values) by numeric address. */
   onInspectAddress?: (address: number) => void;
   selectedRegister?: number;
@@ -114,6 +117,7 @@ export function MachineFramesPane({
             {showPhysical && <span role="columnheader">Slot</span>}
             <span role="columnheader">Register</span>
             <span role="columnheader">Name</span>
+            {onPinWatch && <span role="columnheader">Watch</span>}
             <span role="columnheader">Type</span>
             <span role="columnheader">Value</span>
           </div>
@@ -144,6 +148,22 @@ export function MachineFramesPane({
               </code>}
               <code role="cell">R{index}</code>
               <span role="cell" className="machine-v2-register-name">{local || "—"}</span>
+              {onPinWatch && <span role="cell">
+                <button
+                  type="button"
+                  className="machine-v2-button machine-v2-pin-watch"
+                  title={`Pin ${local ? `local ${local}` : `register R${index}`} from frame ${formatAddress(selected.address)}`}
+                  aria-label={`Pin ${local ? `local ${local}` : `register R${index}`} from frame ${formatAddress(selected.address)}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    const scope = { frameAddress: selected.address, activation: frameName(selected, byAddress), proto: selected.proto };
+                    const request: PinWatchRequest = local
+                      ? { kind: "local", local, ...scope }
+                      : { kind: "register", register: index, ...scope };
+                    onPinWatch(request);
+                  }}
+                >Pin</button>
+              </span>}
               <span role="cell" className={`machine-v2-type machine-v2-type-${slot.tag}`}>{slot.tag}</span>
               <button
                 type="button"
@@ -160,10 +180,10 @@ export function MachineFramesPane({
                 <span>captured by</span>
                 {captures.map((capture) => {
                   const captureTitle = addressButtonTitle(capture.address, `UpVal pointing to slot ${capture.slot}`);
-                  const captureAction = onInspectAddress
-                    ? () => onInspectAddress(capture.address)
-                    : onInspectUpvalue
-                      ? () => onInspectUpvalue(capture.address)
+                  const captureAction = onInspectUpvalue
+                    ? () => onInspectUpvalue(capture.address)
+                    : onInspectAddress
+                      ? () => onInspectAddress(capture.address)
                       : undefined;
                   const label = `UpVal @0x${capture.address.toString(16).slice(-6)}`;
                   return captureAction
