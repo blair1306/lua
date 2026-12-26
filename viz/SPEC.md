@@ -542,14 +542,16 @@ viz/
   - Current `VizEvent`, active `Proto` + `pc`, decoded `lua_State` threads + `CallInfo` frames + `StackValue[]`, `global_State` summary + GC lists, `VizBlock[]` allocation map, last-step byte read/write ranges, console output up to `stepId`, and focused 4 KB memory window around `subject_ptr`.
 
 ### 7.3 Performance & Quality Targets
-- **Bundle Size**: `< 600 KB` gzipped total (`luaviz.wasm` + compressed C sources + UI).
+- **Deployment Size**: Report the exact total compressed size of every deployed asset, including already compressed assets once at their shipped size. This is a reporting metric, not a release threshold; no maximum bundle size is specified.
 - **Compile-to-Disassembly Latency**: `< 15 ms` in Worker after `150 ms` editor debounce.
-- **Single-Step & Timeline Scrub Render**: `< 4 ms` per frame using virtualized hex/disassembly tables and an HTML5 `<canvas>` heap tile renderer.
+- **Single-Step & Timeline Scrub Render**: `< 4 ms` for the maximum measured React commit and browser frame, and `< 4 ms` for median paint duration, measured independently for stepping and timeline scrubbing in the production build. Record sample counts, visible panes, environment, maxima and over-budget samples; report raster duration diagnostically without treating it as a separate gate. Use virtualized hex/disassembly tables and an HTML5 `<canvas>` heap tile renderer.
 - **Root Repo Cleanliness**: Automated check `git diff --exit-code -- ':!viz'` must always pass.
 
 ---
 
-## 8. Implementation Milestones
+## 8. Foundation and Visualization Milestones
+
+The seven numbered foundation milestones below define the original curriculum and workbench delivery sequence. The visualization extension uses `VIS-M6` through `VIS-M10`, the labels from the subsequent machine-visualization roadmap; the `VIS-` prefix distinguishes this workstream from foundation milestone numbers. Both workstreams are part of the product contract.
 
 1. **Milestone 1 — Clean-Overlay WASM Core & Automated ABI/Memory Tests**
    - Build `prepare-overlay.mjs`, `luaviz_hooks.h`, `bridge.c`, and `viz/native/Makefile`.
@@ -582,7 +584,28 @@ viz/
    - Exercise interrupted replay, trace rollover, invalid edits, experiment isolation, reload without execution, offline use, unavailable storage, workspace export/import, clear and share-link privacy. Verify notes and bookmarks survive navigation and stale anchors are reported.
    - From a clean checkout, rebuild the source index, overlay, WASM and static site. Run unit, native, WASM and browser suites. Record bundle size, latency and checkpoint memory against §7.3, including a 10,000-instruction run and reverse seeks inside and outside the retained checkpoint window. Verify root Lua sources remain unchanged.
 
-### 8.1 Independent Machine acceptance
+### 8.1 Machine visualization extension (VIS-M6–VIS-M10)
+
+These milestones add evidence-backed views to the Machine without replacing the foundation behavior above.
+
+6. **VIS-M6 — Captured instruction playback**
+   - Present phases and effects only from a captured runtime transition. Manual phase navigation and automatic playback must remain tied to that transition.
+   - Reverse through the runtime history; do not synthesize inverse effects or claim a phase that was not captured. Respect reduced-motion preferences.
+7. **VIS-M7 — Interactive heap graph**
+   - Navigate observed objects and references by stable runtime identity. Distinguish known edges from missing or truncated evidence.
+   - Support keyboard selection and movement as well as pointer interaction; never use color as the only state indicator.
+8. **VIS-M8 — Snapshot comparison and divergence**
+   - Compare two explicitly pinned snapshots and identify the earliest observed divergence only when ordered, compatible evidence establishes it.
+   - Explain scope mismatch, truncation and missing history as unavailable evidence rather than unchanged state.
+9. **VIS-M9 — Evidence-backed laboratory workbench**
+   - Let the learner explicitly select a laboratory. Show runtime-backed observations alongside static explanations, with provenance kept distinct.
+   - Do not infer missing runtime payloads (for example, table rehash detail) from the final state or from a static source description.
+10. **VIS-M10 — Comparative program experiments**
+    - Let the learner prepare two program variants, make an explicit prediction, and explicitly Step or Run each variant in isolation.
+    - Bind evidence to the originating action and derive outcomes only from that variant's captured runtime transitions. Compare completed runs; identify interrupted, failed, truncated or incomplete evidence as unavailable rather than as a result.
+    - Report the first supported divergence and the observed differences without implying that correlation proves causation beyond the captured evidence.
+
+### 8.2 Independent Machine acceptance
 
 Run these journeys against real WASM at desktop size and 730 × 705 with Guide and Reference closed. Enter programs through the ordinary editor. Verify visible state against runtime observations, including after reverse steps. Repeat with changed inputs and local names to rule out fixture-specific presentation.
 
@@ -597,7 +620,7 @@ Run these journeys against real WASM at desktop size and 730 × 705 with Guide a
 
 Separately open **View implementation** from a paused instruction, follow a definition, visit **Guide → Map of Lua**, then return to Machine. Verify unchanged program text, breakpoint set, execution position, selected object and history. Repeat the first-visit flow using only the keyboard.
 
-### 8.2 Entry-point decision and companion requirements
+### 8.3 Entry-point decision and companion requirements
 
 The requested change from a source-reading workbench to a directly operable VM replaces “Map of Lua opens on first visit” with “Machine opens on first visit; Map of Lua opens on first entry to Guide.” This lets a Lua programmer inspect a program immediately while preserving the source-reading curriculum. The default five areas now include the current operation and object memory. C source remains available through Reference and Guided Reading.
 

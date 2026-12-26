@@ -102,7 +102,7 @@ groups:
     file: features/14-interface.md
     source: ["2", "5.6", "8"]
     verify: [review, browser]
-    scenarios: [AC-LAYOUT, AC-MAP, AC-CHAPTER]
+    scenarios: [AC-LAYOUT, AC-MAP, AC-CHAPTER, AC-VISUAL]
     ids: [UI-001, UI-002, UI-003, UI-004, UI-005]
   teaching:
     file: curriculum/README.md
@@ -210,5 +210,5 @@ groups:
     file: release.md
     source: ["7.3", "8"]
     verify: [review, build, native, wasm, browser, measure, unit]
-    scenarios: [AC-BUILD, AC-COVERAGE, AC-CHAPTER, AC-OFFLINE, AC-PERFORMANCE]
+    scenarios: [AC-BUILD, AC-COVERAGE, AC-CHAPTER, AC-OFFLINE, AC-VISUAL, AC-PERFORMANCE]
     ids: [REL-001, REL-002, REL-003, REL-004, REL-005, REL-006, REL-007, REL-008, REL-009, REL-010, REL-011, REL-012]

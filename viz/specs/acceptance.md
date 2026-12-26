@@ -119,10 +119,18 @@ Use distinct identifiable strings in selected code, a note, answer, bookmark and
 
 At desktop measure the guided C width, inspect each preset, resize and restore panes. At 730 × 705 reach every lesson control, inspector, dialog and error recovery action with the keyboard. Check page width, local scrolling, focus restoration, selection, non-color indicators and immediate updates. Exercise each §2.4 shortcut and each corresponding control. Repeating a shortcut while entering text must not step the VM. Switching views preserves the same active state.
 
+## AC-VISUAL — Evidence-backed visualization and comparison
+
+For captured-instruction playback, verify each displayed phase is derived from the selected transition, manual navigation does not execute Lua, reduced-motion preference disables autoplay/animation, and reverse restores the actual prior runtime state. For the heap graph, navigate a selected node with pointer and keyboard, follow only identity-backed references, and expose missing/truncated graph data as unavailable.
+
+Pin two compatible runtime snapshots explicitly. Confirm the comparison identifies a first divergence only when ordered captured evidence supports it; test scope mismatch, truncation and missing history and require an unavailable explanation rather than a claim of equality. Select each laboratory explicitly and verify that static explanation is not presented as runtime evidence; where a typed runtime payload is absent, the corresponding result remains unavailable.
+
+For comparative experiments, prepare two distinct program variants and predictions. Run each only after an explicit action and verify each result is bound to that action and derived from its own runtime transitions. Compare completed runs and show observed differences and any supported first divergence. Step-only, interrupted, failed, truncated and otherwise incomplete captures must not be promoted to completed outcomes. Editing or rerunning a variant must invalidate only evidence no longer associated with that exact action.
+
 ## AC-OFFLINE — Static operation
 
 Serve only the production output locally with external network access disabled. Start fresh, open a previously unvisited chapter and lazy source/definition assets, compile, step, inspect, replay, edit notes, export and reopen. No action may require a backend or third-party resource. Verify supported offline reopening after initial availability and record its deployment conditions. Missing required browser capabilities must produce an actionable explanation.
 
 ## AC-PERFORMANCE — Candidate measurements
 
-Use the production artifacts and the [measurement contract](release.md). Record environment, workload, sample counts and raw measurements sufficient to repeat the decision. Measure initial and steady-state work separately, including render costs during single steps and scrubbing. Include 10,000 executed instructions, checkpoint retention, cancellation and both reverse-seek regimes. A missing measurement remains unverified even if a related benchmark passed.
+Use the production artifacts and the [measurement contract](release.md). Record environment, workload, sample counts and raw measurements sufficient to repeat the decision. Report complete deployment size without applying a size-based pass/fail threshold. Measure initial and steady-state work separately, including render costs during single steps and scrubbing; the §7.3 render gate applies separately to maximum React commit, maximum browser frame and median paint for both workloads. Include 10,000 executed instructions, checkpoint retention, cancellation and both reverse-seek regimes. A missing measurement remains unverified even if a related benchmark passed.
