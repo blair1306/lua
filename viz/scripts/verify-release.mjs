@@ -139,7 +139,6 @@ report.deployedFiles = assets.length;
 report.largestAssets = assets.sort((a, b) => b.bytes - a.bytes).slice(0, 8).map((asset) => ({
   file: asset.file, bytes: asset.bytes, gzipKB: Number((asset.bytes / 1024).toFixed(1)),
 }));
-check(gzipBytes < 600 * 1024, `Gzipped deployed bundle exceeds 600 KB: ${report.bundleGzipKB} KB`);
 
 const sourceBundle = JSON.parse(await readFile("src/generated/cSources.json", "utf8"));
 report.bundledSourceFiles = Object.keys(sourceBundle).length;

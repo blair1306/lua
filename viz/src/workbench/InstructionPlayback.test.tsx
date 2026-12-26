@@ -26,7 +26,7 @@ describe("InstructionPlayback", () => {
   });
 
   it("removes playback delay when reduced motion is requested", () => {
-    expect(playbackDelayMs(1, true)).toBe(0);
+    expect(playbackDelayMs(1, true)).toBeUndefined();
     expect(playbackDelayMs(2, false)).toBe(400);
   });
 
@@ -45,6 +45,18 @@ describe("InstructionPlayback", () => {
     expect(html).toContain('Previous phase</button>');
     expect(html).toContain("no uncaptured sub-events are inferred");
     expect(reverse).not.toHaveBeenCalled();
+  });
+
+  it("disables automatic playback when the user requests reduced motion", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: true }) });
+    try {
+      const html = renderToStaticMarkup(<InstructionPlayback transition={transition} />);
+      expect(html).toContain("Playback disabled by reduced-motion preference");
+      expect(html).toContain("automatic playback is disabled");
+      expect(html).toContain("Next phase");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("does not add unrecorded operands or branches", () => {

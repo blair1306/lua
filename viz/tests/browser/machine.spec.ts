@@ -234,6 +234,11 @@ for (const viewport of VIEWPORTS) {
       await expect(heapGraphToggle).toBeVisible();
       await heapGraphToggle.click();
       await expect(page.locator(".heap-graph")).toContainText("observed root");
+      const movableNode = page.locator(".heap-graph-node").first();
+      await movableNode.focus();
+      const priorPosition = await movableNode.getAttribute("style");
+      await page.keyboard.press("ArrowRight");
+      await expect(movableNode).not.toHaveAttribute("style", priorPosition ?? "");
       await showPane(page, "calls");
       const row0 = registerRow(page, 0);
       const row1 = registerRow(page, 1);

@@ -7,12 +7,13 @@ export type CapturedLuaTransition = {
 
 export type ComparativeOutcome =
   | {
-       status: "captured";
-       bucket: "zero" | "one" | "multiple";
-       outcomeId: string;
-       allocationCount: number;
-      detailLabels: string[];
-    }
+        status: "captured";
+        bucket: "zero" | "one" | "multiple";
+        outcomeId: string;
+        allocationCount: number;
+        allocations: Array<{ step: number; label: string }>;
+        detailLabels: string[];
+     }
   | { status: "unavailable"; reason: "incomplete" | "truncated" | "no-evidence" };
 
 /**
@@ -35,13 +36,16 @@ export function deriveComparativeOutcome(
   }
 
   const allocations = relevant.flatMap((transition) =>
-    transition.changes.filter((change) => change.kind === "allocation"));
+    transition.changes
+      .filter((change) => change.kind === "allocation")
+      .map((change) => ({ step: transition.toStep, label: change.label })));
   const allocationCount = allocations.length;
   return {
     status: "captured",
     bucket: allocationCount === 0 ? "zero" : allocationCount === 1 ? "one" : "multiple",
     outcomeId: allocationCount >= 5 ? "allocation-count:5+" : `allocation-count:${allocationCount}`,
     allocationCount,
+    allocations,
     detailLabels: allocations.map((change) => change.label),
   };
 }

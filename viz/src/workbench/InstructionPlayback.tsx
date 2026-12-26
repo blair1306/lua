@@ -21,8 +21,13 @@ export function movePlaybackPhase(index: number, direction: -1 | 1): number {
   return clampPlaybackPhase(index + direction);
 }
 
-export function playbackDelayMs(speed: number, reducedMotion: boolean): number {
-  return reducedMotion ? 0 : 800 / Math.max(0.25, Math.min(4, speed));
+export function playbackDelayMs(speed: number, reducedMotion: boolean): number | undefined {
+  return reducedMotion ? undefined : 800 / Math.max(0.25, Math.min(4, speed));
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined"
+    && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 }
 
 function observedValue(value: { tag: string; value: string | number | boolean }): string {
@@ -36,7 +41,21 @@ export function InstructionPlayback({
   const [phaseIndex, setPhaseIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(() => Math.max(0.25, Math.min(4, initialSpeed)));
+  const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const phase = phases[phaseIndex];
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReducedMotion(query.matches);
+    update();
+    query.addEventListener?.("change", update);
+    query.addListener?.(update);
+    return () => {
+      query.removeEventListener?.("change", update);
+      query.removeListener?.(update);
+    };
+  }, []);
 
   useEffect(() => {
     setPhaseIndex(0);
@@ -45,8 +64,10 @@ export function InstructionPlayback({
 
   useEffect(() => {
     if (!playing) return;
-    const reduced = typeof window !== "undefined"
-      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      setPlaying(false);
+      return;
+    }
     const timer = window.setTimeout(() => {
       setPhaseIndex((current) => {
         if (current >= phases.length - 1) {
@@ -55,9 +76,9 @@ export function InstructionPlayback({
         }
         return current + 1;
       });
-    }, playbackDelayMs(speed, Boolean(reduced)));
+    }, playbackDelayMs(speed, false));
     return () => window.clearTimeout(timer);
-  }, [playing, phaseIndex, speed]);
+  }, [playing, phaseIndex, speed, reducedMotion]);
 
   function selectPhase(index: number) {
     setPhaseIndex(clampPlaybackPhase(index));
@@ -65,6 +86,7 @@ export function InstructionPlayback({
   }
 
   function togglePlayback() {
+    if (reducedMotion) return;
     if (playing) {
       setPlaying(false);
     } else {
@@ -80,7 +102,10 @@ export function InstructionPlayback({
         <p>Observed transition · {transition.operation} · step {transition.fromStep} → {transition.toStep}</p>
       </div>
       <div className="instruction-playback__controls" role="group" aria-label="Playback controls">
-        <button type="button" onClick={togglePlayback}>{playing ? "Pause" : "Play"}</button>
+        <button type="button" onClick={togglePlayback} disabled={reducedMotion}
+          aria-label={reducedMotion ? "Playback disabled by reduced-motion preference" : playing ? "Pause playback" : "Play"}>
+          {reducedMotion ? "Play unavailable" : playing ? "Pause" : "Play"}
+        </button>
         <button type="button" onClick={onReverse} disabled={!onReverse} aria-label="Reverse navigation">Previous transition</button>
         <label>Speed
           <select aria-label="Playback speed" value={speed} onChange={(event) => setSpeed(Number(event.currentTarget.value))}>
@@ -89,6 +114,7 @@ export function InstructionPlayback({
         </label>
       </div>
     </header>
+    {reducedMotion && <p role="status">Reduced motion is enabled. Use manual phase navigation; automatic playback is disabled.</p>}
     <ol className="instruction-playback__steps" aria-label="Transition phases">
       {phases.map((item, index) => <li key={item} className={index === phaseIndex ? "is-current" : ""}>
         <button type="button" aria-current={index === phaseIndex ? "step" : undefined} aria-label={`Show ${item} phase`} onClick={() => selectPhase(index)}>{item}</button>

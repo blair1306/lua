@@ -167,6 +167,7 @@ test("captured instruction playback advances through recorded phases and reverse
   await forward.click();
   await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBeGreaterThan(start);
 
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
   const playback = page.getByText("Animate captured instruction", { exact: true });
   await expect(playback).toBeVisible();
   await playback.click();
@@ -179,11 +180,27 @@ test("captured instruction playback advances through recorded phases and reverse
   await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBeLessThan(beforeReverse);
 });
 
+test("reduced-motion preference disables automatic playback but keeps manual phase navigation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await waitReady(page);
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBe(1);
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
+  await page.getByText("Animate captured instruction", { exact: true }).click();
+
+  const playback = page.locator(".instruction-playback");
+  await expect(playback.getByRole("button", { name: "Playback disabled by reduced-motion preference" })).toBeDisabled();
+  await expect(playback).toContainText("automatic playback is disabled");
+  await playback.getByRole("button", { name: "Next phase" }).click();
+  await expect(playback).toContainText("Execute · captured outcome");
+});
+
 test("state comparison pins two explicit runtime snapshots", async ({ page }) => {
   await waitReady(page);
   const forward = page.getByRole("button", { name: "Step forward" });
   await forward.click();
   await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBe(1);
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
   await page.getByText("Compare two captured states", { exact: true }).click();
   await page.getByRole("button", { name: "Pin current snapshot as A" }).click();
   await forward.click();
@@ -195,6 +212,7 @@ test("state comparison pins two explicit runtime snapshots", async ({ page }) =>
 
 test("laboratory selector opens evidence-backed modules only after explicit selection", async ({ page }) => {
   await waitReady(page);
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
   await page.getByText("Explore Lua internals laboratories", { exact: true }).click();
   const selector = page.getByLabel("Laboratory module");
   await expect(selector).toHaveValue("");
@@ -210,20 +228,23 @@ test("laboratory selector opens evidence-backed modules only after explicit sele
 test("comparative experiment correlates completed runtime outcomes for two explicit variant runs", async ({ page }) => {
   test.setTimeout(60_000);
   await waitReady(page);
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
   await page.getByText("Compare two explicit program runs", { exact: true }).click();
   const first = page.locator(".comparative-card").nth(0);
   const second = page.locator(".comparative-card").nth(1);
 
   await first.getByLabel("Choose variant 1").selectOption("one-table");
-  await first.getByRole("radio", { name: "3 allocation records" }).check();
+  await first.getByLabel("Edit variant 1 program").fill("local renamed = { x = 1 }\nlocal alias = renamed\nreturn alias");
+  await first.locator('input[type="radio"]').nth(3).check();
   await first.getByRole("button", { name: "Run", exact: true }).click();
   await expect(first.locator(".comparative-result")).toContainText("Captured outcome:", { timeout: 20_000 });
   await expect(first.locator(".comparative-result")).toContainText("Prediction matches captured outcome.");
 
   await second.getByLabel("Choose variant 2").selectOption("two-tables");
-  await second.getByRole("radio", { name: "5 or more allocation records" }).check();
+  await second.locator('input[type="radio"]').nth(5).check();
   await second.getByRole("button", { name: "Run", exact: true }).click();
   await expect(second.locator(".comparative-result")).toContainText("Captured outcome:", { timeout: 20_000 });
   await expect(second.locator(".comparative-result")).toContainText("allocation record");
   await expect(second.locator(".comparative-result")).toContainText("Prediction matches captured outcome.");
+  await expect(page.locator(".comparative-cross-run")).toContainText("First observed allocation divergence");
 });

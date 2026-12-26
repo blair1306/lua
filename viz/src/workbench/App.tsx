@@ -48,6 +48,7 @@ import { CompilerLab } from "./CompilerLab";
 import { MemoryLab } from "./MemoryLab";
 import { ComparativeExperiment, type ComparativeAction, type ComparativeEvidence } from "./ComparativeExperiment";
 import { deriveComparativeOutcome } from "../engine/comparativeOutcome";
+import { DeferredDetails } from "./DeferredDetails";
 import { GCReachabilityView } from "./GCReachabilityView";
 import { VisualExperiment, type VisualExperimentEvidence } from "./VisualExperiment";
 import { OperationPane, type OperationCausality, type PinWatchRequest } from "./OperationPane";
@@ -1318,6 +1319,7 @@ function App() {
                     outcomeId: outcome.outcomeId,
                     observed: `${outcome.allocationCount} allocation record${outcome.allocationCount === 1 ? "" : "s"} captured across the completed run.`,
                     detail: outcome.detailLabels.join("; "),
+                    allocations: outcome.allocations,
                   }
                 : {
                     actionId: comparativeCapture.actionId,
@@ -2893,10 +2895,6 @@ function App() {
       />
       : <>
     <InstructionVisual instruction={displayedDecoded} transition={displayedTransition} />
-    {displayedTransition && <details className="machine-v2-execution-playback">
-      <summary>Animate captured instruction</summary>
-      <InstructionPlayback transition={displayedTransition} onReverse={() => performStep(-1)} />
-    </details>}
     <OperationPane
     transition={displayedTransition}
     causality={machineCausality}
@@ -2924,6 +2922,11 @@ function App() {
     />
       </>}
     {visualExperiment}
+    <DeferredDetails className="machine-v2-investigation-tools" summary="Explore captured execution and labs">
+      {displayedTransition && <details className="machine-v2-execution-playback">
+        <summary>Animate captured instruction</summary>
+        <InstructionPlayback transition={displayedTransition} onReverse={() => performStep(-1)} />
+      </details>}
     <details className="machine-v2-state-comparison">
       <summary>Compare two captured states</summary>
       <StateComparisonView snapshot={snapshot ?? undefined} />
@@ -2968,6 +2971,7 @@ function App() {
         onRun={(action) => startComparativeAction(action, "run")}
       />
     </details>
+    </DeferredDetails>
   </div>;
   const machineObject = <div className="machine-v2-object-composite">
     <MachineDiagram
@@ -3009,8 +3013,7 @@ function App() {
         onSelectObject={selectObjectTarget}
       />
     </details>
-    <details className="machine-v2-heap-graph">
-      <summary>Explore heap references</summary>
+    <DeferredDetails className="machine-v2-heap-graph" summary="Explore heap references">
       <HeapGraph
         snapshot={snapshot}
         inspection={selectedObject}
@@ -3018,7 +3021,7 @@ function App() {
         onSelectTarget={selectObjectTarget}
         onExpand={selectObjectTarget}
       />
-    </details>
+    </DeferredDetails>
   </div>;
   useEffect(() => {
     if (workspaceMode !== "machine" || !snapshot || objectTarget || compileDiagnostic || sharedLinkPreview) return;
@@ -4048,10 +4051,9 @@ function App() {
                 onArrayOffset={setTableArrayOffset}
                 onNodeOffset={setTableNodeOffset}
               />}
-              {memoryTarget.label === "table" && tableInspector && <details className="machine-v2-tables-lab">
-                <summary>Tables lab · array/hash evidence</summary>
+              {memoryTarget.label === "table" && tableInspector && <DeferredDetails className="machine-v2-tables-lab" summary="Tables lab · array/hash evidence">
                 <TablesLab inspection={tableInspector} transition={displayedTransition} />
-              </details>}
+              </DeferredDetails>}
               {memoryTarget.label === "string" && stringInspector && <StringInspector
                 data={stringInspector}
                 blocks={blocks}

@@ -23,7 +23,9 @@ describe("deriveComparativeOutcome", () => {
     [[allocation("a", "table allocation"), allocation("b", "string allocation")], "multiple", "allocation-count:2", 2, ["table allocation", "string allocation"]],
   ] as const)("buckets allocation count from captured changes", (changes, bucket, outcomeId, count, labels) => {
     expect(deriveComparativeOutcome("action", [record("action", transition([...changes]))], true)).toEqual({
-      status: "captured", bucket, outcomeId, allocationCount: count, detailLabels: labels,
+      status: "captured", bucket, outcomeId, allocationCount: count,
+      allocations: labels.map((label) => ({ step: 1, label })),
+      detailLabels: labels,
     });
   });
 
@@ -49,7 +51,9 @@ describe("deriveComparativeOutcome", () => {
       record("current", transition([allocation("new", "current allocation")])),
     ], true);
     expect(result).toEqual({
-      status: "captured", bucket: "one", outcomeId: "allocation-count:1", allocationCount: 1, detailLabels: ["current allocation"],
+      status: "captured", bucket: "one", outcomeId: "allocation-count:1", allocationCount: 1,
+      allocations: [{ step: 1, label: "current allocation" }],
+      detailLabels: ["current allocation"],
     });
   });
 });

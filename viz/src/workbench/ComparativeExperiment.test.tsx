@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { compareCapturedOutcome, evidenceForAction, ComparativeExperiment } from "./ComparativeExperiment";
+import {
+  compareCapturedOutcome,
+  evidenceForAction,
+  firstAllocationDivergence,
+  ComparativeExperiment,
+} from "./ComparativeExperiment";
 import type { ComparativeEvidence, ComparativeVariant } from "./ComparativeExperiment";
 
 const variants: ComparativeVariant[] = [
@@ -26,12 +31,36 @@ describe("ComparativeExperiment", () => {
     expect(evidenceForAction("current-action", completed)).toEqual(completed);
     expect(compareCapturedOutcome("a1", evidenceForAction("current-action", completed))).toBe("match");
   });
+  it("reports the first ordered allocation-record difference without claiming equivalence beyond the captured records", () => {
+    const left: Extract<ComparativeEvidence, { status: "captured" }> = {
+      actionId: "left",
+      status: "captured",
+      outcomeId: "allocation-count:1",
+      observed: "one allocation",
+      allocations: [{ step: 4, label: "table allocation" }],
+    };
+    const right: Extract<ComparativeEvidence, { status: "captured" }> = {
+      actionId: "right",
+      status: "captured",
+      outcomeId: "allocation-count:2",
+      observed: "two allocations",
+      allocations: [{ step: 3, label: "table allocation" }, { step: 7, label: "string allocation" }],
+    };
+    expect(firstAllocationDivergence(left, right)).toEqual({
+      status: "diverged",
+      index: 2,
+      right: { step: 7, label: "string allocation" },
+    });
+    expect(firstAllocationDivergence(left, { ...right, allocations: [{ step: 3, label: "table allocation" }] }))
+      .toEqual({ status: "same", count: 1 });
+  });
   it("renders two independent, explicitly selected prediction and execution panels without executing", () => {
     const onStep = vi.fn(), onRun = vi.fn();
     const html = renderToStaticMarkup(<ComparativeExperiment variants={variants} onStep={onStep} onRun={onRun} />);
     expect(html).toContain("Choose variant 1");
     expect(html).toContain("Choose variant 2");
     expect(html).toContain("Select a variant…");
+    expect(html).not.toContain("Edit variant 1 program");
     expect(html).not.toContain("Predict this variant’s outcome");
     expect(html).not.toContain("Step once");
     expect(onStep).not.toHaveBeenCalled();
