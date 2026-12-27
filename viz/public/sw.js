@@ -26,18 +26,19 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   event.respondWith(
-    caches.match(request, { ignoreVary: true }).then((cached) => {
+    caches.open(CACHE).then((cache) => cache.match(request, { ignoreVary: true }).then((cached) => {
       if (cached) return cached;
       return fetch(request).then((response) => {
         if (response.ok) {
           const copy = response.clone();
-          void caches.open(CACHE).then((cache) => cache.put(request, copy));
+          void cache.put(request, copy);
         }
         return response;
       }).catch(() => {
-        if (request.mode === "navigate") return caches.match("./index.html", { ignoreVary: true });
+        if (request.mode === "navigate")
+          return cache.match(new URL("./index.html", self.registration.scope), { ignoreVary: true });
         throw new Error("Offline resource not cached");
       });
-    }),
+    })),
   );
 });

@@ -532,6 +532,9 @@ test("installed offline service worker serves a fresh chapter and worker runtime
   await context.addInitScript(async () => {
     const cache = await caches.open("unrelated-application-cache");
     await cache.put(new URL("/unrelated-cache-marker", location.href), new Response("keep"));
+    await cache.put(new URL("/", location.href), new Response("<title>unrelated app cache</title>", {
+      headers: { "Content-Type": "text/html" },
+    }));
   });
   await page.goto("/");
   await waitRuntimeReady(page);
@@ -541,6 +544,9 @@ test("installed offline service worker serves a fresh chapter and worker runtime
   await expect.poll(() => page.evaluate(() => caches.has("unrelated-application-cache"))).toBe(true);
   await expect.poll(() => page.evaluate(async () =>
     (await caches.keys()).some((key) => key.startsWith("lua-internals-lab:")))).toBe(true);
+  const cachedAppTitle = await page.evaluate(async () =>
+    (await (await fetch(location.href)).text()).match(/<title>(.*?)<\/title>/)?.[1]);
+  expect(cachedAppTitle).toBe("Lua Internals Lab");
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator(".machine-v2-machine")).toBeVisible({ timeout: 30_000 });
