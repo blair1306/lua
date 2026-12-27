@@ -16,9 +16,18 @@ npm run dev
 
 `npm run dev` prepares the clean source overlay, builds `public/wasm/luaviz.{js,wasm}`, then starts Vite. Production output is built with `npm run build`.
 
+Third-party attribution and applicable license texts for software
+redistributed in the browser deployment are available at
+[`/THIRD-PARTY-NOTICES.txt`](public/THIRD-PARTY-NOTICES.txt). Vite copies
+this file from `public/` to the deployment root. The notices distinguish
+browser-shipped software from build/test tooling and identify unresolved
+Emscripten toolchain evidence.
+
 The Lua runtime is sandboxed: it opens the base, math, string, table, UTF-8, and coroutine libraries. OS, I/O, and dynamic loading libraries are not opened.
 
 ## Tests and release checks
+
+See [release notes](CHANGELOG.md) and the [release qualification record](RELEASE.md) for shipped scope, limitations, test evidence, and measurements.
 
 ```sh
 npm test                    # unit tests, coverage inventory, native overlay smoke test

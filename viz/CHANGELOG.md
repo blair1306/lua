@@ -22,4 +22,4 @@ Proposed first stable release of the browser-based Lua 5.5.1 source-reading and 
 
 ### Qualification
 
-The release candidate passed `npm run release:check`: 234 unit/component tests, 83 browser journeys across 1440×900, 1280×800, and 730×705, WASM and native checks, dependency audit, performance benchmarks, and release verification. See [RELEASE.md](RELEASE.md) for detailed measurements and criteria.
+Final qualification for this v1.0.0 candidate is in progress; the previous release-check baseline is not the final result. See [RELEASE.md](RELEASE.md) for current evidence, remaining gates, and the release decision.

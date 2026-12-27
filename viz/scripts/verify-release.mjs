@@ -64,19 +64,70 @@ for (const opcode of opcodes)
 
 const benchmarks = JSON.parse(await readFile(resolve("benchmarks.json"), "utf8"));
 report.benchmarks = {
-  compileMs: benchmarks.compileMs,
+  wasmLoadMs: benchmarks.compileMs,
   stepsExecuted: benchmarks.stepsExecuted,
+  actionCount: benchmarks.actionCount,
+  runtimeHookCount: benchmarks.runtimeHookCount,
   msPerStep: benchmarks.msPerStep,
-  reverseSeekMedianMs: benchmarks.reverseSeekMedianMs,
-  reverseSeekOutsideWindowMs: benchmarks.reverseSeekOutsideWindowMs,
-  checkpointBytes: benchmarks.checkpointBytes,
+  checkpointBaselineBytes: benchmarks.checkpointBaselineBytes,
+  checkpointRetainedBytes: benchmarks.checkpointRetainedBytes,
+  checkpointPeakBytes: benchmarks.checkpointPeakBytes,
+  checkpointEvictionCount: benchmarks.checkpointEvictionCount,
+  reverseTargets: benchmarks.reverseTargets,
 };
 check(benchmarks.stepsExecuted >= 10_000, "Benchmark must execute at least 10,000 VM steps.");
-check(benchmarks.compileMs < 15, `Compile-to-disassembly latency exceeds 15 ms: ${benchmarks.compileMs} ms.`);
+check(benchmarks.actionCount === benchmarks.stepsExecuted, "Benchmark action count must match executed VM steps.");
+check(benchmarks.runtimeHookCount > 0, "Benchmark must record actual runtime hook events.");
 check(benchmarks.msPerStep < 10, "Benchmark step latency exceeds 10 ms/step.");
-check(benchmarks.reverseSeekMedianMs < 100, "Benchmark reverse seek exceeds 100 ms median.");
-check(typeof benchmarks.reverseSeekOutsideWindowMs === "number" && benchmarks.reverseSeekOutsideWindowMs > 0,
-  "Benchmark outside-window reverse seek is missing.");
+check(benchmarks.checkpointInterval === 64, "Benchmark must use the declared 64-step checkpoint cadence.");
+check(benchmarks.checkpointMaxRetainedCount === 8, "Benchmark must enforce the declared eight-checkpoint retention limit.");
+check(benchmarks.checkpointBaselineBytes > 0, "Benchmark baseline checkpoint memory is missing.");
+check(benchmarks.checkpointRetainedBytes > 0, "Benchmark retained checkpoint memory is missing.");
+check(benchmarks.checkpointPeakBytes >= benchmarks.checkpointRetainedBytes,
+  "Peak checkpoint memory must be at least the retained checkpoint memory.");
+check(benchmarks.checkpointEvictionCount > 0, "Benchmark must exercise checkpoint eviction.");
+check(benchmarks.reverseTargets?.length >= 6, "Benchmark must include several distinct reverse targets.");
+for (const window of ["inside-retained", "outside-retained"]) {
+  const targets = (benchmarks.reverseTargets ?? []).filter((target) => target.window === window);
+  check(targets.length >= 3, `Benchmark needs at least three ${window} reverse targets.`);
+  for (const target of targets) {
+    check(target.repetitions >= 3 && target.rangeMs?.length === 2,
+      `Reverse target ${target.label} needs repeated timings and a range.`);
+    check(target.stateEquivalent === true, `Reverse target ${target.label} failed state equivalence.`);
+    check(target.replayDistance === target.targetStep - target.checkpointStep,
+      `Reverse target ${target.label} reports an inconsistent replay distance.`);
+  }
+}
+
+let workerCompileBenchmarks;
+try {
+  workerCompileBenchmarks = JSON.parse(await readFile(resolve("test-results/worker-compile-benchmarks.json"), "utf8"));
+} catch {
+  failures.push("Worker compile benchmark output is missing; run the browser compile-latency test.");
+}
+if (workerCompileBenchmarks) {
+  report.workerCompileBenchmarks = workerCompileBenchmarks;
+  check(workerCompileBenchmarks.samples?.length >= 10, "Worker compile benchmark needs at least 10 samples.");
+  check(workerCompileBenchmarks.thresholdMs === 15, "Worker compile benchmark must declare the 15 ms threshold.");
+  check(workerCompileBenchmarks.maxMs < 15,
+    `Worker compile-to-disassembly latency exceeds 15 ms: ${workerCompileBenchmarks.maxMs} ms.`);
+}
+
+const chapterViewportResults = {};
+for (const viewport of ["1440x900", "730x705"]) {
+  try {
+    const results = JSON.parse(await readFile(resolve(`test-results/chapter-viewports-${viewport}.json`), "utf8"));
+    chapterViewportResults[viewport] = results;
+    check(results.length === 14, `Browser evidence needs a result for each chapter at ${viewport}.`);
+    check(new Set(results.map((result) => result.chapterIndex)).size === 14,
+      `Browser evidence contains duplicate or missing chapter results at ${viewport}.`);
+    check(results.every((result) => result.viewport === viewport && result.passed === true),
+      `Browser evidence contains a failed or mismatched viewport result at ${viewport}.`);
+  } catch {
+    failures.push(`Per-chapter browser evidence at ${viewport} is missing; run the complete browser suite.`);
+  }
+}
+report.chapterViewportResults = chapterViewportResults;
 
 let renderBenchmarks;
 try {

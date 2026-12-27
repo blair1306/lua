@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { chapters } from "../../src/curriculum/chapters";
 import { lessonStopsFor } from "../../src/curriculum/chapterLessons";
@@ -249,6 +249,23 @@ test("workspace export, clear and import preserve notes and reading state", asyn
   await expect(page.locator(".notes-list")).toContainText("Portable note");
 });
 
+test("unavailable local storage is reported while the editor remains usable", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("storage denied", "SecurityError");
+      },
+    });
+  });
+  await page.goto("/");
+  await waitRuntimeReady(page);
+  await expect(page.locator(".workspace-notice")).toContainText("Local storage is unavailable");
+  await page.getByLabel("Lua source editor").fill("return 23");
+  await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", "return 23");
+  await expect(page.locator(".machine-v2-machine")).toBeVisible();
+});
+
 test("source-only passage explains the browser limitation instead of running", async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto("/");
@@ -283,10 +300,32 @@ test("source-only passage explains the browser limitation instead of running", a
   expect(found).toBe(true);
 });
 
+test("every source-only lesson stop explains its omitted capability and has no runtime evidence", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto("/");
+  await waitRuntimeReady(page);
+  const sourceOnly = chapters.flatMap((chapter, chapterIndex) =>
+    lessonStopsFor(chapterIndex)
+      .filter((stop) => stop.sourceOnlyReason)
+      .map((stop) => ({ chapterIndex, stop })));
+  expect(sourceOnly.length).toBeGreaterThan(0);
+  for (const { chapterIndex, stop } of sourceOnly) {
+    await page.goto("/");
+    await expect(page.locator(".main-view-tabs")).toBeVisible({ timeout: 30_000 });
+    await openGuideChapter(page, chapterIndex);
+    await goToLessonStop(page, stop.id);
+    await expect(page.locator(".stop-kind")).toHaveText("Source-only");
+    await expect(page.locator(".lesson-source-only")).toContainText(stop.sourceOnlyReason!);
+    await expect(page.locator(".lesson-actions button").filter({ hasText: /Run|Step/ })).toHaveCount(0);
+    await expect(page.locator(".lesson-evidence, .lesson-error, .prediction-captured")).toHaveCount(0);
+  }
+});
+
 test("every chapter lesson runs its investigation fixtures and verifies the outcome", async ({ page }) => {
   test.setTimeout(360_000);
   await page.goto("/");
   await expect(page.locator(".machine-v2-machine")).toBeVisible();
+  const results: Array<{ chapterIndex: number; chapter: string; viewport: string; passed: true }> = [];
   for (let chapter = 0; chapter < 14; chapter++) {
     await page.goto("/");
     await expect(page.locator(".main-view-tabs")).toBeVisible({ timeout: 30_000 });
@@ -301,7 +340,10 @@ test("every chapter lesson runs its investigation fixtures and verifies the outc
     await expect(page.locator(".lesson-progress")).toContainText("STEP 1 /");
     await walkChapterLesson(page);
     await expect(page.locator(".guide-lesson")).toHaveAttribute("data-stop-id", `ch${chapter + 1}-invariant-summary`);
+    results.push({ chapterIndex: chapter + 1, chapter: chapters[chapter].title, viewport: "1440x900", passed: true });
   }
+  await mkdir("test-results", { recursive: true });
+  await writeFile("test-results/chapter-viewports-1440x900.json", JSON.stringify(results, null, 2));
 });
 
 test("every chapter lesson runs at 730x705 without horizontal overflow", async ({ page }) => {
@@ -309,6 +351,7 @@ test("every chapter lesson runs at 730x705 without horizontal overflow", async (
   await page.setViewportSize({ width: 730, height: 705 });
   await page.goto("/");
   await page.waitForTimeout(500);
+  const results: Array<{ chapterIndex: number; chapter: string; viewport: string; passed: true }> = [];
   for (let chapter = 0; chapter < 14; chapter++) {
     await page.goto("/");
     await expect(page.locator(".main-view-tabs")).toBeVisible({ timeout: 30_000 });
@@ -317,7 +360,10 @@ test("every chapter lesson runs at 730x705 without horizontal overflow", async (
     await expect(page.locator(".study-grid")).toBeVisible();
     await expect(page.locator(".lesson-actions button", { hasText: "Next" })).toBeVisible();
     await walkChapterLesson(page, true);
+    results.push({ chapterIndex: chapter + 1, chapter: chapters[chapter].title, viewport: "730x705", passed: true });
   }
+  await mkdir("test-results", { recursive: true });
+  await writeFile("test-results/chapter-viewports-730x705.json", JSON.stringify(results, null, 2));
 });
 
 test("Chapter 01 investigations load the math, reverse-buffer and capture fixtures", async ({ page }) => {

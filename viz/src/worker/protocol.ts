@@ -108,6 +108,8 @@ export type LuaThreadInfo = {
 /** Current runtime hook coordinate at the reported verified state. */
 type StateResponse = {
   type: "STATE";
+  /** Worker-side time from accepting LOAD through complete Proto/disassembly decode. */
+  compileMs?: number;
   status: number;
   snapshot: LuaSnapshot;
   proto: LuaProto[];

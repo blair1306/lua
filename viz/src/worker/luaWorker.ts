@@ -172,9 +172,15 @@ const gcListNames = [
   "grayagain", "weak", "ephemeron", "allweak",
 ];
 
-const MICRO_SLICE_INSTRUCTIONS = 500;
+// Every loop below yields before exceeding this VM-instruction budget per
+// worker event-loop turn; lower per-action limits and hook counts yield sooner.
+const MAX_SYNC_INSTRUCTION_SLICE = 500;
+const RUN_CHUNK_INSTRUCTIONS = 100;
+const LINE_SLICE_INSTRUCTIONS = 250;
+const WATCH_SLICE_INSTRUCTIONS = 64;
+const MICRO_SLICE_INSTRUCTIONS = MAX_SYNC_INSTRUCTION_SLICE;
 const MICRO_MAX_REPLAY_INSTRUCTIONS = 10_000_000;
-const SEEK_SLICE_STEPS = 500;
+const SEEK_SLICE_STEPS = MAX_SYNC_INSTRUCTION_SLICE;
 const MAX_SLICE_HOOKS = 500;
 const MICRO_CONTINUE = -100;
 const MICRO_HIT = -101;
@@ -1879,6 +1885,7 @@ function postState(
   gcReverse?: "reversed" | "none" | "unreachable",
   transitionOverride?: LuaTransition | LuaTransition["kind"] |
     ((transition: LuaTransition | undefined, traces: LuaTrace[], snapshot: LuaSnapshot) => LuaTransition | undefined),
+  compileMs?: number,
 ) {
   if (!moduleInstance) return;
   const rawState = readSnapshotWithTransition();
@@ -1949,6 +1956,7 @@ function postState(
   const response: WorkerResponse = {
     ...responseMeta(),
     type: "STATE",
+    ...(compileMs !== undefined ? { compileMs } : {}),
     status,
     snapshot,
     proto,
@@ -2012,6 +2020,7 @@ async function initialize(meta: ResponseMeta) {
 
 function load(code: string) {
   if (!moduleInstance) throw new Error("Lua runtime has not initialized");
+  const compileStart = performance.now();
   loadGeneration++;
   stateMeta = {
     workspaceId: stateMeta?.workspaceId ?? WORKSPACE_ID,
@@ -2053,6 +2062,7 @@ function load(code: string) {
   const bytes = new TextEncoder().encode(code);
   const pointer = moduleInstance._malloc(bytes.length + 1);
   if (!pointer) throw new Error("Unable to allocate Lua source buffer");
+  let compileMs: number | undefined;
   try {
     moduleInstance.stringToUTF8(code, pointer, bytes.length + 1);
     const status = moduleInstance._viz_load(pointer, bytes.length);
@@ -2063,13 +2073,14 @@ function load(code: string) {
       return;
     }
     proto = decode<LuaProto[]>(moduleInstance._viz_get_proto());
+    compileMs = performance.now() - compileStart;
   } finally {
     moduleInstance._free(pointer);
   }
   microBaseHeap = moduleInstance.HEAPU8.slice();
   baseCheckpoint = { step: 0, hooks: 0, memory: microBaseHeap, gcApplied: 0 };
   checkpoints = [];
-  postState(1);
+  postState(1, undefined, false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, compileMs);
 }
 
 function advanceOnce(): number {
@@ -2293,7 +2304,7 @@ async function stepLine(direction: 1 | -1, token: number) {
           (!before.valid || latest.event.line !== before.line ||
            latest.event.proto !== before.proto || signature(latest).frame !== before.frame)) break;
       const hooksSinceYield = moduleInstance._viz_get_runtime_hook_total() - hooksAtYield;
-      if (count % 250 === 0 || hooksSinceYield >= MAX_SLICE_HOOKS) {
+       if (count % LINE_SLICE_INSTRUCTIONS === 0 || hooksSinceYield >= MAX_SLICE_HOOKS) {
         hooksAtYield = moduleInstance._viz_get_runtime_hook_total();
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
@@ -2438,7 +2449,7 @@ async function runToStop(
       return;
     }
     const hooksSinceYield = moduleInstance._viz_get_runtime_hook_total() - hooksAtYield;
-    if (steps % 250 === 0 || hooksSinceYield >= MAX_SLICE_HOOKS) {
+    if (steps % LINE_SLICE_INSTRUCTIONS === 0 || hooksSinceYield >= MAX_SLICE_HOOKS) {
       hooksAtYield = moduleInstance._viz_get_runtime_hook_total();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       if (!current()) {
@@ -2810,7 +2821,7 @@ async function runUntilChanged(
       return;
     }
     const hooksSinceYield = moduleInstance._viz_get_runtime_hook_total() - hooksAtYield;
-    if (steps % 64 === 0 || hooksSinceYield >= MAX_SLICE_HOOKS) {
+    if (steps % WATCH_SLICE_INSTRUCTIONS === 0 || hooksSinceYield >= MAX_SLICE_HOOKS) {
       hooksAtYield = moduleInstance._viz_get_runtime_hook_total();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
@@ -3068,7 +3079,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
           let hitBreakpoint = false;
           const collected: LuaTransition[] = [];
           const hooksAtStart = moduleInstance?._viz_get_runtime_hook_total() ?? 0;
-          while (count++ < request.count && status === 1) {
+          while (count++ < Math.min(RUN_CHUNK_INSTRUCTIONS, request.count) && status === 1) {
             status = advanceOnce();
             const currentState = readSnapshotWithTransition();
             if (currentState.transition) {
