@@ -1,4 +1,5 @@
-const CACHE = "lua-internals-lab-__HASH__";
+const CACHE_FAMILY = `lua-internals-lab:${encodeURIComponent(new URL(self.registration.scope).pathname)}:`;
+const CACHE = `${CACHE_FAMILY}__HASH__`;
 const ASSETS = __ASSETS__;
 
 self.addEventListener("install", (event) => {
@@ -12,7 +13,9 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys
+        .filter((key) => key.startsWith(CACHE_FAMILY) && key !== CACHE)
+        .map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });

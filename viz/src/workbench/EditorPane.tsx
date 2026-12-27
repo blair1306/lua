@@ -93,6 +93,7 @@ const luaHighlighter = ViewPlugin.fromClass(class {
 }, { decorations: (plugin) => plugin.decorations });
 
 const setActiveLine = StateEffect.define<number | null>();
+const setInspectionLine = StateEffect.define<number | null>();
 const setHoveredLine = StateEffect.define<number | null>();
 const setErrorLine = StateEffect.define<number | null>();
 
@@ -108,6 +109,18 @@ const activeLineField = StateField.define<DecorationSet>({
     let next = value.map(transaction.changes);
     for (const effect of transaction.effects) {
       if (effect.is(setActiveLine)) next = lineDecorations(transaction.state, effect.value, "cm-exec-active");
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+const inspectionLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    let next = value.map(transaction.changes);
+    for (const effect of transaction.effects) {
+      if (effect.is(setInspectionLine)) next = lineDecorations(transaction.state, effect.value, "cm-inspection-line");
     }
     return next;
   },
@@ -162,6 +175,7 @@ class LineGutterMarker extends GutterMarker {
 export function EditorPane({
   code,
   activeLine,
+  inspectionLine,
   errorLine,
   compileDiagnostic,
   breakpoints,
@@ -178,6 +192,7 @@ export function EditorPane({
 }: {
   code: string;
   activeLine?: number;
+  inspectionLine?: number;
   errorLine?: number | null;
   compileDiagnostic?: string;
   breakpoints: number[];
@@ -230,6 +245,7 @@ export function EditorPane({
         EditorState.tabSize.of(2),
         breakpointCompartment.of(makeBreakpointGutter(breakpointsRef.current)),
         activeLineField,
+        inspectionLineField,
         hoveredLineField,
         errorLineField,
         EditorView.domEventHandlers({
@@ -293,7 +309,10 @@ export function EditorPane({
       toggleAt(number);
     };
     host?.addEventListener("mousedown", onGutterMouseDown, true);
-    if (activeLine !== undefined) view.dispatch({ effects: setActiveLine.of(activeLine ?? null) });
+    view.dispatch({ effects: [
+      setActiveLine.of(activeLine ?? null),
+      setInspectionLine.of(inspectionLine ?? null),
+    ] });
     return () => {
       host?.removeEventListener("mousedown", onGutterMouseDown, true);
       view.destroy();
@@ -312,10 +331,13 @@ export function EditorPane({
     syncingRef.current = true;
     view.dispatch({
       changes: { from: 0, to: current.length, insert: code },
-      effects: setActiveLine.of(activeLine ?? null),
+      effects: [
+        setActiveLine.of(activeLine ?? null),
+        setInspectionLine.of(inspectionLine ?? null),
+      ],
     });
     syncingRef.current = false;
-  }, [code, activeLine]);
+  }, [code, activeLine, inspectionLine]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -330,11 +352,25 @@ export function EditorPane({
   }, [activeLine]);
 
   useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: setInspectionLine.of(inspectionLine ?? null) });
+    if (inspectionLine !== undefined && inspectionLine >= 1 && inspectionLine <= view.state.doc.lines) {
+      view.dispatch({
+        effects: EditorView.scrollIntoView(view.state.doc.line(inspectionLine).from, { y: "nearest" }),
+      });
+    }
+  }, [inspectionLine]);
+
+  useEffect(() => {
     viewRef.current?.dispatch({ effects: setErrorLine.of(errorLine ?? null) });
   }, [errorLine]);
 
   return <>
     <PaneHeader title="Lua Input" subtitle="CODEMIRROR 6 · LUA 5.5" />
+    {inspectionLine !== undefined && <p className="machine-inspection-status" role="status">
+      Inspecting source line {inspectionLine}; live execution position is unchanged.
+    </p>}
     <div className="editor-content">
       <div className="editor-codemirror" ref={hostRef} data-code={code} />
     </div>

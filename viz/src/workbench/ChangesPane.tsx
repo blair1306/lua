@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { LuaChange, LuaHistoryEntry, LuaTrace, LuaWatch } from "../worker/protocol";
 import {
   changeKindLabel,
@@ -44,6 +44,8 @@ export type ChangesPaneProps = {
   changeGroups?: ChangeGroup[];
   changeAvailability?: DataAvailability;
   selectedChangeId?: string;
+  followLatestChange?: boolean;
+  onFollowLatestChange?: () => void;
   /** Selects a change row (and typically focuses its subject). */
   onSelectChange?: (change: LuaChange) => void;
   /** Optional explicit subject focus invoked when a change row is selected. */
@@ -114,6 +116,8 @@ export function ChangesPane({
   changeGroups,
   changeAvailability,
   selectedChangeId,
+  followLatestChange,
+  onFollowLatestChange,
   onSelectChange,
   onFocusSubject,
   onPreviousChange,
@@ -163,6 +167,7 @@ export function ChangesPane({
   };
   const baseId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const selectedChangeRef = useRef<HTMLButtonElement | null>(null);
   const [internalFilter, setInternalFilter] = useState("");
   const [internalKindFilter, setInternalKindFilter] = useState("");
   const [internalSubjectFilter, setInternalSubjectFilter] = useState("");
@@ -228,6 +233,10 @@ export function ChangesPane({
   };
   const hasAnyChanges = flatChanges.length > 0;
   const changesUnavailable = describeAvailability(changeAvailability, "changes").some((notice) => notice.tone === "unavailable");
+
+  useEffect(() => {
+    if (tab === "changes" && selectedChangeId) selectedChangeRef.current?.scrollIntoView({ block: "nearest" });
+  }, [selectedChangeId, tab]);
 
   /* Events model */
   const allEvents = (eventEntries ?? []).filter((entry) => Boolean(entry?.trace));
@@ -308,6 +317,11 @@ export function ChangesPane({
         <span className="machine-v2-filter-count" role="status">
           {query ? `${visibleChangeCount} of ${flatChanges.length} changes` : `${flatChanges.length} change${flatChanges.length === 1 ? "" : "s"}`}
         </span>
+        {followLatestChange
+          ? <span className="machine-v2-follow-latest-status" role="status">Following latest</span>
+          : onFollowLatestChange
+            ? <button type="button" className="machine-v2-button" onClick={onFollowLatestChange}>Follow latest</button>
+            : null}
         <div className="machine-v2-change-nav" role="group" aria-label="Change navigation">
           <button
             type="button"
@@ -361,6 +375,7 @@ export function ChangesPane({
                   return <li key={`${change.id}-${index}`} className="machine-v2-change-item">
                     <button
                       type="button"
+                      ref={selected ? selectedChangeRef : undefined}
                       className={`machine-v2-change-row machine-v2-change-row-button machine-v2-change-${change.kind} ${selected ? "machine-v2-change-row-selected" : ""}`}
                       onClick={() => {
                         onSelectChange?.(change);

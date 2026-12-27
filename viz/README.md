@@ -26,14 +26,14 @@ npm run test:wasm           # build WASM and run bridge, chapter and independent
 npm run benchmark           # 10,000-step and reverse-replay benchmark
 npm run benchmark:render    # single-step and timeline-scrub render budget (<4 ms)
 npm run test:browser        # build and run Playwright acceptance journeys in installed Chrome
-npm run verify:release      # coverage, benchmark, root-diff and bundle-size gate
+npm run verify:release      # coverage, benchmark, source cleanliness and deployment inventory
 npm run release:check       # complete verification pipeline
 make -C native test-native  # bridge against unmodified root sources
 ```
 
 ## Guided source workflow
 
-- The first visit opens the **Map of Lua**, a layered architecture view of the five subsystems, its source ownership, selectable connections, keyboard-accessible text equivalents, example route and chapter paths.
+- The first visit opens the **Machine** on an editable Lua example, real disassembly and step controls without executing the program. **Guide** opens the Map of Lua, a layered architecture view of the five subsystems, source ownership, selectable connections, keyboard-accessible text equivalents, example route and chapter paths.
 - Any chapter can be opened as a guided lesson. Reading stops move only the C source cursor; execution stops require verified worker evidence before advancing. Chapter 06 is the complete addition reference walkthrough.
 - All 14 chapters include multiple reviewed C passages with specific questions and explanations, plus an independent reading check with a fresh example, hidden hints and a worked answer. All 13 runnable independent examples are compiled and executed by `tests/check-examples.mjs`; the package-loading example is explicitly source-only. Predictions are preserved beside verified observations. Notes can be added, searched, edited, repaired, flagged when their source excerpt drifts, and deleted; bookmarks navigate back to source, and coverage inventory status (reviewed, pending, unresolved, excluded, runnable, source-only) is shown on the map.
 - Commentary expands inline below the exact C source line while preserving original text, numbering and copy behavior.

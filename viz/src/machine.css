@@ -176,7 +176,7 @@
   border: 1px solid var(--m2-line);
   background: var(--m2-line);
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 0.95fr);
-  grid-template-rows: minmax(0, 0.94fr) minmax(0, 1.06fr);
+  grid-template-rows: minmax(0, 1.12fr) minmax(0, 0.88fr);
   grid-template-areas:
     "editor instructions calls"
     "operation objects objects";
@@ -236,7 +236,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .machine-v2-area-body > * {
@@ -302,17 +302,35 @@
   }
 
   .machine-v2-area-body {
-    overflow: auto;
+    overflow: hidden;
   }
 
   .machine-v2-area-head {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   .machine-v2-area-hint {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .machine-v2-area-head,
+  .machine-v2-pane-head {
+    gap: 5px 8px;
+    padding-inline: 9px;
+  }
+
+  .machine-v2-pane-title h2,
+  .machine-v2-area-head h2 {
+    font-size: 11px;
+    line-height: 16px;
+  }
+
+  .machine-v2-button {
+    min-height: 25px;
+    padding-inline: 7px;
+    font-size: 10.5px !important;
   }
 }
 
@@ -349,7 +367,15 @@
   }
 
   .machine-v2-area-body {
-    overflow: auto;
+    overflow: hidden;
+  }
+
+  .machine-v2-area-head {
+    flex-wrap: wrap;
+  }
+
+  .machine-v2-area-actions {
+    margin-left: 0;
   }
 }
 

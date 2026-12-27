@@ -529,11 +529,18 @@ test("workspace import validates before applying, previews conflicts, and preser
 
 test("installed offline service worker serves a fresh chapter and worker runtime without network", async ({ page, context }) => {
   test.setTimeout(120_000);
+  await context.addInitScript(async () => {
+    const cache = await caches.open("unrelated-application-cache");
+    await cache.put(new URL("/unrelated-cache-marker", location.href), new Response("keep"));
+  });
   await page.goto("/");
   await waitRuntimeReady(page);
   await expect(page.locator(".machine-v2-machine")).toBeVisible();
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => caches.has("unrelated-application-cache"))).toBe(true);
+  await expect.poll(() => page.evaluate(async () =>
+    (await caches.keys()).some((key) => key.startsWith("lua-internals-lab:")))).toBe(true);
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator(".machine-v2-machine")).toBeVisible({ timeout: 30_000 });

@@ -109,7 +109,7 @@ describe("OperationPane rendering", () => {
     expect(html).toContain("Operation unavailable");
     expect(html).toContain("No transition has been observed yet");
     expect(html).toContain("Unavailable — no current next instruction was supplied.");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>C implementation/);
+    expect(html).not.toContain("C implementation");
   });
 
   it("separates in-progress state from observed writes and possible static effects", () => {
@@ -228,6 +228,19 @@ describe("ObjectPane rendering", () => {
     expect(html).toContain("collision");
     expect(html).toContain("one node per identity");
     expect(html).toContain("No register aliases");
+  });
+
+  it("labels historical object changes as selected-transition evidence, not live-step changes", () => {
+    const html = renderToStaticMarkup(createElement(ObjectPane, {
+      inspection,
+      selectedObjectId: "table:1",
+      changes: [change],
+      changeContext: "selected-transition",
+    }));
+    expect(html).toContain("Selected-transition changes");
+    expect(html).toContain("changed in selected transition");
+    expect(html).not.toContain("Last-step changes");
+    expect(html).not.toContain("changed on last step");
   });
 
   it("renders physical storage evidence, aliases and a verified retaining path when supplied", () => {

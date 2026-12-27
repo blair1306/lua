@@ -16,6 +16,10 @@
   flex: 1 1 auto;
   min-height: 0; }
 
+.machine-v2-machine .machine-v2-area-editor .pane-body,
+.machine-v2-machine .machine-v2-area-editor .editor-pane-body {
+  min-height: 0; }
+
 .machine-v2-machine .machine-v2-area-instructions .machine-v2-bytecode-host {
   display: flex;
   flex: 1 1 auto;
@@ -77,6 +81,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap; }
+.machine-v2-latest-change {
+  flex: 1 0 100%;
+  overflow: visible;
+  text-overflow: ellipsis;
+  white-space: normal;
+  color: #334155; }
 
 .machine-v2-bottom .machine-v2-changes {
   border: 0;
@@ -120,7 +130,43 @@
   .execution-controls { order: 2; flex: 1 1 100%; min-width: 0; }
   .toolbar-right { order: 1; }
   .workspace-select { order: 2; }
-  .machine-v2-bottom .machine-v2-changes { height: 172px; }
+  .machine-v2-bottom .machine-v2-changes { height: 148px; }
+}
+
+@media (min-width: 821px) and (max-height: 850px) {
+  .machine-v2-frames > .pane-header {
+    min-height: 29px;
+    padding-block: 1px;
+  }
+
+  .machine-v2-frames > .machine-v2-frame-foot {
+    min-height: 23px;
+    padding: 1px 7px;
+    gap: 3px 6px;
+  }
+
+  .machine-v2-frames > .machine-v2-frame-foot select {
+    height: 21px;
+  }
+
+  .machine-v2-frame {
+    min-height: 21px;
+    padding-block: 2px;
+  }
+
+  .machine-v2-frame-list {
+    max-height: 72px;
+    overflow: auto;
+  }
+
+  .machine-v2-register-head {
+    padding-block: 3px;
+  }
+
+  .machine-v2-register-table {
+    flex: 1 1 auto;
+    min-height: 70px;
+  }
 }
 
 .step-unit-label {

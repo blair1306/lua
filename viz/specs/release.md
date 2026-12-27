@@ -1,6 +1,6 @@
 # First-release qualification
 
-Scope: the full Lua 5.5.1 curriculum and production workbench. Foundation milestones 1–6 in [the product specification](../SPEC.md) are internal checkpoints; `VIS-M6` through `VIS-M10` are visualization milestones with acceptance criteria. This document defines a decision procedure and carries no release result.
+Scope: the full Lua 5.5.1 curriculum and production workbench. Foundation milestones 1–6 in [the product specification](../SPEC.md) are internal checkpoints; `VIS-M6` through `VIS-M12` are visualization milestones with acceptance criteria. This document defines a decision procedure and carries no release result.
 
 ## Measurement contract
 

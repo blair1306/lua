@@ -32,6 +32,8 @@ export type ObjectPaneProps = {
   blocks?: LuaBlock[] | null;
   /** Last-step observed changes; null/undefined means unavailable. */
   changes?: LuaChange[] | null;
+  /** Whether changes describe the live step or a selected historical transition. */
+  changeContext?: "live-step" | "selected-transition";
   traces?: LuaTrace[] | null;
   /** Optional override for inspection.rootPath. */
   rootPath?: LuaObjectRef[] | null;
@@ -229,6 +231,7 @@ export function ObjectPane({
   proto,
   blocks,
   changes,
+  changeContext = "live-step",
   traces,
   rootPath,
   graph: suppliedGraph,
@@ -641,15 +644,19 @@ export function ObjectPane({
           </p>
         </section>
 
-        <section className="machine-v2-section">
-          <div className="machine-v2-section-head">
-            <h3>Last-step changes</h3>
+      <section className="machine-v2-section">
+        <div className="machine-v2-section-head">
+            <h3>{changeContext === "selected-transition" ? "Selected-transition changes" : "Last-step changes"}</h3>
             <span className={`machine-v2-badge ${changes === null || changes === undefined ? "machine-v2-badge-unavailable" : "machine-v2-badge-observed-write"}`}>
               {changes === null || changes === undefined ? "unavailable" : "observed"}
             </span>
           </div>
           {changes === null || changes === undefined
-            ? <p className="machine-v2-empty" role="status">Unavailable — last-step changes were not supplied for this object.</p>
+            ? <p className="machine-v2-empty" role="status">
+              {changeContext === "selected-transition"
+                ? "Unavailable — changes for the selected transition were not supplied for this object."
+                : "Unavailable — last-step changes were not supplied for this object."}
+            </p>
             : relevantChanges.length
               ? <ul className="machine-v2-object-change-list">
                 {relevantChanges.map((change, index) => <li className="machine-v2-object-change-row machine-v2-change-write" key={`${change.id}-${index}`}>
@@ -711,7 +718,7 @@ export function ObjectPane({
                         <LinkedTypedValue value={entry.value} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
                       </div>
                       <div className="machine-v2-entry-badges">
-                        {changed ? <span className="machine-v2-badge machine-v2-badge-observed-write">changed on last step</span> : null}
+                        {changed ? <span className="machine-v2-badge machine-v2-badge-observed-write">{changeContext === "selected-transition" ? "changed in selected transition" : "changed on last step"}</span> : null}
                         {evidenceForEntry?.kind === "collision" ? <span className="machine-v2-badge machine-v2-badge-collision">collision</span> : null}
                         {evidenceForEntry?.kind === "main-position" ? <span className="machine-v2-badge machine-v2-badge-mainpos">main position</span> : null}
                       </div>
@@ -768,8 +775,8 @@ export function ObjectPane({
                               : entry.mainPosition !== undefined && entry.nodeIndex !== undefined
                                 ? <span className="machine-v2-badge machine-v2-badge-mainpos">main position #{entry.nodeIndex}</span>
                                 : <span className="machine-v2-muted">no placement evidence</span>}
-                            {changed ? <span className="machine-v2-badge machine-v2-badge-observed-write">changed on last step</span> : null}
-                            {changed ? <span className="machine-v2-sr-only">Entry changed on the last observed step</span> : null}
+                            {changed ? <span className="machine-v2-badge machine-v2-badge-observed-write">{changeContext === "selected-transition" ? "changed in selected transition" : "changed on last step"}</span> : null}
+                            {changed ? <span className="machine-v2-sr-only">{changeContext === "selected-transition" ? "Entry changed in the selected transition" : "Entry changed on the last observed step"}</span> : null}
                           </td>
                         </tr>;
                       })}

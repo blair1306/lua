@@ -281,18 +281,12 @@ export function OperationPane({
       </div>
       <div className="machine-v2-pane-actions">
         {!live && onReturnToLive && <button type="button" className="machine-v2-button" onClick={onReturnToLive}>Return to execution</button>}
-        {cButton}
       </div>
     </header>
 
     <div className="machine-v2-pane-body">
-      {causality && <section className="machine-v2-section machine-v2-causality" aria-label="Value causality">
-        <div className="machine-v2-section-head">
-          <h3>Why this value?</h3>
-          <span className={`machine-v2-badge ${causality.available ? "machine-v2-badge-observed" : "machine-v2-badge-unavailable"}`}>
-            {causality.label}
-          </span>
-        </div>
+      {causality && <details className="machine-v2-section machine-v2-causality">
+        <summary className="machine-v2-section-head"><h3>Value causality</h3><span className={`machine-v2-badge ${causality.available ? "machine-v2-badge-observed" : "machine-v2-badge-unavailable"}`}>{causality.label}</span></summary>
         <p className="machine-v2-description">{causality.writeMessage}</p>
         {causality.currentValueText && <div className="machine-v2-causality-value">
           <span className="machine-v2-kicker">Current value</span>
@@ -319,7 +313,7 @@ export function OperationPane({
           </li>)}
         </ol>}
         {causality.historyStatus && <p className="machine-v2-muted">{causality.historyStatus}</p>}
-      </section>}
+      </details>}
       {!live && <div className="machine-v2-notice machine-v2-notice-selected" role="status">
         Viewing a selected historical transition. Execution position is unchanged; use Return to execution to follow live state.
       </div>}
@@ -357,31 +351,43 @@ export function OperationPane({
 
         <div className="machine-v2-op-identity">
           <code className="machine-v2-opcode">{transition.opcode ?? transition.kind}</code>
-          {transition.word !== null && transition.word !== undefined
-            ? <code title="Raw 32-bit instruction word">0x{transition.word.toString(16).padStart(8, "0")}</code>
-            : null}
-          {transition.pc !== null && transition.pc !== undefined
-            ? <span>PC {transition.pc}</span>
-            : <span className="machine-v2-muted">PC —</span>}
           {transition.line !== null && transition.line !== undefined
             ? <span>line {transition.line}</span>
             : null}
-          {transition.activation ? <span>{transition.activation}</span> : null}
-          {transition.proto !== null && transition.proto !== undefined
-            ? <span>{protoNames?.[transition.proto] ?? `proto ${transition.proto}`}</span>
-            : null}
-          {transition.eventHooks?.length
-            ? <span className="machine-v2-muted">hooks {transition.eventHooks.join(", ")}</span>
-            : null}
         </div>
-        {transition.description && <p className="machine-v2-description"><AddressText text={transition.description} onInspectAddress={onInspectAddress} /></p>}
 
         <div className={`machine-v2-outcome machine-v2-outcome-card-${outcome.outcome}`} role="status">
-          <strong>{outcome.label}</strong>
           <span>{outcome.detail}</span>
           {inProgress && <span className="machine-v2-badge machine-v2-badge-warn">in progress · effects not complete</span>}
         </div>
 
+        {changes.length ? <div className="machine-v2-subsection">
+          <div className="machine-v2-subhead"><h4>Observed change</h4><span className="machine-v2-badge machine-v2-badge-observed-write">{inProgress ? "observed so far" : "observed"}</span></div>
+          <ol className="machine-v2-change-list">{changes.map((change, index) => {
+            const register = registerTarget(change);
+            const target = changeTarget(change);
+            return <li className="machine-v2-change-row machine-v2-change-write" key={`summary-${change.id}-${index}`}>
+              <span className="machine-v2-change-kind">{changeKindLabel(change.kind)}</span>
+              <div className="machine-v2-change-main">
+                <span className="machine-v2-change-label"><AddressText text={change.label} onInspectAddress={onInspectAddress} /></span>
+                <span className="machine-v2-change-subject">
+                  {register !== undefined ? (onSelectRegister ? <button type="button" className="machine-v2-link" onClick={() => onSelectRegister(register)}>R{register}</button> : <span>R{register}</span>) : null}
+                  <ObjectTargetControl target={target} onSelectObject={onSelectObject} onInspectAddress={onInspectAddress} />
+                </span>
+                <span className="machine-v2-change-values"><ObservedValue value={change.before} onInspectAddress={onInspectAddress} /> <span aria-hidden="true">→</span> <ObservedValue value={change.after} onInspectAddress={onInspectAddress} /></span>
+              </div>
+            </li>;
+          })}</ol>
+        </div> : <p className="machine-v2-empty" role="status">{inProgress ? "No effects have been observed yet — the operation is still in progress." : terminal ? "No changes were recorded for the terminal transition." : "No observed changes were recorded for this transition."}</p>}
+
+        <details className="machine-v2-subsection">
+          <summary className="machine-v2-subhead"><h4>Operands, decode &amp; execution details</h4></summary>
+          {transition.word !== null && transition.word !== undefined ? <p><span className="machine-v2-kicker">Raw instruction</span> <code>0x{transition.word.toString(16).padStart(8, "0")}</code></p> : null}
+          {transition.pc !== null && transition.pc !== undefined ? <p>PC {transition.pc}</p> : null}
+          {transition.activation ? <p>Activation: {transition.activation}</p> : null}
+          {transition.proto !== null && transition.proto !== undefined ? <p>{protoNames?.[transition.proto] ?? `proto ${transition.proto}`}</p> : null}
+          {transition.eventHooks?.length ? <p>Hooks: {transition.eventHooks.join(", ")}</p> : null}
+          {transition.description && <p className="machine-v2-description"><AddressText text={transition.description} onInspectAddress={onInspectAddress} /></p>}
         <div className="machine-v2-subsection">
           <div className="machine-v2-subhead">
             <h4>Observed operands</h4>
@@ -572,6 +578,11 @@ export function OperationPane({
             {inProgress ? "Branch outcomes pending — the operation is in progress." : "No branch outcomes were recorded for this transition."}
           </p>}
         </div>
+        </details>
+        {onOpenCImplementation && <details className="machine-v2-subsection">
+          <summary className="machine-v2-subhead"><h4>C implementation</h4></summary>
+          {cButton}
+        </details>}
       </section>
       : <div className="machine-v2-empty machine-v2-empty-card" role="status">
         <strong>Operation unavailable</strong>

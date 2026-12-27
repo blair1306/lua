@@ -797,7 +797,17 @@ function selectLuaFrame(
     }
     if (isNonEmptyString(request.activation)) {
       const proto = findProtoByAddress(input.proto, input.protos, frame.proto);
-      const name = proto && typeof proto.name === "string" ? proto.name.trim() : "";
+      // Runtime activation IDs (for example "act1") are distinct from
+      // prototype names. A transition can bind that ID to this exact frame;
+      // only use it when the transition explicitly names the same frame.
+      const transition = input.transition;
+      const runtimeActivation = transition
+        && transition.frameAddress === frame.address
+        && isNonEmptyString(transition.activation)
+        ? transition.activation.trim()
+        : null;
+      const name = runtimeActivation
+        ?? (proto && typeof proto.name === "string" ? proto.name.trim() : "");
       if (name !== request.activation.trim()) {
         return {
           ok: false,
@@ -1345,6 +1355,11 @@ function bindingTransitionStatus(
   if (
     activation !== null
     && isNonEmptyString(transition.activation)
+    // The proto-name scope label is not a runtime activation ID. When the
+    // transition is explicitly bound to the resolved frame, frame identity
+    // has already been established and its activation was checked during
+    // frame selection.
+    && !(info.frameAddress !== null && transition.frameAddress === info.frameAddress)
     && transition.activation.trim() !== activation
   ) {
     return {

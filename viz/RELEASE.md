@@ -15,8 +15,8 @@
 - **Privacy-preserving sharing**: preview lists chapter, step and exact code; notes, answers, bookmarks and unrelated drafts are excluded. Opening a shared link shows a preview without running code or overwriting the saved local workspace, with explicit actions to compile or keep local work.
 - **Execution engine**: real Lua 5.5.1 WASM, checkpointed replay with interleaved explicit GC-action history, reverse line stepping, reverse GC stepping, full-window virtualized hex paging, paged traces, C event stops, typed `RUN_TO_STOP` lesson actions with stop ID/occurrence/Proto/frame/destination verification and cancellation, worker generation/request identity, bounded hook slices, and protection against answering memory queries during active replay. An HTML5 canvas heap map renders the full allocation ledger with keyboard selection.
 - **Coverage ledger**: 2,601 in-scope symbols across 59 source/header files; 2,511 reviewed, 90 explicitly excluded, 0 pending/unresolved, 176 source-only; 115 reviewed passages; source-hash locks invalidate reviews when files change. Inventory is lexical, ignoring comments/literals and recovering pointer-returning and multiline functions plus typedef aliases and macros.
-- **Automated verification**: 128 unit/component tests across 19 files, native clean-overlay and native smoke tests, WASM smoke plus 14 guided chapter fixtures, 49 runnable investigation fixtures, 2 source-only investigation checks and 13 runnable independent check examples, runtime transition/object/history/watch/GC-evidence/micro-position/query-queue tests, and 60 Playwright acceptance journeys (22 acceptance + 20 Machine + 6 controls + 6 GC/collection + 4 Machine state + 2 history) across desktop and 730×705 covering first visit, shared-table aliasing, integer-ADD vs `__add`, shared upvalues, collisions/resize, independent inspection, suspended coroutine inspection, direct watch pinning and persisted watch intent, weak collection vs reclamation, history paging/filtering/Go to change, event replay, execution-speed and keyboard context menus, saved replay targets, Reference/Guide preservation, offline service worker, editing diagnostics, heap map, Table Lab, virtualization and benchmarks.
-- **Bundle and verification hardening**: deployed gzip total 594.2 KB with all required assets; deterministic exact-source encoder/decoder retains every byte of all 59 C/header files. The Emscripten glue is Terser-minified and uses `FILESYSTEM=0`, `emmalloc`, and minimal incoming API; no virtual filesystem is shipped.
+- **Automated verification**: 234 unit/component tests across 41 files, native clean-overlay and native smoke tests, WASM smoke plus 14 guided chapter fixtures, 49 runnable investigation fixtures, 2 source-only investigation checks and 13 runnable independent check examples, runtime transition/object/history/watch/GC-evidence/micro-position/query-queue tests, and 83 Playwright acceptance journeys (22 acceptance + 36 Machine + 6 controls + 6 GC/collection + 11 Machine state + 2 history) across desktop, medium and 730×705 covering first visit, shared-table aliasing, integer-ADD vs `__add`, shared upvalues, collisions/resize, independent inspection, suspended coroutine inspection, direct watch pinning and persisted watch intent, weak collection vs reclamation, history paging/filtering/Go to change, event replay, execution-speed and keyboard context menus, saved replay targets, Reference/Guide preservation, offline service worker/cache isolation, editing diagnostics, heap map, Table Lab, virtualization and benchmarks.
+- **Bundle and verification hardening**: deployed gzip total 632.1 KiB with all required assets; deterministic exact-source encoder/decoder retains every byte of all 59 C/header files. The Emscripten glue is Terser-minified and uses `FILESYSTEM=0`, `emmalloc`, and minimal incoming API; no virtual filesystem is shipped. Deployment size is reported for review and has no release threshold (PERF-001).
 
 ## Verification Commands
 
@@ -28,17 +28,17 @@ make -C native test-native
 `release:check` runs:
 
 1. WASM smoke, runtime transition/inspection/history/watch tests, all 14 chapter fixtures, 49 runnable investigation fixtures with typed result checks, 2 source-only declarations and 13 runnable independent check examples.
-2. Node unit suite (128 tests), 2,601-symbol coverage inventory, compact coverage summary and native clean-overlay test.
+2. Node unit suite (234 tests), 2,601-symbol coverage inventory, compact coverage summary and native clean-overlay test.
 3. Production build (`tsc -b` + Vite) including the generated offline service worker.
 4. 10,000-step benchmark, including retained-window and baseline outside-window reverse seek.
 5. Render benchmark (`scripts/benchmark-render.mjs`): React commit timing plus Chrome tracing for browser frame lifecycle paint/layout/commit and raster tasks, gated against the 4 ms budget.
-6. 60 Playwright acceptance tests in installed Chrome (desktop and 730×705), with zero retries.
+6. 83 Playwright acceptance tests in installed Chrome (1440×900, 1280×800 and 730×705), with zero retries.
 7. `npm audit` and release verification.
 8. Root Lua source cleanliness (`git -C .. diff --check` and no untracked/modified paths outside `viz/`).
 
 Browser tests are launched through `scripts/run-browser-tests.mjs`, which uses `caffeinate` on macOS. On a laptop, closing the lid or allowing a suspend can pause a long browser run; restart after wake instead of treating that as a test failure.
 
-## Current Verification Evidence (2026-12-25)
+## Current Verification Evidence (2026-12-27)
 
 - `npm run release:check`: **passed**.
   - WASM Lua bridge smoke: 324 resume steps, replayable C micro-step, nested Proto, result 42.
@@ -46,19 +46,19 @@ Browser tests are launched through `scripts/run-browser-tests.mjs`, which uses `
   - WASM chapter examples: all 14 compiled, executed and returned expected values from the exact result interval.
   - WASM investigation fixtures: all 49 runnable investigations compiled, executed and matched their typed result/error contracts; 2 source-only investigations verified.
   - WASM independent checks: 13 runnable examples completed with values; 1 declared source-only.
-  - Vitest: 19 files / 128 tests passed.
+  - Vitest: 41 files / 234 tests passed.
   - Native overlay smoke: 4 VM steps, nested Proto, result 12, syntax error path.
   - TypeScript checks product and browser test sources with Node typings.
-  - Production build: passed; deployed bundle **594.2 KB gzipped** (9 deployed files; 608,412 B; limit 614,400 B, headroom 5,988 B), including the offline service worker. The source bundle is 217,989 B gzip; WASM is 105,062 B gzip and its glue 2,202 B gzip.
-  - Benchmark: compile **3.101 ms**; 10,000 steps at **0.1013 ms/step**; retained-checkpoint reverse seek median **5.992 ms**; outside-window replay median **820.417 ms**; 8 checkpoints = 134,217,728 bytes.
-  - Render benchmark (**<4 ms** budget; React commit + Chrome trace): single step commit median **1.7 ms** / max **2.1 ms**, browser frame (`ProxyMain::BeginMainFrame`, including style/layout/paint/commit) median **2.047 ms** / max **2.359 ms**, paint task median **1.72 ms** / max **2.046 ms**, raster task median **0.73 ms** / max **3.876 ms**; timeline scrub commit median **1.1 ms** / max **1.4 ms**, browser frame median **1.701 ms** / max **1.905 ms**, paint task median **1.467 ms** / max **2.236 ms**, raster task median **0.406 ms** / max **0.8 ms** (20 step, 17 scrub samples).
-  - Playwright: **60 passed** in 4.7 m: 22 acceptance journeys, 20 independent Machine journeys, 6 control/speed/context-menu/coroutine journeys, 6 GC collection/prototype-inspection journeys, 4 Machine state journeys (relative captured-event stepping, guarded shortcuts, saved replay, local watch restoration and direct pinning), and 2 history journeys (paging, filtering, gap notices and explicit Go to change).
+  - Production build: passed; deployed bundle **632.1 KiB gzip** (9 deployed files; 647,249 B), including the offline service worker. Size is a reported metric with no release threshold. The source bundle is 217,989 B; WASM is 105,062 B and its glue 2,202 B.
+  - Benchmark: compile **2.902 ms**; 10,000 steps at **0.0889 ms/step**; retained-checkpoint reverse seek median **5.242 ms**; outside-window replay **712.816 ms**; 8 checkpoints = 134,217,728 bytes.
+  - Render benchmark (**<4 ms** frame budget; React commit + Chrome trace): single step commit median **2.1 ms** / max **2.5 ms**, browser frame (`ProxyMain::BeginMainFrame`, including style/layout/paint/commit) median **2.399 ms** / max **2.828 ms**, paint task median **2.555 ms** / max **4.466 ms**, raster task median **1.096 ms** / max **5.341 ms**; timeline scrub commit median **1.5 ms** / max **1.7 ms**, browser frame median **1.895 ms** / max **2.339 ms**, paint task median **1.356 ms** / max **2.418 ms**, raster task median **0.504 ms** / max **0.823 ms** (20 step, 17 scrub samples). The measured full browser frame remains below budget; isolated paint/raster tasks are reported separately.
+  - Playwright: **83 passed** in 5.6 m: 22 acceptance journeys, 36 Machine journeys across three viewports, 6 control/speed/context-menu/coroutine journeys, 6 GC collection/prototype-inspection journeys, 11 Machine state journeys, and 2 history journeys. Includes historical source/object evidence selection and service-worker cache isolation.
   - Coverage gate: 2,601 symbols, 2,511 reviewed, 90 excluded, 0 pending, 0 unresolved, 0 stale/diagnostics, including `lua.h`; lexical checks reject comment false positives and require multi-character definition forms.
   - Opcode gate: 85 unique opcodes and reviewed guide entries; register-effect tests cover every opcode and immediate/K distinction.
   - `npm audit`: 0 vulnerabilities.
   - Root diff and outside-`viz` status: empty.
 - `make -C native test-native`: passed against unmodified root sources in `LUA_DEBUG` mode.
-- Clean cloned checkout (no generated overlay/WASM/bundle/benchmark artifacts): `npm ci` rebuilt dependencies, then `npm run release:check` passed at commit `1f2dfb07` with 128 Vitest tests, 60 Playwright journeys, all WASM/native checks, audit, benchmarks (compile 2.607 ms, 0.0885 ms/step, reverse seek 5.221 ms median), release verification (bundle 608,412 B = 594.2 KB gzip, 9 files, 59 source files) and an empty Git status after ignored build outputs.
+- Historical clean-checkout qualification (commit `1f2dfb07`): `npm ci` rebuilt dependencies, then `npm run release:check` passed with 128 Vitest tests and 60 Playwright journeys. Its benchmark and bundle measurements are historical; use the dated candidate evidence above for the current release.
 
 ## Known Limitations
 

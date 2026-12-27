@@ -7,25 +7,26 @@
   color: var(--machine-text, inherit);
   font-size: 0.9rem;
 }
-.instruction-visual__header { display: flex; align-items: baseline; gap: 0.65rem; flex-wrap: wrap; }
+.instruction-visual__header { display: flex; align-items: baseline; gap: 0.35rem 0.65rem; flex-wrap: wrap; min-width: 0; }
 .instruction-visual h3, .instruction-visual p { margin: 0; }
 .instruction-visual h3 { font-size: 0.95rem; }
-.instruction-visual__family, .instruction-visual__summary { font-size: 0.8rem; }
-.instruction-visual__summary { margin: 0; }
-.instruction-visual__details { font-size: 0.82rem; }
+.instruction-visual__family, .instruction-visual__summary { font-size: 0.8rem; overflow-wrap: anywhere; }
+.instruction-visual__summary { margin: 0; min-width: 0; }
+.instruction-visual__details { min-width: 0; font-size: 0.82rem; line-height: 1.4; overflow-wrap: anywhere; }
 .instruction-visual__details > summary { cursor: pointer; width: fit-content; }
 .instruction-visual__details > summary span { color: inherit; }
 .instruction-visual__details[open] { display: grid; gap: 0.45rem; }
 .instruction-visual__static, .instruction-visual__observed, .instruction-visual__note { padding: 0.55rem; border-left: 3px solid currentColor; }
 .instruction-visual__observed { border-left-style: double; }
 .instruction-visual ul { margin: 0.4rem 0 0; padding-left: 1.25rem; }
-.instruction-visual li { display: flex; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+.instruction-visual li { display: flex; align-items: baseline; justify-content: space-between; gap: 0.2rem 0.75rem; flex-wrap: wrap; min-width: 0; line-height: 1.4; }
+.instruction-visual li > * { min-width: 0; max-width: 100%; }
 .instruction-visual code { overflow-wrap: anywhere; }
 .instruction-visual__figure { margin: 0.25rem 0; }
 .instruction-visual__figure figcaption { font-weight: 600; margin-bottom: 0.25rem; }
 .instruction-visual__diagram { display: block; width: min(100%, 30rem); height: auto; overflow: visible; }
 .instruction-visual__link { stroke: currentColor; stroke-width: 1.5; }
-.instruction-visual__node rect { fill: var(--machine-surface, transparent); stroke: currentColor; stroke-width: 1.5; }
+.instruction-visual__node rect { fill: var(--m2-surface, #fff); stroke: currentColor; stroke-width: 1.5; }
 .instruction-visual__node--empty rect { stroke-dasharray: 4 3; }
 .instruction-visual__node text { font: 600 9px sans-serif; fill: currentColor; }
 .instruction-visual__node-label { font: 9px sans-serif; color: inherit; text-align: center; line-height: 1.15; overflow-wrap: anywhere; }

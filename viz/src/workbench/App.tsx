@@ -54,7 +54,7 @@ import { VisualExperiment, type VisualExperimentEvidence } from "./VisualExperim
 import { OperationPane, type OperationCausality, type PinWatchRequest } from "./OperationPane";
 import { ObjectPane } from "./ObjectPane";
 import { ChangesPane, type ChangesTab } from "./ChangesPane";
-import { eventRowKey, filterEvents, groupChangesByTransition, groupChangesForTransition, resolveWatchEntryStatus, watchKey, watchMatches, type DataAvailability, type WatchEntry, type WatchOutcome } from "../engine/machineModel";
+import { eventRowKey, filterEvents, formatChangeArrow, groupChangesByTransition, groupChangesForTransition, resolveWatchEntryStatus, watchKey, watchMatches, type DataAvailability, type WatchEntry, type WatchOutcome } from "../engine/machineModel";
 import { deriveWatchTarget, persistWatchIntent, resolveMachineWatch } from "../engine/watchTargets";
 import { GuidePane } from "./GuidePane";
 import { BytecodePane } from "./BytecodePane";
@@ -392,7 +392,13 @@ function App() {
   const [programReloadToken, setProgramReloadToken] = useState(0);
   const [visualExperimentResetKey, setVisualExperimentResetKey] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<ChangesTab>("changes");
-  const [narrowWorkspaceTab, setNarrowWorkspaceTab] = useState<WorkspaceAreaKey>("operation");
+  const [narrowWorkspaceTab, setNarrowWorkspaceTab] = useState<WorkspaceAreaKey>("editor");
+  const [followLatestChange, setFollowLatestChange] = useState(true);
+  const followLatestChangeRef = useRef(true);
+  const setChangeFollowing = (value: boolean) => {
+    followLatestChangeRef.current = value;
+    setFollowLatestChange(value);
+  };
   const [busyWatchId, setBusyWatchId] = useState<string>();
   const [watches, setWatches] = useState<LuaWatch[]>([]);
   const [watchOutcome, setWatchOutcome] = useState<{ outcome: WatchOutcome; reason?: string; change?: LuaChange; step?: number; watchId?: string }>();
@@ -737,7 +743,7 @@ function App() {
       setSelectedTransitionId(undefined);
       setSelectedChangeId(undefined);
       setSelectedPc(undefined);
-      setNarrowWorkspaceTab("operation");
+       setNarrowWorkspaceTab("editor");
       return;
     }
     if (next === "compiler" || next === "memory" || next === "gc") {
@@ -1386,7 +1392,9 @@ function App() {
           } else {
             setChangeSeekStatus(undefined);
             setSelectedTransitionId(undefined);
-            setSelectedChangeId(undefined);
+            const latestChange = [...nextTransition.changes].reverse().find((change) => change.before || change.after);
+            if (followLatestChangeRef.current)
+              setSelectedChangeId((current) => latestChange?.id ?? current);
           }
           setTransition(nextTransition);
           setTransitions((current) => {
@@ -2071,6 +2079,9 @@ function App() {
     ? transitions.find((entry) => entry.id === selectedTransitionId)
     : undefined;
   const displayedTransition = selectedHistoricalTransition ?? transition;
+  const liveSummaryChange = transition
+    ? [...transition.changes].reverse().find((change) => change.before || change.after)
+    : undefined;
   const displayedDecoded = displayedTransition?.word !== null && displayedTransition?.word !== undefined
     ? decodeInstruction(displayedTransition.word, opcodeDescriptors)
     : liveDecoded;
@@ -2228,8 +2239,12 @@ function App() {
   }, [workspaceMode, snapshot?.step, snapshot?.status, selectedObject?.objectId, machineWatches]);
   const selectObjectTarget = (target: { objectId?: string; address?: number }) => {
     setObjectError(undefined);
+    const nextTarget = target.objectId
+      ? { objectId: target.objectId }
+      : target.address !== undefined ? { address: target.address } : undefined;
+    if (nextTarget?.objectId === objectTarget?.objectId && nextTarget?.address === objectTarget?.address) return;
     setSelectedObject(undefined);
-    setObjectTarget(target.objectId ? { objectId: target.objectId } : target.address !== undefined ? { address: target.address } : undefined);
+    setObjectTarget(nextTarget);
   };
   const inspectAddress = (address: number) => {
     const block = blocks.find((item) => address >= item.address && address < item.address + item.size);
@@ -2480,7 +2495,7 @@ function App() {
     setSavedReplayTarget(undefined);
     setPendingReplayStep(undefined);
     setInspectorTab("changes");
-    setNarrowWorkspaceTab("operation");
+    setNarrowWorkspaceTab("editor");
     invalidateHistory();
     setCompileDiagnostic(undefined);
     setColWeights([1, 1.28, 1.17]);
@@ -2654,6 +2669,8 @@ function App() {
 
   const machineEditor = <EditorPane
     code={code}
+    inspectionLine={selectedHistoricalTransition?.line
+      ?? (selectedPc !== undefined ? selectedInstruction?.line : undefined)}
     breakpoints={sourceBreakpoints}
     onToggleBreakpoint={toggleBreakpointLine}
     onCodeChange={handleCodeChange}
@@ -2992,6 +3009,7 @@ function App() {
     proto={liveProto}
     blocks={blocks}
     changes={displayedTransition?.changes ?? []}
+    changeContext={selectedHistoricalTransition ? "selected-transition" : "live-step"}
     traces={traces}
     onSelectObject={selectObjectTarget}
     onInspectAddress={inspectAddress}
@@ -3070,11 +3088,28 @@ function App() {
     changeAvailability={changeAvailability}
     changeSeekStatus={changeSeekStatus}
     selectedChangeId={selectedChangeId}
+    followLatestChange={followLatestChange}
+    onFollowLatestChange={() => {
+      setChangeFollowing(true);
+      setSelectedTransitionId(undefined);
+      setSelectedPc(undefined);
+      setSelectedProtoAddress(snapshot?.event.proto);
+      const latestChange = transition
+        ? [...transition.changes].reverse().find((change) => change.before || change.after)
+        : undefined;
+      if (latestChange) setSelectedChangeId(latestChange.id);
+    }}
     onSelectChange={(change) => {
+      setChangeFollowing(false);
       const owner = transitions.find((entry) => entry.changes.some((item) => item.id === change.id));
-      if (owner) setSelectedTransitionId(owner.id);
+      if (owner) {
+        setSelectedTransitionId(owner.id);
+        if (owner.proto !== null) setSelectedProtoAddress(owner.proto);
+        if (owner.pc !== null) setSelectedPc(owner.pc);
+      }
       else {
         setSelectedTransitionId(undefined);
+        setSelectedPc(undefined);
         const meta = mergedChangeEntries.find((entry) => entry.change?.id === change.id);
         if (meta?.step !== undefined)
           setMessage(`Inspecting change at step ${meta.step} · execution unchanged; use Go to change to seek there`);
@@ -3122,6 +3157,7 @@ function App() {
     canLoadOlderChanges={changePager.loaded && changePager.start > 0 && !changePager.loading}
     loadingChanges={changePager.loading}
     onPreviousChange={() => {
+      setChangeFollowing(false);
       const index = allChanges.findIndex((change) => change.id === selectedChangeId);
       const target = allChanges[Math.max(0, index < 0 ? allChanges.length - 1 : index - 1)];
       if (!target) return;
@@ -3131,6 +3167,7 @@ function App() {
       setSelectedChangeId(target.id);
     }}
     onNextChange={() => {
+      setChangeFollowing(false);
       const index = allChanges.findIndex((change) => change.id === selectedChangeId);
       const target = allChanges[Math.min(allChanges.length - 1, index < 0 ? 0 : index + 1)];
       if (!target) return;
@@ -3361,6 +3398,9 @@ function App() {
               <button type="button" className="machine-v2-button" onClick={returnToExecution}>Return to execution</button>
             </>}
             {transition?.description && <span className="machine-v2-last-event">{transition.description}</span>}
+            {liveSummaryChange && <span className="machine-v2-latest-change">
+              {transition?.changesTruncated ? "Captured change" : "Latest change"} · {liveSummaryChange.label} · {formatChangeArrow(liveSummaryChange)}
+            </span>}
           </div>}
           editor={machineEditor}
           instructions={() => machineInstructions}

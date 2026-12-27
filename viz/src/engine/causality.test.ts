@@ -116,6 +116,34 @@ describe("causality", () => {
     })).toMatchObject({ available: false, frameAddress: null });
   });
 
+  it("correlates next-instruction register causality with the runtime activation on its frame", () => {
+    const getfield = transition([
+      change({ id: "getfield-r0", kind: "register", register: 0, before: value(99), after: value(100) }),
+    ], {
+      id: "getfield-step",
+      opcode: "GETFIELD",
+      activation: "act1",
+      frameAddress: 900,
+      proto: 500,
+    });
+    const result = deriveBindingCausality({
+      ...base(),
+      transition: getfield,
+    }, {
+      kind: "register",
+      register: 0,
+      frameAddress: 900,
+      activation: "act1",
+    });
+
+    expect(result).toMatchObject({
+      available: true,
+      transitionStatus: "matched",
+      writeStatus: "observed",
+      lastWrite: { change: { id: "getfield-r0" } },
+    });
+  });
+
   it("keeps all current writes in order and identifies the last write", () => {
     const input = {
       ...base(),

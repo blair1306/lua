@@ -53,6 +53,7 @@ type PaneKey = keyof typeof PANE_TABS;
 
 const VIEWPORTS = [
   { label: "desktop 1440x900", width: 1440, height: 900 },
+  { label: "medium 1280x800", width: 1280, height: 800 },
   { label: "narrow 730x705", width: 730, height: 705 },
 ] as const;
 
@@ -199,6 +200,10 @@ for (const viewport of VIEWPORTS) {
       await expect(run).toHaveText("Run");
       await expect(run).toHaveClass(/primary-button/);
       await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", DEMO);
+      if (viewport.width <= 820) {
+        await expect(page.locator(".machine-v2-narrow-tabs [aria-selected=true]")).toHaveText("Lua");
+        await expect(page.locator(".machine-v2-area-editor")).toBeVisible();
+      }
 
       await showPane(page, "instructions");
       await expect(page.locator(".machine-v2-bytecode-head")).toContainText(/\d+ instructions/, { timeout: 15_000 });
@@ -272,6 +277,12 @@ for (const viewport of VIEWPORTS) {
       await showPane(page, "operation");
       await expect(page.locator(".machine-v2-opcode")).toHaveText("SETFIELD");
       const operation = page.locator(".machine-v2-operation");
+      const instructionDiagram = page.locator("[data-machine-area=\"operation\"] .instruction-visual__diagram");
+      await expect(instructionDiagram).toBeVisible();
+      const instructionCardFill = await instructionDiagram.locator(".instruction-visual__node rect").first().evaluate(
+        (node) => getComputedStyle(node).fill,
+      );
+      expect(instructionCardFill).not.toBe("rgba(0, 0, 0, 0)");
       await expect(operation).toContainText("OP_SETFIELD");
       await expect(operation).toContainText("PC 5");
       await expect(operation).toContainText("line 3");
@@ -279,6 +290,8 @@ for (const viewport of VIEWPORTS) {
       await expect(operation).toContainText("integer 42 → integer 100");
       await expect(page.locator(".machine-v2-changes")).toContainText("table field x changed");
       await expect(page.locator(".machine-v2-changes")).toContainText("integer 42 → integer 100");
+      await expect(page.locator(".machine-v2-latest-change")).toContainText("table field x changed");
+      await expect(page.locator(".machine-v2-latest-change")).toContainText("integer 42 → integer 100");
 
       await showPane(page, "calls");
       expect(await registerValue(page, 0)).toBe(address0);
@@ -289,10 +302,17 @@ for (const viewport of VIEWPORTS) {
       await expect(objectSection(page, "Typed contents")).toContainText("changed on last step");
       await expect(objectSection(page, "Last-step changes")).toContainText("integer 42 → integer 100");
 
+      await stepForward(page, 1);
+      await showPane(page, "operation");
+      await expect(page.locator(".machine-v2-opcode")).toHaveText("GETFIELD");
+      await expect(page.locator(".machine-v2-operation")).not.toContainText('does not belong to activation "act1"');
+
+      await stepBack(page);
+      await expect(page.locator(".timeline-current")).toHaveText("Step 00005");
+      await showPane(page, "operation");
+      await expect(page.locator(".machine-v2-next-instruction")).toContainText("GETFIELD");
       await stepBack(page);
       await expect(page.locator(".timeline-current")).toHaveText("Step 00004");
-      await showPane(page, "operation");
-      await expect(page.locator(".machine-v2-next-instruction")).toContainText("SETFIELD · PC 5 · line 3");
       await showPane(page, "calls");
       expect(await registerValue(page, 0)).toBe(address0);
       expect(await registerValue(page, 1)).toBe(address0);
@@ -336,6 +356,61 @@ for (const viewport of VIEWPORTS) {
 
       await finishProgram(page);
       expect(await returnedText(page)).toContain("1 returned: 42 [integer]");
+    });
+
+    test("latest-change following can be paused and resumed", async ({ page }) => {
+      await page.goto("/");
+      await waitForCompiledMachine(page);
+      await enterProgram(page, DEMO);
+      await stepForward(page, 5);
+
+      await expect(page.getByText("Following latest", { exact: true })).toBeVisible();
+      await page.locator(".machine-v2-change-row-button").first().click();
+      await expect(page.getByRole("button", { name: "Follow latest" })).toBeVisible();
+      await expect(page.locator(".machine-inspection-status")).toContainText("Inspecting source line");
+      await expect(page.locator(".editor-codemirror .cm-inspection-line")).toBeVisible();
+      await expect(page.locator(".timeline-current")).toHaveText("Step 00005");
+      await page.getByRole("button", { name: "Follow latest" }).click();
+      await expect(page.getByText("Following latest", { exact: true })).toBeVisible();
+      await expect(page.locator(".machine-inspection-status")).toHaveCount(0);
+      await expect(page.locator(".editor-codemirror .cm-inspection-line")).toHaveCount(0);
+      await expect(page.locator(".timeline-current")).toHaveText("Step 00005");
+    });
+
+    test("a selected observed write connects its source, instruction, registers, and object", async ({ page }) => {
+      await page.goto("/");
+      await waitForCompiledMachine(page);
+      await enterProgram(page, DEMO);
+      await stepForward(page, 5);
+      await showPane(page, "objects");
+      const objectId = await selectedObjectId(page);
+
+      const initialFieldWrite = page.locator(".machine-v2-change-row-button")
+        .filter({ hasText: "table field x added" }).first();
+      await expect(initialFieldWrite).toBeVisible();
+      await initialFieldWrite.click();
+      await expect(page.locator(".timeline-current")).toHaveText("Step 00005");
+      await showPane(page, "operation");
+      await expect(page.locator(".machine-v2-operation")).toContainText("selected · inspection");
+      await expect(page.locator(".machine-v2-opcode")).toHaveText("SETFIELD");
+      await expect(page.locator(".machine-v2-operation")).toContainText("nil → integer 42");
+      await expect(page.locator(".machine-inspection-status")).toContainText("Inspecting source line 1");
+
+      await showPane(page, "instructions");
+      await expect(page.locator(".disassembly-row.active-instruction")).toHaveAttribute("data-pc", "3");
+      await expect(page.locator(".disassembly-row[data-live=\"true\"]")).toHaveAttribute("data-pc", "6");
+
+      await showPane(page, "calls");
+      await expect(registerRow(page, 0)).toContainText("table");
+      await expect(registerRow(page, 1)).toContainText("table");
+      await expect(registerRow(page, 0)).toHaveClass(/machine-v2-register-object-highlighted/);
+      await expect(registerRow(page, 1)).toHaveClass(/machine-v2-register-object-highlighted/);
+      await showPane(page, "objects");
+      await expect(page.locator(".machine-v2-object-id")).toHaveText(objectId);
+      await expect(objectSection(page, "Typed contents")).toContainText("integer 100");
+      await expect(objectSection(page, "Frame references and aliases")).toContainText("R0 (a)");
+      await expect(objectSection(page, "Frame references and aliases")).toContainText("R1 (b)");
+      await expect(objectSection(page, "Selected-transition changes")).toContainText("nil → integer 42");
     });
 
     test("integer ADD takes the fast path while __add enters the fallback frame", async ({ page }) => {
@@ -567,6 +642,9 @@ for (const viewport of VIEWPORTS) {
       await expect(page.locator(".timeline-current")).toHaveText("Step 00004");
       await expect(page.locator(".disassembly-row.active-instruction")).toHaveAttribute("data-pc", "1");
       await expect(page.locator(".disassembly-row[data-live=\"true\"]")).toHaveAttribute("data-pc", "5");
+      await showPane(page, "editor");
+      await expect(page.locator(".machine-inspection-status")).toContainText("Inspecting source line 1");
+      await expect(page.locator(".editor-codemirror .cm-inspection-line")).toBeVisible();
       await showPane(page, "calls");
       await expect(page.locator(".machine-v2-frame-list")).toContainText("main");
       await expect(page.locator(".machine-v2-frame-list")).toContainText("PC 5");
@@ -576,6 +654,7 @@ for (const viewport of VIEWPORTS) {
 
       await banner.getByRole("button", { name: "Return to execution" }).click();
       await expect(banner).not.toContainText("Inspecting PC");
+      await expect(page.locator(".machine-inspection-status")).toHaveCount(0);
       await showPane(page, "instructions");
       await expect(page.locator(".disassembly-row.active-instruction")).toHaveAttribute("data-pc", "5");
       await expect(page.locator(".disassembly-row[data-pc=\"1\"]")).not.toHaveClass(/active-instruction/);
@@ -587,6 +666,7 @@ for (const viewport of VIEWPORTS) {
       await showPane(page, "operation");
       await expect(page.locator(".machine-v2-operation")).toContainText("selected · inspection");
       await expect(page.locator(".machine-v2-operation")).toContainText("Viewing a selected historical transition");
+      await expect(page.locator(".machine-inspection-status")).toContainText("Inspecting source line");
       await expect(page.locator(".timeline-current")).toHaveText("Step 00004");
       await page.locator(".machine-v2-operation").getByRole("button", { name: "Return to execution" }).click();
       await expect(page.locator(".machine-v2-operation")).toContainText("live");
@@ -691,6 +771,7 @@ for (const viewport of VIEWPORTS) {
       const objectId = await selectedObjectId(page);
 
       await showPane(page, "operation");
+      await page.locator(".machine-v2-operation").getByText("C implementation", { exact: true }).click();
       await page.locator(".machine-v2-operation").getByRole("button", { name: /C implementation/ }).click();
       await expect(page.locator(".reference-pane")).toBeVisible({ timeout: 20_000 });
       await expect(page.locator(".main-view-tabs [aria-selected=true]")).toHaveText("Reference");

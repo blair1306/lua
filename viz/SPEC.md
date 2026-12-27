@@ -584,7 +584,7 @@ The seven numbered foundation milestones below define the original curriculum an
    - Exercise interrupted replay, trace rollover, invalid edits, experiment isolation, reload without execution, offline use, unavailable storage, workspace export/import, clear and share-link privacy. Verify notes and bookmarks survive navigation and stale anchors are reported.
    - From a clean checkout, rebuild the source index, overlay, WASM and static site. Run unit, native, WASM and browser suites. Record bundle size, latency and checkpoint memory against §7.3, including a 10,000-instruction run and reverse seeks inside and outside the retained checkpoint window. Verify root Lua sources remain unchanged.
 
-### 8.1 Machine visualization extension (VIS-M6–VIS-M10)
+### 8.1 Machine visualization extension (VIS-M6–VIS-M12)
 
 These milestones add evidence-backed views to the Machine without replacing the foundation behavior above.
 
@@ -603,7 +603,18 @@ These milestones add evidence-backed views to the Machine without replacing the 
 10. **VIS-M10 — Comparative program experiments**
     - Let the learner prepare two program variants, make an explicit prediction, and explicitly Step or Run each variant in isolation.
     - Bind evidence to the originating action and derive outcomes only from that variant's captured runtime transitions. Compare completed runs; identify interrupted, failed, truncated or incomplete evidence as unavailable rather than as a result.
-    - Report the first supported divergence and the observed differences without implying that correlation proves causation beyond the captured evidence.
+     - Report the first supported divergence and the observed differences without implying that correlation proves causation beyond the captured evidence.
+11. **VIS-M11 — Machine clarity and viewport acceptance**
+    - Keep the current execution position, latest observed change, and follow-latest state distinguishable from historical inspection. Following latest must advance with runtime transitions; manual history selection must pause following until explicitly resumed.
+    - Make the editor, register window, object memory, operation summary, and instruction diagram usable at 1440 × 900, 1280 × 800, and 730 × 705 without horizontal page overflow or overlapping diagram labels. Narrow-screen entry must show the Lua editor while retaining visible execution controls.
+    - Put the opcode/source line, observed effect, and typed before → after change first in the operation summary. Keep operands, branch paths, causal history, and C implementation reachable as explicit details. Label evidence as unavailable rather than implying an unobserved result.
+    - Acceptance tests must exercise all three viewports, the latest-change follow/pause/resume behavior, and the `SETFIELD` → `GETFIELD` causality sequence. Visual review must record pane bounds and identify any remaining clipping or nested-scroll bottleneck; the 1280 × 800 register window must expose useful live rows without forcing page-level overflow.
+12. **VIS-M12 — Connected execution story**
+    - Connect one selected runtime transition across Lua source, decoded instruction, register window, object memory, and the observed change list using the transition's captured thread, frame, activation, prototype, PC, source line, and stable object identity.
+    - Distinguish the live execution cursor from selected historical inspection in every pane. Selecting evidence may navigate inspection but must not seek or mutate execution unless the learner explicitly chooses a seek action.
+    - Selecting a captured register or object change must focus the matching register/object and show its recorded before → after values. Selecting an instruction must reveal its source line and observed effects; static decode remains separately labeled as possible rather than observed.
+    - Missing, truncated, incompatible, or stale evidence must be shown as unavailable with provenance; never join evidence across mismatched activations, frames, threads, prototypes, or objects.
+    - Acceptance tests must follow the shared-table example from `b.x = 100` through its `SETFIELD` write, aliases in registers, the shared heap object, and the following `GETFIELD` read. Historical inspection must leave the live execution step unchanged; explicit seek and reverse must restore the expected value and selection links.
 
 ### 8.2 Independent Machine acceptance
 

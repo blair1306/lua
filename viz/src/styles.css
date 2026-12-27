@@ -771,7 +771,10 @@ button { cursor: pointer; }
 .editor-codemirror .cm-breakpoint-marker::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-top: 4px; background: #b91c1c; vertical-align: top; }
 .editor-codemirror .cm-breakpoint-indicator { display: block; width: 22px; height: 16px; }
 .editor-codemirror .cm-exec-active { background: var(--state-pc-bg); box-shadow: inset 2px 0 0 #b45309; }
+.editor-codemirror .cm-inspection-line { background: #e6eef9; box-shadow: inset 2px 0 0 #4169a1; }
+.editor-codemirror .cm-exec-active.cm-inspection-line { background: linear-gradient(90deg, #e6eef9 0 50%, var(--state-pc-bg) 50%); box-shadow: inset 2px 0 0 #4169a1, inset 4px 0 0 #b45309; }
 .editor-codemirror .cm-hover-line { background: #e8f0fe; }
+.machine-inspection-status { margin: 0; padding: 3px 8px; border-bottom: 1px solid #c6d4e7; background: #eef3fa; color: #334155; font: 10px/14px var(--mono, monospace); }
 .editor-codemirror .cm-activeLine { background: transparent; }
 .editor-codemirror .cm-activeLineGutter { background: #eaeae5; }
 .editor-codemirror .cm-selectionBackground { background: #dbe6f4 !important; }
