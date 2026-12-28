@@ -409,6 +409,7 @@ function App() {
   const [inspectorTab, setInspectorTab] = useState<ChangesTab>("changes");
   const [narrowWorkspaceTab, setNarrowWorkspaceTab] = useState<WorkspaceAreaKey>("editor");
   const [phoneOptionsRequested, setPhoneOptionsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(() => !window.matchMedia("(max-width: 600px)").matches);
   const [phoneViewport, setPhoneViewport] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches);
   useEffect(() => {
     const query = window.matchMedia("(max-width: 820px)");
@@ -2327,6 +2328,7 @@ function App() {
       setMessage(`Watch active for this run only · ${persisted.message}`);
     }
     setInspectorTab("watches");
+    setHistoryOpen(true);
   };
   const pinWatchTarget = (request: PinWatchRequest) => {
     const targetContext = {
@@ -3463,6 +3465,11 @@ function App() {
   </label>;
   const phoneTransport = phoneViewport && (workspaceMode === "machine" || workspaceMode === "guided" || workspaceMode === "workbench");
   const phoneOptionsOpen = phoneOptionsRequested && phoneTransport;
+  const toggleTheme = () => {
+    const next = machineTheme === "dark" ? "light" : "dark";
+    setMachineTheme(next);
+    try { window.localStorage.setItem(MACHINE_THEME_KEY, next); } catch { /* Optional preference. */ }
+  };
 
   return (
     <main className={`app-shell${workspaceMode === "machine" ? " machine-shell" : ""}`}
@@ -3523,18 +3530,22 @@ function App() {
             <option value="gc">Layout: GC Focus</option>
             {layoutPreset === "custom" && <option value="custom">Layout: Custom</option>}
           </select>}
-          <CommandPalette commands={[
+           <CommandPalette triggerLabel={phoneViewport ? "More" : "Commands"} commands={[
             { label: "Machine", description: "Edit Lua, step and replay execution", run: () => switchView("machine") },
             { label: "Explore", description: "Browse all investigation tools", run: () => switchView("explore") },
             ...exploreViews.map((view) => ({ label: view.label, description: view.description, run: () => switchView(view.mode) })),
-            { label: "Learn", description: "Map of Lua and guided chapters", run: () => switchView("guide") },
-          ]} />
-          {workspaceMode === "machine" && <button type="button" aria-pressed={machineTheme === "light"} title={machineTheme === "light" ? "Switch back to the dark theme" : "Switch to the light theme"} onClick={() => {
-            const next = machineTheme === "dark" ? "light" : "dark";
-            setMachineTheme(next);
-            try { window.localStorage.setItem(MACHINE_THEME_KEY, next); } catch { /* Optional preference. */ }
-          }}>Light theme</button>}
-          <button onClick={() => void shareWorkbench()} title="Copy a share link with source, chapter, and VM step">Share</button>
+             { label: "Learn", description: "Map of Lua and guided chapters", run: () => switchView("guide") },
+             ...(phoneViewport ? [
+               { label: "Share", description: "Copy a link with source, chapter, and VM step", run: () => void shareWorkbench() },
+               ...(workspaceMode === "machine" ? [{
+                 label: machineTheme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+                 description: "Change the Machine appearance",
+                 run: toggleTheme,
+               }] : []),
+             ] : []),
+           ]} />
+          {!phoneViewport && workspaceMode === "machine" && <button type="button" aria-pressed={machineTheme === "light"} onClick={toggleTheme}>Light theme</button>}
+          {!phoneViewport && <button onClick={() => void shareWorkbench()} title="Copy a share link with source, chapter, and VM step">Share</button>}
         </div>
       </header>
 
@@ -3611,7 +3622,13 @@ function App() {
           />}
           operation={machineOperation}
           objectMemory={machineObject}
-          bottom={<>{timeline}{machineBottom}</>}
+          bottom={<>
+            {timeline}
+            <button type="button" className="machine-history-toggle" aria-expanded={historyOpen} aria-controls="machine-history" onClick={() => setHistoryOpen((open) => !open)}>
+              {historyOpen ? "Hide history and inspectors" : "Show history and inspectors"}
+            </button>
+            <div id="machine-history" hidden={!historyOpen}>{machineBottom}</div>
+          </>}
         />
       ) : workspaceMode === "explore" ? <ExplorePane
         views={exploreViews.map((view) => ({ ...view, open: () => switchView(view.mode) }))}

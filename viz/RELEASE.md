@@ -102,6 +102,16 @@ This was a passing baseline before v1.0.0 versioning, license-asset, editor-timi
 - The redesigned Machine includes persistent dark/light themes and keyboard-resizable desktop panes, captured instruction effects and control-flow links, a contextual inspector, and searchable keyboard commands. Explore groups the compiler, memory, GC, and C reference tools; Learn includes the subsystem map and a full chapter index.
 - This preview uses the same distribution notices and preview gates as `review1`. The performance thresholds and v1.0.0 approval policy are unchanged.
 
+## Final review candidate
+
+- Scope: freeze the Machine, Explore and Learn features for v1.0.0. The last UX pass adds a collapsible Machine history panel and groups phone sharing and appearance controls under **More**.
+- Qualification: use a clean checkout of the tagged candidate. Preserve the browser results for all 14 chapters at both standard viewports; the phone smoke covers stepping, history, the More menu, and reuse of the local workspace. Retain the pinned CI build and notice asset as distribution evidence. Earlier review results are historical.
+- Emscripten provenance: GitHub Actions pins SDK `7.0.5` (emsdk release `0c579737e35d4ae5609d3984dbda51ac113f7dff`, Emscripten source tag commit `8a4769663e53a3b44b1da03809cb079b45e032a4`). The matching upstream license identifies MIT/NCSA alternatives, the Node.js path helper and the bundled musl libc. The shipped notice records these sources. Archive-level provenance for the exact generated artifact and owner review of the notice inventory are still open; local runs using Debian `emcc` are a separate toolchain.
+- Performance optimization and local performance reruns are deferred at the owner’s direction. The production requirements and automatic gate are unchanged. Preview diagnostics do not qualify a production build.
+- Owner review: on desktop and a real phone, step through table aliasing; open a changed object, rewind and explicitly restore a saved replay target; open a guided chapter; reopen offline after one successful online visit. Check both themes, and that a shared link asks before executing or replacing local work. Record acceptance against the exact candidate in this file.
+- Publication: after full production qualification and explicit owner sign-off, publish `lab-v1.0.0` through the Pages workflow. Smoke-test `/lua/`, including the absence of the preview badge, live WASM stepping, offline reopen and upgrading an existing preview tab. Publish the changelog and the verified Pages artifact with the GitHub release.
+- Rollback: rerun the deployment workflow for the previous known-good Pages tag to restore its artifact. Keep existing tags immutable. Verify the serving URL and service-worker update after rollback.
+
 ## Known Limitations
 
 - `generated/cSources.json.gz` is an exact lossless byte-pair-encoded source container, not gzip of the plain JSON object. Update `scripts/bundle-c-sources.mjs` and `src/engine/sourceBundle.ts` together; the decoder is part of the tested browser load path.

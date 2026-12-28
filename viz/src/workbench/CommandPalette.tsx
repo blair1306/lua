@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 type Command = { label: string; description: string; run: () => void };
 
-export function CommandPalette({ commands }: { commands: readonly Command[] }) {
+export function CommandPalette({ commands, triggerLabel = "Commands" }: { commands: readonly Command[]; triggerLabel?: string }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -37,7 +37,7 @@ export function CommandPalette({ commands }: { commands: readonly Command[] }) {
 
   return <>
     <button ref={triggerRef} type="button" onClick={open} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
-      Commands
+      {triggerLabel}
     </button>
     <dialog ref={dialogRef} className="command-palette" aria-labelledby="command-palette-title" onKeyDown={(event) => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;

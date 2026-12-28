@@ -27,10 +27,11 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (request.mode === "navigate") {
     event.respondWith(
-      caches.open(CACHE).then((cache) => fetch(request).then((response) => {
-        if (response.ok) void cache.put(new URL("./index.html", self.registration.scope), response.clone());
-        return response;
-      }).catch(() => cache.match(new URL("./index.html", self.registration.scope), { ignoreVary: true }))),
+      fetch(request).catch(async () => {
+        // The offline shell and its assets must come from the same installation.
+        const cache = await caches.open(CACHE);
+        return await cache.match(new URL("./index.html", self.registration.scope)) ?? Response.error();
+      }),
     );
     return;
   }
@@ -43,10 +44,6 @@ self.addEventListener("fetch", (event) => {
           void cache.put(request, copy);
         }
         return response;
-      }).catch(() => {
-        if (request.mode === "navigate")
-          return cache.match(new URL("./index.html", self.registration.scope), { ignoreVary: true });
-        throw new Error("Offline resource not cached");
       });
     })),
   );

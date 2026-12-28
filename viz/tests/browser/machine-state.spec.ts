@@ -281,6 +281,22 @@ test("comparative experiment correlates completed runtime outcomes for two expli
 test.describe("phone touch layout", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
+  test("phone history starts closed and the More menu can switch themes", async ({ page }) => {
+    await waitReady(page);
+    const history = page.getByRole("button", { name: "Show history and inspectors" });
+    await expect(history).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("tab", { name: "Changes" })).toBeHidden();
+    await history.tap();
+    await expect(page.getByRole("tab", { name: "Changes" })).toBeVisible();
+    await page.getByRole("button", { name: "Hide history and inspectors" }).tap();
+    await expect(page.getByRole("tab", { name: "Changes" })).toBeHidden();
+
+    await page.getByRole("button", { name: "More", exact: true }).tap();
+    await page.getByRole("button", { name: /^Switch to light theme/ }).tap();
+    await expect(page.locator(".machine-shell")).toHaveAttribute("data-machine-theme", "light");
+    await expect(page.getByRole("button", { name: "More", exact: true })).toBeFocused();
+  });
+
   test("phone tabs keep full labels, scroll horizontally and meet touch target size", async ({ page }) => {
     await waitReady(page);
     const tabs = page.getByRole("tablist", { name: "Workspace panes" });

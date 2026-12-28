@@ -1,6 +1,14 @@
 # Lua Internals Lab
 
-Browser-based Lua 5.5.1 source-reading and execution workbench. The app builds the repository's Lua C sources from a generated overlay; core source files are never edited.
+Lua Internals Lab is a browser workbench for developers who want to see how Lua 5.5.1 works under the hood. It runs this repository’s Lua sources in WebAssembly using an instrumented build overlay. The original C sources stay intact.
+
+**[Open the GitHub Pages preview](https://blair1306.github.io/lua/)** / [Release notes](CHANGELOG.md) / [Qualification record](RELEASE.md)
+
+1. Open **Machine** and press **Step**. Follow the highlighted source and bytecode, then inspect the registers and captured effects. The starter program demonstrates why changing `b.x` changes what `a.x` reads.
+2. Open **Explore** for compiler output, memory, garbage collection, or the original C implementation.
+3. Open **Learn** for the Map of Lua and all 14 guided chapters. Chapter 06 traces an addition through the VM.
+
+On phones, Step is in the bottom bar, execution settings are under **Options**, and sharing and appearance are under **More**. Open **Show history and inspectors** whenever you need Changes, Watches, Events, Console, or Raw memory.
 
 ## Requirements
 
@@ -10,7 +18,8 @@ Browser-based Lua 5.5.1 source-reading and execution workbench. The app builds t
 ## Run
 
 ```sh
-npm install
+cd viz
+npm ci
 npm run dev
 ```
 
@@ -42,7 +51,7 @@ make -C native test-native  # bridge against unmodified root sources
 
 ## Guided source workflow
 
-- The first visit opens the **Machine** on an editable Lua example, real disassembly and step controls without executing the program. **Guide** opens the Map of Lua, a layered architecture view of the five subsystems, source ownership, selectable connections, keyboard-accessible text equivalents, example route and chapter paths.
+- The first visit opens the **Machine** on an editable Lua example, real disassembly and step controls without executing the program. **Learn** opens the Map of Lua, a layered architecture view of the five subsystems, source ownership, selectable connections, keyboard-accessible text equivalents, example route and chapter paths.
 - Any chapter can be opened as a guided lesson. Reading stops move only the C source cursor; execution stops require verified worker evidence before advancing. Chapter 06 is the complete addition reference walkthrough.
 - All 14 chapters include multiple reviewed C passages with specific questions and explanations, plus an independent reading check with a fresh example, hidden hints and a worked answer. All 13 runnable independent examples are compiled and executed by `tests/check-examples.mjs`; the package-loading example is explicitly source-only. Predictions are preserved beside verified observations. Notes can be added, searched, edited, repaired, flagged when their source excerpt drifts, and deleted; bookmarks navigate back to source, and coverage inventory status (reviewed, pending, unresolved, excluded, runnable, source-only) is shown on the map.
 - Commentary expands inline below the exact C source line while preserving original text, numbering and copy behavior.

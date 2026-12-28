@@ -1,6 +1,6 @@
 # Lua Internals Lab — Release notes
 
-## 1.0.0 release candidate — 2026-12-27
+## 1.0.0 release candidate
 
 Proposed first stable release of the browser-based Lua 5.5.1 source-reading and execution workbench. This candidate is not yet published.
 
@@ -11,6 +11,7 @@ Proposed first stable release of the browser-based Lua 5.5.1 source-reading and 
 - Explore the original C implementation and a 14-chapter guided curriculum with runnable investigations.
 - Save work locally, export/import workspaces, and preview shared programs before explicitly compiling them.
 - Reopen the installed application offline after its first successful online visit in a secure context.
+- Use resizable desktop Machine panes or a phone layout with a compact bottom execution bar, short pane tabs, and collapsible history.
 
 ### Scope and limitations
 

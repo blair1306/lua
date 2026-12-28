@@ -215,7 +215,10 @@ SOFTWARE.
 LICENSING EVIDENCE LIMITATION
 
 The repository contains no Emscripten toolchain source snapshot. The
-deployment workflow pins Emscripten 7.0.5; the local qualification host has
+deployment workflow pins Emscripten 7.0.5:
+https://github.com/emscripten-core/emscripten/tree/8a4769663e53a3b44b1da03809cb079b45e032a4
+The emsdk release identifier for 7.0.5 is
+0c579737e35d4ae5609d3984dbda51ac113f7dff. The local qualification host has
 also used 7.0.5-git and Debian Emscripten 3.1.69. The upstream Emscripten
 license offers MIT and University of Illinois/NCSA alternatives and identifies
 Node.js and musl components separately; both component notices are included

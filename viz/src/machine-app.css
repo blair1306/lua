@@ -342,6 +342,20 @@
 .machine-v2-bottom .machine-v2-changes .machine-v2-tabpanel {
   max-height: none;
   overflow: auto; }
+.machine-history-toggle {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 0;
+  border-block: 1px solid var(--line);
+  background: var(--chrome);
+  color: var(--ink);
+  text-align: left;
+}
+.machine-history-toggle:focus-visible { outline-offset: -3px; }
+@media (pointer: coarse) {
+  .machine-history-toggle { min-height: 44px; }
+}
 .machine-v2-console-lines {
   display: flex;
   flex-direction: column;
