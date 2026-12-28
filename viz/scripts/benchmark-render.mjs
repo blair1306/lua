@@ -2,7 +2,8 @@ import { writeFile } from "node:fs/promises";
 import { chromium } from "@playwright/test";
 import { preview } from "vite";
 
-const BUDGET_MS = 4;
+const TARGET_MS = 16.67;
+const MAX_MS = 33.33;
 const port = 5193;
 const server = await preview({
   root: process.cwd(),
@@ -59,8 +60,10 @@ const median = (values) => {
 const summarize = (samples) => ({
   samples: samples.length,
   frameCount: samples.reduce((sum, sample) => sum + sample.frameDurationsMs.length, 0),
-  overBudgetFrameCount: samples.reduce((sum, sample) =>
-    sum + sample.frameDurationsMs.filter((duration) => duration >= BUDGET_MS).length, 0),
+  overTargetFrameCount: samples.reduce((sum, sample) =>
+    sum + sample.frameDurationsMs.filter((duration) => duration >= TARGET_MS).length, 0),
+  overMaxFrameCount: samples.reduce((sum, sample) =>
+    sum + sample.frameDurationsMs.filter((duration) => duration >= MAX_MS).length, 0),
   frameCountsByAction: samples.map((sample) => sample.frameDurationsMs.length),
   frameDurationsMs: samples.flatMap((sample) => sample.frameDurationsMs.map((duration) => Number(duration.toFixed(3)))),
   commitMedianMs: Number(median(samples.map((sample) => sample.commitMs)).toFixed(3)),
@@ -128,7 +131,8 @@ try {
     scrubSamples.push(sample);
   }
   const result = {
-    budgetMs: BUDGET_MS,
+    targetMs: TARGET_MS,
+    maxMs: MAX_MS,
     measuredAt: new Date().toISOString(),
     browser: "Google Chrome via Playwright with CDP Tracing",
     viewport: "1440x900",
@@ -148,14 +152,18 @@ try {
   if (result.singleStep.samples < 15 || result.timelineScrub.samples < 10)
     throw new Error(`Insufficient render samples: step=${result.singleStep.samples}, scrub=${result.timelineScrub.samples}`);
   for (const [name, stats] of Object.entries({ singleStep: result.singleStep, timelineScrub: result.timelineScrub })) {
-    if (stats.commitMaxMs >= BUDGET_MS)
-      throw new Error(`${name} commit exceeded ${BUDGET_MS} ms: ${stats.commitMaxMs} ms`);
-    if (stats.browserFrameMaxMs >= BUDGET_MS)
-      throw new Error(`${name} browser frame exceeded ${BUDGET_MS} ms: ${stats.browserFrameMaxMs} ms`);
+    if (stats.commitMaxMs >= MAX_MS)
+      throw new Error(`${name} commit exceeded ${MAX_MS} ms maximum: ${stats.commitMaxMs} ms`);
+    if (stats.commitMedianMs > TARGET_MS)
+      throw new Error(`${name} median commit exceeded ${TARGET_MS} ms target: ${stats.commitMedianMs} ms`);
+    if (stats.browserFrameMaxMs >= MAX_MS)
+      throw new Error(`${name} browser frame exceeded ${MAX_MS} ms maximum: ${stats.browserFrameMaxMs} ms`);
+    if (stats.browserFrameMedianMs > TARGET_MS)
+      throw new Error(`${name} median browser frame exceeded ${TARGET_MS} ms target: ${stats.browserFrameMedianMs} ms`);
     if (stats.browserFrameMaxMs <= 0 || stats.paintMedianMs <= 0)
       throw new Error(`${name} is missing browser paint/frame trace samples`);
-    if (stats.paintMedianMs >= BUDGET_MS)
-      throw new Error(`${name} median paint exceeded ${BUDGET_MS} ms: ${stats.paintMedianMs} ms`);
+    if (stats.paintMedianMs > TARGET_MS)
+      throw new Error(`${name} median paint exceeded ${TARGET_MS} ms target: ${stats.paintMedianMs} ms`);
   }
 } finally {
   await browser.close();

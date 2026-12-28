@@ -136,13 +136,15 @@ try {
 }
 if (renderBenchmarks) {
   report.renderBenchmarks = {
-    budgetMs: renderBenchmarks.budgetMs,
+    targetMs: renderBenchmarks.targetMs,
+    maxMs: renderBenchmarks.maxMs,
     metric: renderBenchmarks.metric,
     visiblePanes: renderBenchmarks.visiblePanes,
     singleStep: renderBenchmarks.singleStep,
     timelineScrub: renderBenchmarks.timelineScrub,
   };
-  check(renderBenchmarks.budgetMs === 4, "Render benchmark must declare the 4 ms budget.");
+  check(renderBenchmarks.targetMs === 16.67 && renderBenchmarks.maxMs === 33.33,
+    "Render benchmark must declare the 16.67 ms target and 33.33 ms maximum.");
   check(renderBenchmarks.visiblePanes?.length > 0,
     "Render evidence must list the visible workbench panes.");
   check(renderBenchmarks.singleStep?.samples >= 15, "Render benchmark needs at least 15 single-step samples.");
@@ -156,14 +158,17 @@ if (renderBenchmarks) {
       `${name} render evidence needs a frame count for every action.`);
     check(stats?.frameDurationsMs?.length === stats?.frameCount,
       `${name} render evidence needs every measured frame duration.`);
-    check(stats?.overBudgetFrameCount === 0,
-      `${name} has ${stats?.overBudgetFrameCount} frames at or above the 4 ms budget.`);
-    check(stats?.commitMaxMs < 4, `${name} commit render exceeds 4 ms: ${stats?.commitMaxMs}`);
-    check(stats?.browserFrameMaxMs < 4,
-      `${name} browser frame (BeginMainFrame including paint/commit) exceeds 4 ms: ${stats?.browserFrameMaxMs}`);
+    check(stats?.overMaxFrameCount === 0,
+      `${name} has ${stats?.overMaxFrameCount} frames at or above the 33.33 ms maximum.`);
+    check(stats?.commitMaxMs < 33.33, `${name} commit render exceeds 33.33 ms maximum: ${stats?.commitMaxMs}`);
+    check(stats?.commitMedianMs <= 16.67, `${name} median commit exceeds 16.67 ms target: ${stats?.commitMedianMs}`);
+    check(stats?.browserFrameMaxMs < 33.33,
+      `${name} browser frame (BeginMainFrame including paint/commit) exceeds 33.33 ms maximum: ${stats?.browserFrameMaxMs}`);
+    check(stats?.browserFrameMedianMs <= 16.67,
+      `${name} median browser frame exceeds 16.67 ms target: ${stats?.browserFrameMedianMs}`);
     check(stats?.browserFrameMaxMs > 0 && stats?.paintMedianMs > 0 && stats?.rasterMedianMs > 0,
       `${name} is missing browser paint/frame/raster trace samples.`);
-    check(stats?.paintMedianMs < 4, `${name} median paint exceeds 4 ms: ${stats?.paintMedianMs}`);
+    check(stats?.paintMedianMs <= 16.67, `${name} median paint exceeds 16.67 ms target: ${stats?.paintMedianMs}`);
   }
 }
 

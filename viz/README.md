@@ -42,7 +42,7 @@ See [release notes](CHANGELOG.md) and the [release qualification record](RELEASE
 npm test                    # unit tests, coverage inventory, native overlay smoke test
 npm run test:wasm           # build WASM and run bridge, chapter and independent-check examples
 npm run benchmark           # 10,000-step and reverse-replay benchmark
-npm run benchmark:render    # single-step and timeline-scrub render budget (<4 ms)
+npm run benchmark:render    # single-step and timeline-scrub render budget (60 FPS median target, 30 FPS maximum)
 npm run test:browser        # build and run Playwright acceptance journeys in installed Chrome
 npm run verify:release      # coverage, benchmark, source cleanliness and deployment inventory
 npm run release:check       # complete verification pipeline

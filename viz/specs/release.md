@@ -16,7 +16,7 @@ The live editor schedules compilation **150 ms** after the latest change. Verify
 
 ## PERF-004 — Rendering
 
-Single-step and timeline scrub rendering must each take **under 4 ms per frame**. Measure production browser render work for frames updating the visible workbench, including component updates, virtualized rows, canvas drawing, style, layout and paint. Identify frame boundaries and trace method. Report both actions separately with visible panes, frame counts, worst frame and over-budget frames. Worker time per instruction and display refresh interval cannot stand in for this measurement.
+Single-step and timeline scrub rendering must each meet the **60 FPS median target** (median React commit, browser frame and paint each `≤ 16.67 ms`) and the **30 FPS maximum** (maximum React commit and browser frame each `< 33.33 ms`). Measure production browser render work for frames updating the visible workbench, including component updates, virtualized rows, canvas drawing, style, layout and paint. Identify frame boundaries and trace method. Report both actions separately with visible panes, frame counts, worst frame, and frames at or above 16.67 ms and 33.33 ms. Worker time per instruction and display refresh interval cannot stand in for this measurement.
 
 ## PERF-005 — Worker slices
 

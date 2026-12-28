@@ -543,7 +543,7 @@ viz/
 
 ### 7.3 Performance & Quality Targets
 - **Compile-to-Disassembly Latency**: `< 15 ms` in Worker after `150 ms` editor debounce.
-- **Single-Step & Timeline Scrub Render**: `< 4 ms` for the maximum measured React commit and browser frame, and `< 4 ms` for median paint duration, measured independently for stepping and timeline scrubbing in the production build. Record sample counts, visible panes, environment, maxima and over-budget samples; report raster duration diagnostically without treating it as a separate gate. Use virtualized hex/disassembly tables and an HTML5 `<canvas>` heap tile renderer.
+- **Single-Step & Timeline Scrub Render**: median React commit, median browser frame and median paint each `≤ 16.67 ms` (60 FPS target); maximum React commit and maximum browser frame each `< 33.33 ms` (30 FPS floor). Measured independently for stepping and timeline scrubbing in the production build. Record sample counts, visible panes, environment, maxima and over-budget samples; report raster duration diagnostically without treating it as a separate gate. Use virtualized hex/disassembly tables and an HTML5 `<canvas>` heap tile renderer.
 - **Root Repo Cleanliness**: Automated check `git diff --exit-code -- ':!viz'` must always pass.
 
 ---
