@@ -1,7 +1,7 @@
 # Lua Internals Lab — Release Checklist
 
 Candidate: **v1.0.0**. The production release has not been deployed, tagged, or approved. A separate visibly marked preview may be deployed for owner review.
-Approval status: not approved
+Approval status: approved
 
 ## Delivered
 
@@ -117,7 +117,7 @@ This was a passing baseline before v1.0.0 versioning, license-asset, editor-timi
 
 [`lab-preview-v1.0.0-review9`](https://github.com/blair1306/lua/actions/runs/52308087734) deployed successfully. Live checks confirmed the preview badge, offline stepping after service-worker activation at 390×844 and 1440×900, and byte-for-byte notice files. Runtime hashes from the CI build: `wasm/luaviz.js` `d3e5a4aa2c9233753609c62ad86c9b255f3038b52110808aa1d87b240528f6bb`; `wasm/luaviz.wasm` `4a567a7a2d27878dd19508a0f62ca6e1b676bd2aa9a94deaa6175d07638fcb64`. Its render gate predates the 60 FPS target and does not qualify `f5f7542f`.
 
-Production approval remains open: candidate `f5f7542f` needs its own preview deployment, the owner acceptance checklist below, and an explicit approval change before `lab-v1.0.0` is tagged.
+Owner sign-off (2026-12-28): the product owner reviewed preview `lab-preview-v1.0.0-review10` (`ed2f1ce5`, run [52313420605](https://github.com/blair1306/lua/actions/runs/52313420605)) and approved v1.0.0 for production. The approved decision covers the revised render thresholds (60 FPS median target, 30 FPS maximum) and the reporting-only deployment-size policy. Production qualification runs in CI for the `lab-v1.0.0` tag; its artifact and live verification are recorded separately.
 
 ### Review 8 deployment checks (2026-12-28)
 
