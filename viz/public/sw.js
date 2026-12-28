@@ -25,6 +25,15 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (request.mode === "navigate") {
+    event.respondWith(
+      caches.open(CACHE).then((cache) => fetch(request).then((response) => {
+        if (response.ok) void cache.put(new URL("./index.html", self.registration.scope), response.clone());
+        return response;
+      }).catch(() => cache.match(new URL("./index.html", self.registration.scope), { ignoreVary: true }))),
+    );
+    return;
+  }
   event.respondWith(
     caches.open(CACHE).then((cache) => cache.match(request, { ignoreVary: true }).then((cached) => {
       if (cached) return cached;

@@ -380,6 +380,17 @@
   .machine-v2-bottom .machine-v2-changes { height: 148px; }
 }
 
+@media (max-width: 820px) {
+  .machine-v2-last-event {
+    flex: 1 1 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .shared-link-banner { flex-wrap: wrap; align-items: flex-start; }
+  .shared-link-banner span { flex: 1 1 100%; }
+  .shared-link-banner button { min-height: 30px; font-size: 10px; }
+}
+
 @media (pointer: coarse) and (max-width: 820px) {
   .toolbar button, .toolbar select, .speed-control, .main-view-tabs button, .explore-nav > summary {
     min-height: 36px;
