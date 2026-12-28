@@ -371,6 +371,138 @@ async function testWorkerMicroPosition() {
   }
 }
 
+async function testCheckpointReplayEvidence() {
+  const harness = await createWorkerHarness();
+  try {
+    await harness.request({ type: "INIT" }, (message) => message.type === "READY");
+    const requestState = async (message) => {
+      const state = await harness.requestState(message);
+      assert.equal(state.type, "STATE", state.message);
+      return state;
+    };
+    const source = "local total = 0\nfor i = 1, 800 do total = total + i end\nreturn total";
+    let state = await requestState({ type: "LOAD", code: source });
+    const generation = state.loadGeneration;
+    const byStep = new Map([[0, state]]);
+    for (let stepNumber = 1; stepNumber <= 800; stepNumber++) {
+      state = await requestState({ type: "STEP", direction: 1 });
+      if ([63, 64, 65, 192, 768, 800].includes(state.snapshot.step)) byStep.set(state.snapshot.step, state);
+      if (state.snapshot.step === 800) break;
+    }
+    for (const target of [0, 63, 64, 65]) {
+      const expected = byStep.get(target);
+      assert.ok(expected, `direct execution reached boundary ${target}`);
+      const replayed = await requestState({ type: "SEEK", step: target });
+      assert.equal(replayed.loadGeneration, generation);
+      assert.equal(replayed.snapshot.step, target);
+      assert.deepEqual(replayed.snapshot, expected.snapshot, `baseline/boundary ${target} snapshot matches direct execution`);
+      assert.deepEqual(replayed.blocks, expected.blocks, `baseline/boundary ${target} allocation identities match`);
+    }
+
+    // At this point 800 is well past the eight-checkpoint retention window:
+    // seeking 64 must replay from the baseline, while 768 uses retained history.
+    state = await requestState({ type: "SEEK", step: 800 });
+    for (const target of [64, 768, 800]) {
+      const replayed = await requestState({ type: "SEEK", step: target });
+      assert.equal(replayed.snapshot.step, target);
+      assert.deepEqual(replayed.snapshot, byStep.get(target)?.snapshot ?? state.snapshot,
+        `seek to ${target} reproduces a direct snapshot`);
+    }
+
+    // Explicit GC operations at one VM step form separate replay coordinates.
+    const preGc = await requestState({ type: "SEEK", step: 64 });
+    const beforeGc = await requestState({ type: "GC_STEP", direction: 1 });
+    const afterGc = await requestState({ type: "GC_STEP", direction: 1 });
+    assert.equal(beforeGc.snapshot.step, 64);
+    assert.equal(afterGc.snapshot.step, 64, "GC actions do not advance the VM step");
+    const replayGc = await requestState({ type: "GC_STEP", direction: -1 });
+    assert.deepEqual(replayGc.snapshot, beforeGc.snapshot, "first same-step GC action replays identically");
+    assert.deepEqual(replayGc.blocks.filter((block) => block.freed === 0).map((block) => block.id),
+      beforeGc.blocks.filter((block) => block.freed === 0).map((block) => block.id),
+      "first same-step GC action preserves live allocation identities");
+    const replaySecondGc = await requestState({ type: "GC_STEP", direction: -1 });
+    assert.deepEqual(replaySecondGc.snapshot, preGc.snapshot, "reversing the second same-step GC restores pre-GC state");
+    const branchedGc = await requestState({ type: "GC_STEP", direction: 1 });
+    assert.deepEqual(branchedGc.snapshot, beforeGc.snapshot, "GC can be replayed after reversing at the same VM step");
+    assert.deepEqual(branchedGc.blocks.filter((block) => block.freed === 0).map((block) => block.id),
+      beforeGc.blocks.filter((block) => block.freed === 0).map((block) => block.id),
+      "replayed GC retains the same live allocation identities");
+  } finally {
+    await harness.cleanup();
+  }
+}
+
+async function testProtoTransferLifecycle() {
+  const harness = await createWorkerHarness();
+  try {
+    await harness.request({ type: "INIT" }, (message) => message.type === "READY");
+    const loaded = await harness.requestState({ type: "LOAD", code: "local value = 42\nreturn value" });
+    assert.equal(loaded.type, "STATE", loaded.message);
+    assert.ok(Array.isArray(loaded.proto) && loaded.proto.length > 0, "successful LOAD sends its prototype tree");
+    const stepped = await harness.requestState({ type: "STEP", direction: 1 });
+    assert.equal(stepped.type, "STATE", stepped.message);
+    assert.equal(Object.hasOwn(stepped, "proto"), false, "later STATE messages omit the unchanged prototype tree");
+    const failed = await harness.request({ type: "LOAD", code: "local =" },
+      (message) => message.type === "COMPILE_ERROR");
+    assert.equal(failed.type, "COMPILE_ERROR", "invalid source reports a compile error without replacing stale disassembly");
+    const reloaded = await harness.requestState({ type: "LOAD", code: "return 7" });
+    assert.equal(reloaded.type, "STATE", reloaded.message);
+    assert.ok(Array.isArray(reloaded.proto) && reloaded.proto.length > 0,
+      "the next successful LOAD sends its new prototype tree after a compile error");
+  } finally {
+    await harness.cleanup();
+  }
+}
+
+async function testReplayInterruptionAndDivergence() {
+  const harness = await createWorkerHarness();
+  try {
+    await harness.request({ type: "INIT" }, (message) => message.type === "READY");
+    const code = "local total = 0\nfor i = 1, 100000 do total = total + i end\nreturn total";
+    let state = await harness.requestState({ type: "LOAD", code });
+    assert.equal(state.type, "STATE", state.message);
+    const generation = state.loadGeneration;
+    const target = await harness.requestState({ type: "SEEK", step: 1000 });
+    assert.equal(target.type, "STATE", target.message);
+    assert.equal(target.snapshot.step, 1000);
+    const targetSnapshot = target.snapshot;
+    const targetLiveIds = target.blocks.filter((block) => block.freed === 0).map((block) => block.id);
+
+    // SEEK yields during long replays. A newer SEEK advances executionGeneration,
+    // invalidating the old replay; only the replacement request may publish state.
+    harness.send({ type: "SEEK", step: 100000, loadGeneration: generation });
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+    state = await harness.requestState({ type: "SEEK", step: 1000 });
+    assert.equal(state.type, "STATE", state.message);
+    assert.equal(state.snapshot.status, targetSnapshot.status, "replacement seek reports the exact VM status");
+    assert.deepEqual(state.snapshot, targetSnapshot, "replacement seek reaches the original exact target");
+    assert.deepEqual(state.blocks.filter((block) => block.freed === 0).map((block) => block.id), targetLiveIds,
+      "replacement seek restores the same live allocation identities");
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+    assert.ok(!harness.pending().some((message) => message.type === "STATE" && message.snapshot?.step === 100000),
+      "interrupted seek never publishes a stale target state");
+
+    // Use a short real WASM program for deterministic terminal divergence: the
+    // step-once origin is beyond completion, so the worker returns diverged.
+    state = await harness.requestState({ type: "LOAD", code: "local x = 1\nreturn x" });
+    assert.equal(state.type, "STATE", state.message);
+    const shortGeneration = state.loadGeneration;
+    const divergenceId = 8102;
+    const diverged = await harness.request({
+      type: "RUN_TO_STOP", requestId: divergenceId, stopId: "past-end", maxSteps: 1,
+      stop: { kind: "step-once", fromStep: 10000 }, loadGeneration: shortGeneration,
+    }, (message) => message.type === "STOP_RESULT" && message.requestId === divergenceId);
+    assert.equal(diverged.outcome, "diverged");
+    assert.equal(diverged.snapshot.status, 0, "divergence reports the actual completed VM status");
+    assert.ok(diverged.snapshot.step < 10000, "divergence reports the terminal step before the requested origin");
+    assert.equal(diverged.loadGeneration, shortGeneration);
+    state = await harness.requestState({ type: "SEEK", step: 1 });
+    assert.equal(state.snapshot.step, 1, "seek retry after divergence reaches the requested step");
+  } finally {
+    await harness.cleanup();
+  }
+}
+
 async function testWorkerRuntime() {
   const harness = await createWorkerHarness();
   try {
@@ -870,6 +1002,9 @@ async function testWorkerQueryQueueBound() {
 await testDirectTransitions();
 await testAddressReuseIdentity();
 await testWorkerMicroPosition();
+await testCheckpointReplayEvidence();
+await testProtoTransferLifecycle();
+await testReplayInterruptionAndDivergence();
 await testWorkerRuntime();
 await testWorkerQueuedQueries();
 await testWorkerRequestIdentity();

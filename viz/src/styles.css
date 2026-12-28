@@ -43,6 +43,7 @@ button { cursor: pointer; }
 .brand-mark { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid #92928b; background: #e9e9e3; font: bold 15px var(--mono); }
 .brand strong { font-size: 13px; font-weight: 650; }
 .version { font: 10px var(--mono); color: var(--muted); padding-left: 4px; }
+.release-stage-badge { padding: 2px 4px; border: 1px solid #b45309; background: #fff3bf; color: #78350f; font: 9px var(--mono); letter-spacing: .03em; }
 .toolbar-controls { gap: 5px; }
 .toolbar button, .toolbar select, .chapter-nav button { height: 27px; padding: 0 9px; border: 1px solid var(--line); background: #fff; border-radius: 2px; font-size: 11px; }
 .toolbar button:hover, .chapter-nav button:not(:disabled):hover { background: #f0f1f3; border-color: #9da2aa; }

@@ -47,6 +47,7 @@ const collect = async (action) => {
   return {
     commitMs: commits.length ? Math.max(...commits) : 0,
     frameMs: frames.length ? Math.max(...frames) : 0,
+    frameDurationsMs: frames,
     paintMs: paints.reduce((sum, value) => sum + value, 0),
     rasterMs: rasters.reduce((sum, value) => sum + value, 0),
   };
@@ -57,6 +58,11 @@ const median = (values) => {
 };
 const summarize = (samples) => ({
   samples: samples.length,
+  frameCount: samples.reduce((sum, sample) => sum + sample.frameDurationsMs.length, 0),
+  overBudgetFrameCount: samples.reduce((sum, sample) =>
+    sum + sample.frameDurationsMs.filter((duration) => duration >= BUDGET_MS).length, 0),
+  frameCountsByAction: samples.map((sample) => sample.frameDurationsMs.length),
+  frameDurationsMs: samples.flatMap((sample) => sample.frameDurationsMs.map((duration) => Number(duration.toFixed(3)))),
   commitMedianMs: Number(median(samples.map((sample) => sample.commitMs)).toFixed(3)),
   commitMaxMs: Number(Math.max(0, ...samples.map((sample) => sample.commitMs)).toFixed(3)),
   browserFrameMedianMs: Number(median(samples.map((sample) => sample.frameMs)).toFixed(3)),
@@ -82,6 +88,17 @@ try {
       return value !== previous && value >= 0;
     }, before, { timeout: 10_000 });
   }
+  const visiblePanes = await page.locator(".pane").evaluateAll((elements) => elements.flatMap((element) => {
+    const bounds = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    if (style.display === "none" || style.visibility === "hidden" || bounds.width === 0 || bounds.height === 0)
+      return [];
+    return [{
+      label: element.getAttribute("aria-label") ?? element.className,
+      width: Math.round(bounds.width),
+      height: Math.round(bounds.height),
+    }];
+  }));
   const stepSamples = [];
   for (let index = 0; index < 20; index++) {
     const sample = await collect(async () => {
@@ -122,6 +139,7 @@ try {
       paintMs: "Sum of Paint trace event durations for the action",
       rasterMs: "Sum of RasterTask trace event durations for the action",
     },
+    visiblePanes,
     singleStep: summarize(stepSamples.filter((sample) => sample.commitMs > 0)),
     timelineScrub: summarize(scrubSamples.filter((sample) => sample.commitMs > 0)),
   };

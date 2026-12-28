@@ -10,8 +10,8 @@ const check = (condition, message) => {
 };
 
 try {
-  const rootDiff = execFileSync("git", ["-C", "..", "diff", "HEAD", "--name-only", "--", ":!viz"], { encoding: "utf8" }).trim();
-  const outsideViz = execFileSync("git", ["-C", "..", "status", "--porcelain", "--untracked-files=all", "--", ":!viz"], { encoding: "utf8" }).trim();
+  const rootDiff = execFileSync("git", ["-C", "..", "diff", "HEAD", "--name-only", "--", ":!viz", ":!.github/workflows/lua-internals-lab-pages.yml"], { encoding: "utf8" }).trim();
+  const outsideViz = execFileSync("git", ["-C", "..", "status", "--porcelain", "--untracked-files=all", "--", ":!viz", ":!.github/workflows/lua-internals-lab-pages.yml"], { encoding: "utf8" }).trim();
   report.rootDiff = rootDiff || "(empty)";
   check(rootDiff === "", `Root Lua repository has tracked modifications: ${rootDiff}`);
   check(outsideViz === "", `Untracked or modified files exist outside viz/: ${outsideViz}`);
@@ -139,16 +139,26 @@ if (renderBenchmarks) {
   report.renderBenchmarks = {
     budgetMs: renderBenchmarks.budgetMs,
     metric: renderBenchmarks.metric,
+    visiblePanes: renderBenchmarks.visiblePanes,
     singleStep: renderBenchmarks.singleStep,
     timelineScrub: renderBenchmarks.timelineScrub,
   };
   check(renderBenchmarks.budgetMs === 4, "Render benchmark must declare the 4 ms budget.");
+  check(renderBenchmarks.visiblePanes?.length > 0,
+    "Render evidence must list the visible workbench panes.");
   check(renderBenchmarks.singleStep?.samples >= 15, "Render benchmark needs at least 15 single-step samples.");
   check(renderBenchmarks.timelineScrub?.samples >= 10, "Render benchmark needs at least 10 timeline-scrub samples.");
   for (const [name, stats] of Object.entries({
     singleStep: renderBenchmarks.singleStep,
     timelineScrub: renderBenchmarks.timelineScrub,
   })) {
+    check(stats?.frameCount >= stats?.samples, `${name} render evidence needs per-action frame counts.`);
+    check(stats?.frameCountsByAction?.length === stats?.samples,
+      `${name} render evidence needs a frame count for every action.`);
+    check(stats?.frameDurationsMs?.length === stats?.frameCount,
+      `${name} render evidence needs every measured frame duration.`);
+    check(stats?.overBudgetFrameCount === 0,
+      `${name} has ${stats?.overBudgetFrameCount} frames at or above the 4 ms budget.`);
     check(stats?.commitMaxMs < 4, `${name} commit render exceeds 4 ms: ${stats?.commitMaxMs}`);
     check(stats?.browserFrameMaxMs < 4,
       `${name} browser frame (BeginMainFrame including paint/commit) exceeds 4 ms: ${stats?.browserFrameMaxMs}`);

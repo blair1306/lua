@@ -8,6 +8,8 @@ test("production deployment serves Lua and runtime third-party notices", async (
   expect(notices).toContain("Lua 5.5.1");
   expect(notices).toContain("Lua.org, PUC-Rio");
   expect(notices).toContain("Emscripten-generated JavaScript glue");
+  expect(notices).toContain("Node.js source portions included by Emscripten");
+  expect(notices).toContain("musl libc included by Emscripten");
   expect(notices).toContain("@codemirror/state");
   expect(notices).toContain("Copyright (c) Facebook, Inc.");
 });

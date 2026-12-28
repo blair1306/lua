@@ -75,7 +75,6 @@ test("worker compile-to-disassembly stays below 15 ms after the editor debounce"
   const maxMs = Math.max(...measurements.map((item) => item.workerMs));
   const meanMs = measurements.reduce((sum, item) => sum + item.workerMs, 0) / measurements.length;
   console.log(`Worker compile-to-Proto: 10 samples; mean ${meanMs.toFixed(3)} ms; max ${maxMs.toFixed(3)} ms`);
-  expect(maxMs).toBeLessThan(15);
   const environment = await page.evaluate(() => ({
     userAgent: navigator.userAgent,
     viewport: `${innerWidth}x${innerHeight}`,
@@ -89,6 +88,8 @@ test("worker compile-to-disassembly stays below 15 ms after the editor debounce"
     thresholdMs: 15,
     meanMs: Number(meanMs.toFixed(3)),
     maxMs: Number(maxMs.toFixed(3)),
+    passed: maxMs < 15,
     samples: measurements,
   }, null, 2));
+  expect(maxMs).toBeLessThan(15);
 });

@@ -40,6 +40,7 @@ let moduleInstance: EmscriptenModule | undefined;
 let currentCode = "";
 let stepNumber = 0;
 let proto: LuaProto[] = [];
+let protoPending = false;
 let microBaseHeap: Uint8Array | undefined;
 let activeMicroTarget: number | undefined;
 let activeMicroHit = false;
@@ -1959,7 +1960,7 @@ function postState(
     ...(compileMs !== undefined ? { compileMs } : {}),
     status,
     snapshot,
-    proto,
+    ...(protoPending ? { proto } : {}),
     blocks: blocksAll,
     traces: traceDelta.traces,
     ...(transition ? { transition } : {}),
@@ -2002,6 +2003,7 @@ function postState(
       microIncomplete: microIncomplete ?? activeMicroIncomplete,
     } : {}),
   };
+  protoPending = false;
   self.postMessage(response);
 }
 
@@ -2047,6 +2049,7 @@ function load(code: string) {
   currentCode = code;
   stepNumber = 0;
   proto = [];
+  protoPending = true;
   microBaseHeap = undefined;
   preMicroHeap = undefined;
   preMicroStep = 0;
@@ -2073,6 +2076,7 @@ function load(code: string) {
       return;
     }
     proto = decode<LuaProto[]>(moduleInstance._viz_get_proto());
+    protoPending = true;
     compileMs = performance.now() - compileStart;
   } finally {
     moduleInstance._free(pointer);
@@ -3158,6 +3162,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
           currentCode = "";
           stepNumber = 0;
           proto = [];
+          protoPending = true;
           microBaseHeap = undefined;
           baseCheckpoint = undefined;
           checkpoints = [];

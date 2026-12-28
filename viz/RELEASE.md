@@ -1,6 +1,7 @@
 # Lua Internals Lab — Release Checklist
 
-Candidate: **v1.0.0**. This is release preparation only; the candidate has not been deployed, tagged, or approved for publication.
+Candidate: **v1.0.0**. The production release has not been deployed, tagged, or approved. A separate visibly marked preview may be deployed for owner review.
+Approval status: not approved
 
 ## Delivered
 
@@ -77,8 +78,24 @@ This was a passing baseline before v1.0.0 versioning, license-asset, editor-timi
   - Render benchmark (1440×900, Chrome trace): single-step 20 samples, React commit median/max 2.1/2.5 ms, frame median/max 2.178/2.447 ms, paint median/max 2.246/3.835 ms, raster median/max 1.079/5.510 ms. Timeline scrub 17 samples, commit median/max 1.5/2.6 ms, frame median/max 1.799/1.995 ms, paint median/max 1.429/2.159 ms, raster median/max 0.513/0.807 ms. The report records action sample counts and aggregates; a per-frame visible-pane inventory and explicit over-budget-frame count remain to be added for full PERF-004 evidence.
   - Deployment inventory: 10 files; **649,984 bytes / 634.8 KiB** using the release accounting convention (gzip level 9 for uncompressed files; shipped `.gz` source asset counted once at shipped bytes; divisor 1,024). `npm audit`: 0 vulnerabilities; release verifier passed; root Lua diff and outside-`viz` status empty.
 - Release environment: macOS 27.3.1 (arm64, Apple M2), Node.js v24.16.0, npm 11.13.0, Google Chrome 159.0.8154.113, Emscripten 7.0.5-git selected from host. `npm ci` and the full gate passed in a clean detached worktree at `9ca8496f`; REL-011 local clean-qualification is closed for this candidate.
-- **Decision: not approved.** Remaining qualification gaps are substantive: no joined 85-opcode definition/mode/disassembly/handler/effect evidence; no direct-vs-replayed equivalence matrix across baseline/retained/evicted checkpoints and all required replay edge cases; Chapter 06 still needs a real-WASM negative control; and several REL-001/002/005/007/008/009 evidence claims need explicit input/event/identity details. The render evidence should add a visible-pane inventory, per-action frame counts and over-budget-frame counts. No project deployment host or credentials are configured, exact Emscripten generated-runtime license provenance remains ambiguous, and unfamiliar-human launch acceptance is outstanding.
-- Before approval: close every cited evidence gap, resolve or explicitly accept the generated-runtime license provenance, obtain the production host/credentials and run HTTPS/offline-update/rollback smoke tests, and obtain human acceptance. Do not deploy, tag, or publish as part of this preparation.
+- **Decision: not approved.** New local evidence now joins all 85 opcode rows to explicit guide entries and records the `OP_TFORLOOP` header/handler discrepancy; it adds replay equivalence across baseline/checkpoint boundaries, same-step GC actions, replay supersession and divergence, plus a genuine-WASM Chapter 06 metamethod negative control. The shipped notice includes Emscripten’s two license texts and the Node.js/musl notices identified by upstream. Broader helper-level opcode semantic review, all replay interruption semantics, other REL evidence gaps, target-machine performance qualification, exact generated-output provenance, and owner acceptance of the license inventory remain unresolved. Human product acceptance is outstanding.
+- Before v1.0.0 approval: close every cited evidence gap, resolve or explicitly accept the generated-runtime license provenance, complete performance qualification, and obtain human acceptance. A `lab-preview-*` deployment is separate from and does not satisfy those release gates.
+
+## Latest local qualification attempt (2026-12-28)
+
+- Working tree is based on `6338d6f7` and includes uncommitted GitHub Pages preparation. The application still has no release approval; `lab-preview-*` tags deploy a visibly marked review build after functional checks and a non-blocking compile diagnostic, while `lab-v*` tags require full qualification and `Approval status: approved`.
+- Environment: Debian 13 arm64, mixed Cortex-A55/A76 host; Node.js 26.15.1, npm 11.21.3, Chrome 159.0.8154.112, Emscripten 3.1.69. This differs from the earlier Apple M2 / Emscripten 7.0.5-git qualification environment.
+- `npm ci`: passed; 172 packages audited, zero reported vulnerabilities.
+- `npm run test:wasm`: passed (WASM bridge, runtime transitions including replay equivalence/interruption/divergence, 14 chapters including the Chapter 06 fallback negative control, 49 runnable investigations, and 13 runnable independent checks).
+- `npm test`: passed (41 files / 234 tests, coverage inventory, native overlay smoke).
+- `make -C native test-native`: passed against original Lua sources.
+- Production builds passed both with the default root base and with `PAGES_BASE_PATH=/lua/`; `npm run verify:pages` confirmed all 11 deployed assets and service-worker precache paths. A local `/lua/`-mounted Chrome smoke test confirmed the PREVIEW badge, successful WASM execution, no page or request errors, and service-worker scope `/lua/`.
+- Preview functional qualification: `npm run test:wasm`, `npm test` (41 files / 234 tests), and `make -C native test-native` all passed. The updated third-party-notice browser test passed.
+- Full browser suite: **88 passed, 1 failed**. The only failure was the compile-to-disassembly performance assertion; 10 samples measured mean **9.570 ms**, max **40.600 ms**, against the unchanged 15 ms maximum. All 88 other browser journeys passed.
+- A targeted compile run earlier measured mean **8.840 ms**, max **29.800 ms**; both measurements remain failures against the unchanged threshold.
+- `npm run benchmark:render`: failed. With the prototype-transfer optimization and expanded frame evidence, single-step commit max / browser-frame max / median paint were **11.900 / 15.496 / 15.895 ms**, with 43/142 measured frames at or above 4 ms; timeline-scrub values were **12.300 / 18.624 / 16.202 ms**, with 40/82 frames at or above 4 ms.
+- `npm run verify:release` is not qualified: compile and render evidence fail their unchanged thresholds. Do not reinterpret these measurements as passes; qualify on the intended release class or optimize and remeasure.
+- No Pages deployment has occurred. Public repository metadata now reports `has_pages: true`, but the Pages site endpoint and `https://blair1306.github.io/lua/` still return not-found responses; the tag-triggered workflow has not yet been pushed or run. The expected project URL is `https://blair1306.github.io/lua/`.
 
 ## Known Limitations
 

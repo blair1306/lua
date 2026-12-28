@@ -1416,8 +1416,10 @@ function App() {
         if (response.object !== undefined) setSelectedObject(response.object ?? undefined);
         if (followExecutionRef.current && response.snapshot.event.proto)
           setSelectedProtoAddress(response.snapshot.event.proto);
-        setProto(response.proto);
-        protoRef.current = response.proto;
+        if (response.proto) {
+          setProto(response.proto);
+          protoRef.current = response.proto;
+        }
         setAllocationLedger(response.blocks);
         setBlocks(response.blocks.filter((block) => block.freed === 0));
         setMemorySize(response.memorySize ?? memorySize);
@@ -3287,7 +3289,9 @@ function App() {
   return (
     <main className="app-shell">
       <header className="toolbar">
-        <div className="brand"><span className="brand-mark">L</span><strong>Lua 5.5.1</strong><span className="version">VM</span></div>
+        <div className="brand"><span className="brand-mark">L</span><strong>Lua 5.5.1</strong><span className="version">VM</span>
+          {import.meta.env.VITE_LAB_STAGE === "preview" && <span className="release-stage-badge" title="Release qualification and owner acceptance are still in progress">PREVIEW</span>}
+        </div>
         {(workspaceMode === "map" || workspaceMode === "guided") && <label className="select-label workspace-select">Guide
           <select value={chapterIndex} disabled={Boolean(sharedLinkPreview)} onChange={(event) => changeChapter(Number(event.target.value))}>
             <option value={-1}>Map of Lua</option>

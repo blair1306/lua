@@ -37,6 +37,7 @@ function offlineServiceWorker(): Plugin {
 }
 
 export default defineConfig({
+  base: process.env.PAGES_BASE_PATH ?? "/",
   plugins: [react(), offlineServiceWorker()],
   worker: { format: "es" },
   build: {

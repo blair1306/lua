@@ -112,7 +112,8 @@ type StateResponse = {
   compileMs?: number;
   status: number;
   snapshot: LuaSnapshot;
-  proto: LuaProto[];
+  /** Sent with the first STATE after a program load; omitted on later states. */
+  proto?: LuaProto[];
   blocks: LuaBlock[];
   traces: LuaTrace[];
   transition?: LuaTransition;

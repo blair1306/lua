@@ -85,8 +85,12 @@ export function VirtualDisassembly({
 
   const firstIndex = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const lastIndex = Math.min(rows.length - 1, Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN);
-  const visible = useMemo(() => rows.map((row, index) => ({ row, index })).slice(firstIndex, lastIndex + 1), [rows, firstIndex, lastIndex]);
+  const visible = useMemo(() => rows.slice(firstIndex, lastIndex + 1).map((row, offset) => ({
+    row,
+    index: firstIndex + offset,
+  })), [rows, firstIndex, lastIndex]);
   const indexByPc = useMemo(() => new Map(rows.map((row, index) => [row.pc, index])), [rows]);
+  const breakpointSet = useMemo(() => new Set(breakpoints), [breakpoints]);
 
   const onScroll = () => {
     const element = scrollerRef.current;
@@ -122,7 +126,7 @@ export function VirtualDisassembly({
       </svg>
       {visible.map(({ row, index }) => {
         const bpKey = `${protoAddress}:${row.pc}`;
-        const hasBreakpoint = breakpoints.includes(bpKey);
+        const hasBreakpoint = breakpointSet.has(bpKey);
         return <div key={row.pc}
           className={`disassembly-row disassembly-virtual-row ${row.pc === activePc ? "active-instruction" : ""} ${livePc !== undefined && row.pc === livePc ? "live-instruction" : ""} ${hoveredLine !== null && hoveredLine !== undefined && row.line === hoveredLine ? "disassembly-source-hover" : ""}`}
           data-pc={row.pc}

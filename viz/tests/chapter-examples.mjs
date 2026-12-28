@@ -69,4 +69,47 @@ for (const [index, chapter] of chapters.entries()) {
   }
 }
 
+// Negative control: a table __add fallback returns the same integer result as
+// the reference lesson, but must not satisfy its ADD-fast-path contract.
+const wrongPath = `local mt = { __add = function(left, right) return 30 end }
+local a = setmetatable({}, mt)
+local b = setmetatable({}, mt)
+return a + b`;
+const wrongPathBytes = new TextEncoder().encode(wrongPath);
+const wrongPathPointer = module._malloc(wrongPathBytes.length + 1);
+module.stringToUTF8(wrongPath, wrongPathPointer, wrongPathBytes.length + 1);
+assert.equal(module._viz_load(wrongPathPointer, wrongPathBytes.length), 0,
+  "Chapter 06 negative-control fixture compiles in genuine WASM");
+module._free(wrongPathPointer);
+let wrongPathStatus = 1;
+let wrongPathSteps = 0;
+while (wrongPathStatus === 1 && wrongPathSteps++ < 10_000)
+  wrongPathStatus = module._viz_step();
+assert.equal(wrongPathStatus, 0, "Chapter 06 negative-control fixture completes");
+const wrongPathSnapshot = JSON.parse(module.UTF8ToString(module._viz_get_snapshot()));
+const wrongPathResults = wrongPathSnapshot.stack.filter((slot) =>
+  slot.slot >= wrongPathSnapshot.result.startSlot &&
+  slot.slot < wrongPathSnapshot.result.startSlot + wrongPathSnapshot.result.count);
+assert.equal(wrongPathSnapshot.result.count, 1, "negative control returns one result");
+const wrongPathResult = wrongPathResults[0];
+assert.equal(wrongPathResult?.tag, "integer", "fallback returns the same integer-typed result");
+assert.equal(wrongPathResult?.value, 30, "fallback returns the same value as the reference lesson");
+const wrongPathTrace = JSON.parse(module.UTF8ToString(module._viz_get_trace()));
+const fetches = wrongPathTrace.filter((event) => event.category === "vm" && event.name === "fetch");
+// Lua 5.5.1 opcode IDs: ADD=34, MMBIN=46. VM fetch arg1 is the Proto PC.
+const addFetchIndex = fetches.findIndex((event) => event.arg0 === 34);
+assert.ok(addFetchIndex >= 0, "negative control executes OP_ADD");
+const addFetch = fetches[addFetchIndex];
+const fallbackFetch = fetches[addFetchIndex + 1];
+assert.equal(fallbackFetch?.arg0, 46, "OP_ADD falls through and fetches the following OP_MMBIN");
+assert.equal(fallbackFetch.arg1, addFetch.arg1 + 1, "MMBIN is fetched at the instruction immediately after ADD");
+assert.ok(wrongPathTrace.some((event) =>
+  event.category === "metamethod" && event.name === "binary-fallback"),
+"the fetched MMBIN invokes the binary metamethod fallback");
+const chapter06FastPathContract = fetches.some((event, index) =>
+  event.arg0 === 34 && fetches[index + 1]?.arg0 !== 46 &&
+  fetches[index + 1]?.arg1 === event.arg1 + 2);
+assert.equal(chapter06FastPathContract, false,
+  "typed Chapter 06 fast-path contract rejects the observed MMBIN fallback path");
+
 console.log(`WASM chapter examples passed: ${chapters.length} guided Lua examples compiled, executed, and returned expected values.`);

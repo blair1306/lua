@@ -96,4 +96,12 @@ From a clean checkout with a fresh dependency install rebuild all generated mate
 
 ## REL-012 — Upstream cleanliness
 
-Require `git diff --exit-code -- ':!viz'` from the repository root, plus verification of staged changes and unexpected new files outside `viz/` before and after qualification. Root Lua sources, headers and build inputs must match the target revision. Missing Git metadata leaves this gate unverified. Report the final decision with all unresolved items; publication, tagging and signing are separate actions.
+Require `git diff --exit-code -- ':!viz' ':!.github/workflows/lua-internals-lab-pages.yml'` from the repository root, plus verification of staged changes and unexpected new files outside `viz/` and the approved Pages workflow before and after qualification. Root Lua sources, headers and build inputs must match the target revision. Missing Git metadata leaves this gate unverified. Report the final decision with all unresolved items; publication, tagging and signing are separate actions.
+
+### Approved specification decision — DS-002
+
+On 2026-12-28, the product owner approved adding `.github/workflows/lua-internals-lab-pages.yml` outside `viz/` solely to build and deploy the static lab to GitHub Pages. This exception does not authorize changes to any Lua source, header, makefile, or other file outside `viz/`; all such paths remain subject to REL-012. The workflow deploys only from an explicitly versioned `lab-v*` tag and runs the release qualification gate before deployment. This decision does not approve a release or create a tag.
+
+### Approved specification decision — DS-003
+
+On 2026-12-28, the product owner approved a separate, visibly marked GitHub Pages preview using `lab-preview-*` tags so the owner can review the product before v1.0.0 qualification. Preview deployment requires WASM, unit, native and functional browser checks plus the `/lua/` asset verifier. The compile-latency browser test runs as a non-blocking diagnostic for preview only; its outcome and measurements remain visible and do not satisfy PERF-002. Preview is not a release, does not change any performance threshold, and does not authorize a `lab-v*` deployment.
