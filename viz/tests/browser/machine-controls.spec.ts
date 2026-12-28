@@ -78,12 +78,12 @@ for (const viewport of VIEWPORTS) {
       await expect(speed).toHaveValue("10");
       await expect(speed.locator("option")).toHaveText(["1 Hz", "5 Hz", "10 Hz", "25 Hz", "50 Hz"]);
       await expect(page.locator(".speed-label")).toBeVisible();
-      await expect(page.locator(".speed-label")).toHaveText("10 Hz");
+      await expect(page.locator(".speed-label")).toHaveText("Speed 10 Hz");
       await expect(speed).toHaveAttribute("title", /10 Hz/);
 
       await speed.selectOption("25");
       await expect(speed).toHaveValue("25");
-      await expect(page.locator(".speed-label")).toHaveText("25 Hz");
+      await expect(page.locator(".speed-label")).toHaveText("Speed 25 Hz");
       await expect(speed).toHaveAttribute("title", /25 Hz/);
       await speed.focus();
       await expect(speed).toBeFocused();

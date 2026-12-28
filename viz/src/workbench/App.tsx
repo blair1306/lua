@@ -3489,7 +3489,7 @@ function App() {
           {workspaceMode === "guided" && <button onClick={() => selectConcept(activeConcept + 1)} disabled={activeConcept >= concepts.length - 1} title="Move through the C implementation concepts for this instruction">Next concept →</button>}
           <button onClick={() => setRunning(!running)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} className="primary-button">{running ? "Pause" : "Run"}</button>
           <label className="speed-control">
-            <span className="speed-label">{speed} Hz</span>
+            <span className="speed-label">Speed {speed} Hz</span>
             <select aria-label="Execution speed" title={`${speed} Hz`} value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
               {[1, 5, 10, 25, 50].map((hz) => <option key={hz} value={hz}>{hz} Hz</option>)}
             </select>
@@ -3509,11 +3509,11 @@ function App() {
             ...exploreViews.map((view) => ({ label: view.label, description: view.description, run: () => switchView(view.mode) })),
             { label: "Learn", description: "Map of Lua and guided chapters", run: () => switchView("guide") },
           ]} />
-          {workspaceMode === "machine" && <button type="button" aria-label="Light theme" aria-pressed={machineTheme === "light"} onClick={() => {
+          {workspaceMode === "machine" && <button type="button" aria-pressed={machineTheme === "light"} title={machineTheme === "light" ? "Switch back to the dark theme" : "Switch to the light theme"} onClick={() => {
             const next = machineTheme === "dark" ? "light" : "dark";
             setMachineTheme(next);
             try { window.localStorage.setItem(MACHINE_THEME_KEY, next); } catch { /* Optional preference. */ }
-          }}>Light</button>}
+          }}>Light theme</button>}
           <button onClick={() => void shareWorkbench()} title="Copy a share link with source, chapter, and VM step">Share</button>
         </div>
       </header>

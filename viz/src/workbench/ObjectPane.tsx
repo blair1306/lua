@@ -448,7 +448,7 @@ export function ObjectPane({
   return <section className={`machine-v2-pane machine-v2-object-pane ${className ?? ""}`} aria-label="Object memory">
     <header className="machine-v2-pane-head">
       <div className="machine-v2-pane-title">
-        <h2>Object memory</h2>
+        <h2>Selected object</h2>
         {inspection && <span className="machine-v2-badge">{inspection.kind}</span>}
         {inspection && <code className="machine-v2-object-id">{inspection.objectId}</code>}
       </div>
@@ -479,8 +479,8 @@ export function ObjectPane({
     <div className="machine-v2-pane-body">
       {!inspection ? <>
         <div className="machine-v2-empty machine-v2-empty-card" role="status">
-          <strong>Object inspection unavailable</strong>
-          <p>{unavailableReason || "No typed object inspection is available yet. Select a register, table or reference to inspect an object."}</p>
+          <strong>{unavailableReason ? "Object inspection unavailable" : "No object selected"}</strong>
+          <p>{unavailableReason || "Select a register, table or reference to inspect the object it points to."}</p>
           {selectedObjectId ? <p className="machine-v2-muted">Selected object: {selectedObjectId}</p> : null}
         </div>
         {selectedObjectId && graph.warnings.length ? <div className="machine-v2-notice" role="status">
