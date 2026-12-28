@@ -196,12 +196,12 @@ for (const viewport of VIEWPORTS) {
       ]);
       await expect(page.getByRole("button", { name: "Step back" })).toBeDisabled();
       await expect(page.getByRole("button", { name: "Step forward" })).toBeEnabled();
-      const run = page.locator(".execution-controls button.primary-button");
+      const run = page.locator(".execution-controls button.primary-button, .phone-transport button.primary-button");
       await expect(run).toHaveText("Run");
       await expect(run).toHaveClass(/primary-button/);
       await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", DEMO);
       if (viewport.width <= 820) {
-        await expect(page.locator(".machine-v2-narrow-tabs [aria-selected=true]")).toHaveText("Lua");
+        await expect(page.locator(".machine-v2-narrow-tabs [aria-selected=true]")).toHaveText("Source");
         await expect(page.locator(".machine-v2-area-editor")).toBeVisible();
       }
 
@@ -217,7 +217,7 @@ for (const viewport of VIEWPORTS) {
       if (viewport.width <= 820) {
         await expect(page.locator(".machine-v2-narrow-tabs")).toBeVisible();
         await expect(page.locator(".machine-v2-narrow-tabs [role=tab]")).toHaveText([
-          "Lua", "Instructions", "Call stack / Registers", "Current operation", "Object memory",
+          "Source", "Code", "State", "Effects", "Heap",
         ]);
       } else {
         await expect(page.locator(".machine-v2-narrow-tabs")).toBeHidden();

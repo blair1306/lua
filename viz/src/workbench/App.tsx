@@ -408,6 +408,13 @@ function App() {
   const [visualExperimentResetKey, setVisualExperimentResetKey] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<ChangesTab>("changes");
   const [narrowWorkspaceTab, setNarrowWorkspaceTab] = useState<WorkspaceAreaKey>("editor");
+  const [phoneViewport, setPhoneViewport] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 820px)");
+    const update = () => setPhoneViewport(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
   const [followLatestChange, setFollowLatestChange] = useState(true);
   const followLatestChangeRef = useRef(true);
   const setChangeFollowing = (value: boolean) => {
@@ -3432,6 +3439,29 @@ function App() {
     : snapshot.step === 0 ? "Ready"
     : "Paused";
 
+  const stepTitle = `Step forward one ${stepUnit === "instruction" ? "VM instruction" : stepUnit === "micro" ? "captured event" : stepUnit === "gc" ? "explicit GC action" : "Lua line"}`;
+  const restartButton = <button onClick={restartChunk} disabled={Boolean(sharedLinkPreview)} title="Compile and reset the chunk">⟲ Restart</button>;
+  const backButton = <button aria-label="Step back" onClick={() => performStep(-1)} disabled={stepDisabled(-1)} title={`Step back one ${stepUnit === "instruction" ? "VM instruction" : stepUnit === "micro" ? "captured event" : stepUnit === "gc" ? "explicit GC action" : "Lua line"}`}>◀</button>;
+  const stepUnitSelect = <label className="step-unit-label">
+    <select aria-label="Step unit" value={stepUnit} onChange={(event) => setStepUnit(event.target.value as typeof stepUnit)}>
+      <option value="instruction">Instruction</option>
+      <option value="line">Lua line</option>
+      <option value="micro">Captured event</option>
+      <option value="gc">GC step</option>
+    </select>
+  </label>;
+  const stepForwardButton = <button aria-label="Step forward" onClick={() => performStep(1)} disabled={stepDisabled(1)} title={stepTitle}>Step <span aria-hidden="true">→</span></button>;
+  const stepWarning = stepUnit === "gc" ? <span className="step-unit-warning">explicit GC action</span> : null;
+  const nextConceptButton = workspaceMode === "guided" ? <button onClick={() => selectConcept(activeConcept + 1)} disabled={activeConcept >= concepts.length - 1} title="Move through the C implementation concepts for this instruction">Next concept →</button> : null;
+  const runButton = <button onClick={() => setRunning(!running)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} className="primary-button">{running ? "Pause" : "Run"}</button>;
+  const speedControl = <label className="speed-control">
+    <span className="speed-label">Speed {speed} Hz</span>
+    <select aria-label="Execution speed" title={`${speed} Hz`} value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
+      {[1, 5, 10, 25, 50].map((hz) => <option key={hz} value={hz}>{hz} Hz</option>)}
+    </select>
+  </label>;
+  const phoneTransport = phoneViewport && (workspaceMode === "machine" || workspaceMode === "guided" || workspaceMode === "workbench");
+
   return (
     <main className={`app-shell${workspaceMode === "machine" ? " machine-shell" : ""}`}
       data-machine-theme={workspaceMode === "machine" ? machineTheme : undefined}>
@@ -3473,28 +3503,16 @@ function App() {
           </details>
           <button aria-current={workspaceMode === "map" || workspaceMode === "guided" ? "page" : undefined} onClick={() => switchView("guide")}>Learn</button>
         </nav>
-        <div className="toolbar-controls execution-controls">
-          <button onClick={restartChunk} disabled={Boolean(sharedLinkPreview)} title="Compile and reset the chunk">⟲ Restart</button>
-          <button aria-label="Step back" onClick={() => performStep(-1)} disabled={stepDisabled(-1)} title={`Step back one ${stepUnit === "instruction" ? "VM instruction" : stepUnit === "micro" ? "captured event" : stepUnit === "gc" ? "explicit GC action" : "Lua line"}`}>◀</button>
-          <label className="step-unit-label">
-            <select aria-label="Step unit" value={stepUnit} onChange={(event) => setStepUnit(event.target.value as typeof stepUnit)}>
-              <option value="instruction">Instruction</option>
-              <option value="line">Lua line</option>
-              <option value="micro">Captured event</option>
-              <option value="gc">GC step</option>
-            </select>
-          </label>
-          <button aria-label="Step forward" onClick={() => performStep(1)} disabled={stepDisabled(1)} title={`Step forward one ${stepUnit === "instruction" ? "VM instruction" : stepUnit === "micro" ? "captured event" : stepUnit === "gc" ? "explicit GC action" : "Lua line"}`}>Step <span aria-hidden="true">→</span></button>
-          {stepUnit === "gc" && <span className="step-unit-warning">explicit GC action</span>}
-          {workspaceMode === "guided" && <button onClick={() => selectConcept(activeConcept + 1)} disabled={activeConcept >= concepts.length - 1} title="Move through the C implementation concepts for this instruction">Next concept →</button>}
-          <button onClick={() => setRunning(!running)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} className="primary-button">{running ? "Pause" : "Run"}</button>
-          <label className="speed-control">
-            <span className="speed-label">Speed {speed} Hz</span>
-            <select aria-label="Execution speed" title={`${speed} Hz`} value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
-              {[1, 5, 10, 25, 50].map((hz) => <option key={hz} value={hz}>{hz} Hz</option>)}
-            </select>
-          </label>
-        </div>
+        {!phoneViewport && <div className="toolbar-controls execution-controls">
+          {restartButton}
+          {backButton}
+          {stepUnitSelect}
+          {stepForwardButton}
+          {stepWarning}
+          {nextConceptButton}
+          {runButton}
+          {speedControl}
+        </div>}
         <div className="toolbar-right">
           {workspaceMode === "workbench" && <select className="layout-preset" aria-label="Layout preset" value={layoutPreset} onChange={(event) => applyLayoutPreset(event.target.value)}>
             <option value="compiler">Layout: Compiler</option>
@@ -4433,6 +4451,20 @@ function App() {
         <span className={`status-dot ${engineReady ? "status-ready" : ""}`} /> {message}
         <span className="status-right">{engineReady ? `${activeProto?.instructions.length ?? 0} instructions · ${blocks.length} live blocks` : "No VM"} · source bundle {Object.keys(sources).length} files</span>
       </footer>
+      {phoneTransport && <nav className="phone-transport" aria-label="Execution controls">
+        <div className="phone-transport-options">
+          {restartButton}
+          {stepUnitSelect}
+          {stepWarning}
+          {speedControl}
+          {nextConceptButton}
+        </div>
+        <div className="phone-transport-primary">
+          {backButton}
+          {stepForwardButton}
+          {runButton}
+        </div>
+      </nav>}
     </main>
   );
 }

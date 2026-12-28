@@ -3,12 +3,12 @@ import "../machine.css";
 
 export type WorkspaceAreaKey = "editor" | "instructions" | "calls" | "operation" | "objects";
 
-export const WORKSPACE_AREAS: Array<{ key: WorkspaceAreaKey; title: string; hint: string }> = [
-  { key: "editor", title: "Lua", hint: "Source" },
-  { key: "instructions", title: "Instructions", hint: "Bytecode" },
-  { key: "calls", title: "Call stack / Registers", hint: "Machine state" },
-  { key: "operation", title: "Current operation", hint: "Instruction effects" },
-  { key: "objects", title: "Object memory", hint: "Heap" },
+export const WORKSPACE_AREAS: Array<{ key: WorkspaceAreaKey; title: string; hint: string; short: string }> = [
+  { key: "editor", title: "Lua", hint: "Source", short: "Source" },
+  { key: "instructions", title: "Instructions", hint: "Bytecode", short: "Code" },
+  { key: "calls", title: "Call stack / Registers", hint: "Machine state", short: "State" },
+  { key: "operation", title: "Current operation", hint: "Instruction effects", short: "Effects" },
+  { key: "objects", title: "Object memory", hint: "Heap", short: "Heap" },
 ];
 
 const DEFAULT_SPLITS = [32, 69, 57] as const;
@@ -150,10 +150,12 @@ export function MachineWorkspace({
           aria-controls={`machine-v2-area-${baseId}-${area.key}`}
           tabIndex={active ? 0 : -1}
           className={`machine-v2-narrow-tab ${active ? "machine-v2-narrow-tab-active" : ""}`}
+          aria-label={area.title}
+          title={area.title}
           onClick={() => setTab(area.key)}
           onKeyDown={(event) => onTabKeyDown(event, area.key)}
         >
-          {area.title}
+          {area.short}
         </button>;
       })}
     </div>

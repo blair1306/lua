@@ -256,7 +256,7 @@ test("check example opens a separate experiment and returns to the lesson draft"
   await page.getByRole("button", { name: "Open check example as an experiment" }).click();
   await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", /setmetatable\(\{\}, mt\)/);
   await expect(page.locator(".experiment-banner")).toContainText("Separate from Chapter 06");
-  await page.locator(".execution-controls button.primary-button").click();
+  await page.locator(".execution-controls button.primary-button, .phone-transport button.primary-button").click();
   await expect(page.locator(".timeline-event")).toContainText(/Finished at PC|Chunk completed/, { timeout: 15_000 });
   await page.getByRole("button", { name: "Return to lesson" }).click();
   await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", "local a = 10\nlocal b = 20\nlocal c = a + b\nreturn c");
@@ -519,13 +519,13 @@ test("CodeMirror editor marks breakpoints, highlights syntax, and keeps stale di
   await expect(page.locator(".disassembly-row")).toHaveCount(beforeRows);
   await expect(page.locator(".disassembly-stale")).toContainText("Stale disassembly");
   await expect(page.locator(".compile-diagnostic")).toContainText("marked stale");
-  await expect(page.locator(".execution-controls button.primary-button")).toBeDisabled();
+  await expect(page.locator(".execution-controls button.primary-button, .phone-transport button.primary-button")).toBeDisabled();
   await editor.fill("return 42");
   await expect(page.locator(".compile-diagnostic")).toHaveCount(0, { timeout: 10_000 });
   await expect(page.locator(".disassembly-stale")).toHaveCount(0);
   await page.locator(".cm-breakpoint-gutter [data-line=\"1\"]").click();
   await expect(page.locator(".cm-breakpoint-marker")).toHaveCount(0);
-  await page.locator(".execution-controls button.primary-button").click();
+  await page.locator(".execution-controls button.primary-button, .phone-transport button.primary-button").click();
   await expect(page.locator(".timeline-event")).toContainText(/Finished at PC|Chunk completed/, { timeout: 15_000 });
 });
 
@@ -769,7 +769,7 @@ test("Table Lab decodes and displays Limbox and getlastfree for large hash table
   await expect(page.locator(".workbench-grid")).toBeVisible({ timeout: 15_000 });
   await page.getByLabel("Lua source editor").fill(`local t = {}\nfor i = 1, 40 do\n  t["key" .. i] = i\nend\nreturn t`);
   await page.waitForTimeout(800);
-  await page.locator(".execution-controls button.primary-button").click();
+  await page.locator(".execution-controls button.primary-button, .phone-transport button.primary-button").click();
   await expect(page.locator(".timeline-event")).toContainText(/Finished at PC|Chunk completed/, { timeout: 15_000 });
   await expect(page.locator(".console-line.console-return")).toContainText("[table]");
   const resultText = await page.locator(".console-line.console-return code").innerText();

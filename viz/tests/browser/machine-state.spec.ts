@@ -286,7 +286,8 @@ test.describe("phone touch layout", () => {
     const tabs = page.getByRole("tablist", { name: "Workspace panes" });
     await expect(tabs).toBeVisible();
     const labels = await tabs.getByRole("tab").allInnerTexts();
-    expect(labels).toEqual(["Lua", "Instructions", "Call stack / Registers", "Current operation", "Object memory"]);
+    expect(labels).toEqual(["Source", "Code", "State", "Effects", "Heap"]);
+    await expect(tabs.getByRole("tab", { name: "Call stack / Registers" })).toBeVisible();
     for (const tab of await tabs.getByRole("tab").all()) {
       expect((await tab.boundingBox())!.height).toBeGreaterThanOrEqual(40);
     }
@@ -294,5 +295,22 @@ test.describe("phone touch layout", () => {
     expect(overflow).toBeLessThanOrEqual(1);
     await tabs.getByRole("tab", { name: "Object memory" }).tap();
     await expect(page.locator('[data-machine-area="objects"]')).toBeVisible();
+  });
+
+  test("phone execution controls sit in a bottom bar with large primary targets", async ({ page }) => {
+    await waitReady(page);
+    const bar = page.getByRole("navigation", { name: "Execution controls" });
+    await expect(bar).toBeVisible();
+    const step = bar.getByRole("button", { name: "Step forward" });
+    expect((await step.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    const barBox = (await bar.boundingBox())!;
+    expect(barBox.y + barBox.height).toBeGreaterThan(830);
+    await expect(page.locator(".toolbar .execution-controls")).toHaveCount(0);
+    await step.tap();
+    await expect(page.locator(".timeline-current")).toContainText("Step 00001");
+    const views = page.getByRole("navigation", { name: "Workspace view" });
+    await views.locator("summary").tap();
+    await views.getByRole("button", { name: /^All tools/ }).tap();
+    await expect(page.getByRole("navigation", { name: "Execution controls" })).toHaveCount(0);
   });
 });

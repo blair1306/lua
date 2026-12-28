@@ -86,7 +86,7 @@ describe("MachineWorkspace rendering", () => {
     expect(html).toContain("role=\"tablist\"");
     expect(html).toContain("aria-label=\"Current operation\"");
     // "Current operation" narrow tab is selected by default.
-    expect(html).toMatch(/machine-v2-narrow-tab-active[^>]*>Current operation/);
+    expect(html).toMatch(/machine-v2-narrow-tab-active[^>]*>Effects/);
     expect(html).toContain("machine-v2-area-operation machine-v2-area-active");
   });
 
