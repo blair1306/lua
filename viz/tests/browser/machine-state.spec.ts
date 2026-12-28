@@ -277,3 +277,22 @@ test("comparative experiment correlates completed runtime outcomes for two expli
   await expect(second.locator(".comparative-result")).toContainText("Prediction matches captured outcome.");
   await expect(page.locator(".comparative-cross-run")).toContainText("First observed allocation divergence");
 });
+
+test.describe("phone touch layout", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("phone tabs keep full labels, scroll horizontally and meet touch target size", async ({ page }) => {
+    await waitReady(page);
+    const tabs = page.getByRole("tablist", { name: "Workspace panes" });
+    await expect(tabs).toBeVisible();
+    const labels = await tabs.getByRole("tab").allInnerTexts();
+    expect(labels).toEqual(["Lua", "Instructions", "Call stack / Registers", "Current operation", "Object memory"]);
+    for (const tab of await tabs.getByRole("tab").all()) {
+      expect((await tab.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    await tabs.getByRole("tab", { name: "Object memory" }).tap();
+    await expect(page.locator('[data-machine-area="objects"]')).toBeVisible();
+  });
+});
