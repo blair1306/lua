@@ -81,9 +81,9 @@ This was a passing baseline before v1.0.0 versioning, license-asset, editor-timi
 - **Decision: not approved.** New local evidence now joins all 85 opcode rows to explicit guide entries and records the `OP_TFORLOOP` header/handler discrepancy; it adds replay equivalence across baseline/checkpoint boundaries, same-step GC actions, replay supersession and divergence, plus a genuine-WASM Chapter 06 metamethod negative control. The shipped notice includes Emscripten’s two license texts and the Node.js/musl notices identified by upstream. Broader helper-level opcode semantic review, all replay interruption semantics, other REL evidence gaps, target-machine performance qualification, exact generated-output provenance, and owner acceptance of the license inventory remain unresolved. Human product acceptance is outstanding.
 - Before v1.0.0 approval: close every cited evidence gap, resolve or explicitly accept the generated-runtime license provenance, complete performance qualification, and obtain human acceptance. A `lab-preview-*` deployment is separate from and does not satisfy those release gates.
 
-## Latest local qualification attempt (2026-12-28)
+## First Pages preview qualification (2026-12-28)
 
-- Working tree is based on `6338d6f7` and includes uncommitted GitHub Pages preparation. The application still has no release approval; `lab-preview-*` tags deploy a visibly marked review build after functional checks and a non-blocking compile diagnostic, while `lab-v*` tags require full qualification and `Approval status: approved`.
+- The preview was built from `2ad59f55`. `lab-preview-*` tags deploy a visibly marked review build after functional checks and a non-blocking compile diagnostic; `lab-v*` tags require full qualification and `Approval status: approved`.
 - Environment: Debian 13 arm64, mixed Cortex-A55/A76 host; Node.js 26.15.1, npm 11.21.3, Chrome 159.0.8154.112, Emscripten 3.1.69. This differs from the earlier Apple M2 / Emscripten 7.0.5-git qualification environment.
 - `npm ci`: passed; 172 packages audited, zero reported vulnerabilities.
 - `npm run test:wasm`: passed (WASM bridge, runtime transitions including replay equivalence/interruption/divergence, 14 chapters including the Chapter 06 fallback negative control, 49 runnable investigations, and 13 runnable independent checks).
@@ -95,7 +95,12 @@ This was a passing baseline before v1.0.0 versioning, license-asset, editor-timi
 - A targeted compile run earlier measured mean **8.840 ms**, max **29.800 ms**; both measurements remain failures against the unchanged threshold.
 - `npm run benchmark:render`: failed. With the prototype-transfer optimization and expanded frame evidence, single-step commit max / browser-frame max / median paint were **11.900 / 15.496 / 15.895 ms**, with 43/142 measured frames at or above 4 ms; timeline-scrub values were **12.300 / 18.624 / 16.202 ms**, with 40/82 frames at or above 4 ms.
 - `npm run verify:release` is not qualified: compile and render evidence fail their unchanged thresholds. Do not reinterpret these measurements as passes; qualify on the intended release class or optimize and remeasure.
-- No Pages deployment has occurred. Public repository metadata now reports `has_pages: true`, but the Pages site endpoint and `https://blair1306.github.io/lua/` still return not-found responses; the tag-triggered workflow has not yet been pushed or run. The expected project URL is `https://blair1306.github.io/lua/`.
+- `lab-preview-v1.0.0-review1` deployed to [GitHub Pages](https://blair1306.github.io/lua/) after the repository allowed preview tags on the `github-pages` environment. See [workflow run 52213051351](https://github.com/blair1306/lua/actions/runs/52213051351).
+
+## Machine redesign preview
+
+- The redesigned Machine includes persistent dark/light themes and keyboard-resizable desktop panes, captured instruction effects and control-flow links, a contextual inspector, and searchable keyboard commands. Explore groups the compiler, memory, GC, and C reference tools; Learn includes the subsystem map and a full chapter index.
+- This preview uses the same distribution notices and preview gates as `review1`. The performance thresholds and v1.0.0 approval policy are unchanged.
 
 ## Known Limitations
 

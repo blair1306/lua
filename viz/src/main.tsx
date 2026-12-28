@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./workbench/App";
 import "./styles.css";
 import "./machine-app.css";
+import "./machine-theme.css";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

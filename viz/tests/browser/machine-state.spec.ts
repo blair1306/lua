@@ -10,6 +10,34 @@ async function stepNumber(page: Page) {
   return Number((await page.locator(".timeline-current").innerText()).match(/(\d+)/)?.[1] ?? -1);
 }
 
+test("Machine theme and pane sizes persist, and narrow layouts hide desktop splitters", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await waitReady(page);
+  const shell = page.locator(".machine-shell");
+  await expect(shell).toHaveAttribute("data-machine-theme", "dark");
+  const theme = page.getByRole("button", { name: "Light theme" });
+  await theme.click();
+  await expect(theme).toHaveAttribute("aria-pressed", "true");
+  const separator = page.getByRole("separator", { name: "Resize source and bytecode" });
+  const source = page.locator('[data-machine-area="editor"]');
+  const initialWidth = (await source.boundingBox())!.width;
+  await separator.press("ArrowRight");
+  expect((await source.boundingBox())!.width).toBeGreaterThan(initialWidth);
+  const handle = (await separator.boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 65, handle.y + 30, { steps: 3 });
+  await page.mouse.up();
+  const position = await separator.getAttribute("aria-valuenow");
+  expect(Number(position)).toBeGreaterThan(36);
+  await page.reload();
+  await expect(shell).toHaveAttribute("data-machine-theme", "light");
+  await expect(separator).toHaveAttribute("aria-valuenow", position!);
+  await page.setViewportSize({ width: 730, height: 705 });
+  await expect(separator).toBeHidden();
+  await expect(page.getByRole("tablist", { name: "Workspace panes" })).toBeVisible();
+});
+
 test("captured event stepping stays relative and invalid programs ignore run shortcuts", async ({ page }) => {
   test.setTimeout(90_000);
   await waitReady(page);
@@ -139,6 +167,7 @@ test("saved replay target restores text at step zero and seeks only on explicit 
 test("visual experiment requires an explicit prediction and reports only captured runtime changes", async ({ page }) => {
   test.setTimeout(60_000);
   await waitReady(page);
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
   const example = page.getByLabel("Choose an example");
   await example.selectOption("locals");
   await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", /local count = 2/);

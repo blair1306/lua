@@ -1,4 +1,5 @@
 import type { DecodedInstruction } from "../engine/opcodes";
+import { formatChangeArrow, formatObservedValue } from "../engine/machineModel";
 import type { LuaTransition } from "../worker/protocol";
 import "./instruction-visual.css";
 
@@ -7,6 +8,9 @@ export type InstructionVisualProps = {
   instruction?: DecodedInstruction | null;
   /** Runtime evidence captured for the corresponding execution. */
   transition?: LuaTransition | null;
+  onInspectRegister?: (register: number) => void;
+  onInspectObject?: (target: { objectId: string }) => void;
+  onInspectSuccessor?: (position: NonNullable<LuaTransition["successor"]>) => void;
   className?: string;
 };
 
@@ -42,84 +46,70 @@ function fieldText(instruction: DecodedInstruction): string {
     .map((field) => `${field.name}=${field.signed ?? field.value}`).join(", ");
 }
 
-function evidenceDiagram(family: Family, transition: LuaTransition | null | undefined, matches: boolean) {
-  if (!transition || !matches || (!transition.operands.length && !transition.changes.length)
-    || !["move-load", "arithmetic", "table", "call-return"].includes(family)) return null;
-  const operands = transition.operands;
-  const changes = transition.changes;
-  const operandName = (index: number) => {
-    const item = operands[index];
-    return item ? `${item.label}${item.register !== undefined ? ` · R${item.register}` : ""}` : "Unavailable · no captured operand";
-  };
-  const changedTarget = (index: number) => {
-    const item = changes[index];
-    return item ? item.label : "Unavailable · no captured change";
-  };
-  let nodes: Array<{ x: number; label: string; kind: "evidence" | "empty" }>;
-  let links: Array<[number, number]>;
-  let description: string;
-  if (family === "move-load") {
-    nodes = [{ x: 18, label: operands.length ? operandName(0) : "Unavailable · no captured source", kind: operands.length ? "evidence" : "empty" },
-      { x: 248, label: changedTarget(0), kind: changes.length ? "evidence" : "empty" }];
-    links = changes.length && operands.length ? [[0, 1]] : [];
-    description = "Observed source operand and changed destination, when captured";
-  } else if (family === "arithmetic") {
-    nodes = [{ x: 0, label: operandName(0), kind: operands[0] ? "evidence" : "empty" },
-      { x: 128, label: operandName(1), kind: operands[1] ? "evidence" : "empty" },
-      { x: 256, label: changedTarget(0), kind: changes[0] ? "evidence" : "empty" }];
-    links = operands.length >= 2 && changes.length ? [[0, 2], [1, 2]] : [];
-    description = "Captured operands and changed destination; no operation result is calculated";
-  } else if (family === "table") {
-    nodes = [{ x: 0, label: operandName(0), kind: operands[0] ? "evidence" : "empty" },
-      { x: 128, label: operands[1] ? operandName(1) : "Unavailable · no captured key", kind: operands[1] ? "evidence" : "empty" },
-      { x: 256, label: changes.length ? changedTarget(0) : "Unavailable · no captured table change", kind: changes.length ? "evidence" : "empty" }];
-    links = operands.length >= 2 && changes.length ? [[0, 2], [1, 2]] : [];
-    description = "Captured table-related operands and change; no table/key meaning is inferred";
-  } else {
-    nodes = [{ x: 18, label: operands.length ? operandName(0) : "Unavailable · no captured callee/operand", kind: operands.length ? "evidence" : "empty" },
-      { x: 248, label: changes.length ? changedTarget(0) : "Unavailable · no captured return/change", kind: changes.length ? "evidence" : "empty" }];
-    links = operands.length && changes.length ? [[0, 1]] : [];
-    description = "Captured call/return operands and changes; control-flow details are not inferred";
-  }
-  const width = 376;
-  return <svg className="instruction-visual__diagram" viewBox={`0 0 ${width} 92`} role="img" aria-label={`${description}.`}>
-    <title>{description}</title>
-    <desc>Nodes show only data captured by the matching transition. Dashed nodes mark unavailable evidence. Lines connect only when both sides were captured.</desc>
-    {links.map(([from, to], index) => <line key={`link-${index}`} x1={nodes[from].x + 56} y1="45" x2={nodes[to].x + 56} y2="45" className="instruction-visual__link" />)}
-    {nodes.map((node, index) => <g key={`node-${index}`} className={`instruction-visual__node instruction-visual__node--${node.kind}`}>
-      <rect x={node.x} y="17" width="112" height="56" rx="5" />
-      <text x={node.x + 56} y="38" textAnchor="middle">{node.kind === "evidence" ? "Observed" : "Unavailable"}</text>
-      <foreignObject x={node.x + 5} y="42" width="102" height="28">
-        <div className="instruction-visual__node-label">{node.label}</div>
-      </foreignObject>
-    </g>)}
-  </svg>;
-}
-
 /** Compact operation-family graphic with static possibilities kept separate from runtime evidence. */
-export function InstructionVisual({ instruction, transition, className }: InstructionVisualProps) {
+export function InstructionVisual({
+  instruction, transition, className, onInspectRegister, onInspectObject, onInspectSuccessor,
+}: InstructionVisualProps) {
   const name = instruction?.name ?? transition?.opcode ?? null;
   const family = name ? familyFor(name) : "generic";
   const fields = instruction ? fieldText(instruction) : "";
-  const matchingTransition = Boolean(instruction && transition && instruction.name.toUpperCase() === transition.opcode?.toUpperCase());
-  const diagram = evidenceDiagram(family, transition, matchingTransition || (!instruction && Boolean(transition)));
+  const matchingTransition = transition && (!instruction || (
+    transition.word === instruction.word && instruction.name.toUpperCase() === transition.opcode?.toUpperCase()
+  ));
+  const evidence = matchingTransition ? transition : undefined;
+  const successor = evidence?.successor;
 
   return <section className={`instruction-visual${className ? ` ${className}` : ""}`} aria-label="Instruction family visual">
     <header className="instruction-visual__header">
       <h3>{name ?? "Instruction unavailable"}</h3>
-      <span className="instruction-visual__family">{titles[family]}{family === "generic" ? " · no specialized diagram" : ""}</span>
+      <span className="instruction-visual__family">{titles[family]}</span>
     </header>
-    {diagram && <figure className="instruction-visual__figure">
-      <figcaption>Observed evidence · {transition?.operation}</figcaption>
-      {diagram}
-    </figure>}
-    {!diagram && <p className="instruction-visual__summary">
-      {family === "generic"
-        ? "No specialized diagram; supplied decode and transition evidence remain available below."
-        : transition && matchingTransition
-          ? "No operand or change evidence captured for a diagram."
-          : "No matching observed execution; static possibilities are not execution evidence."}
-    </p>}
+    {evidence ? <figure className="instruction-visual__figure">
+      <figcaption>Observed evidence · {evidence.operation} · Step {evidence.fromStep} → {evidence.toStep}</figcaption>
+      <div className="instruction-visual__flow">
+        <section aria-label="Captured operands">
+          <h4>Operands</h4>
+          {evidence.operands.length ? <ul>{evidence.operands.slice(0, 4).map(({ label, register, value }, index) => {
+            const registerName = register === undefined ? undefined : `R${register}`;
+            const operandLabel = registerName && label !== registerName && !label.startsWith(`${registerName} (`)
+              ? `${label} · ${registerName}` : label;
+            return <li key={`${label}-${index}`}>
+              {register !== undefined && onInspectRegister
+                ? <button type="button" className="machine-v2-link" onClick={() => onInspectRegister(register)}>{operandLabel}</button>
+                : <span>{operandLabel}</span>}
+              <code>{formatObservedValue(value)}</code>
+            </li>;
+          })}</ul> : <p>No operands captured.</p>}
+        </section>
+        <section aria-label="Recorded effects">
+          <h4>Effects</h4>
+          {evidence.changes.length ? <ul>{evidence.changes.slice(0, 4).map((change) => {
+            const { objectId, register } = change;
+            const inspect = objectId && onInspectObject ? () => onInspectObject({ objectId })
+              : change.kind === "register" && change.frameAddress === evidence.frameAddress
+                && register !== undefined && onInspectRegister ? () => onInspectRegister(register) : undefined;
+            return <li key={change.id} data-effect={change.kind}>
+              {inspect
+                ? <button type="button" className="machine-v2-link" onClick={inspect}>{change.label}</button>
+                : <span>{change.label}</span>}
+              {(change.before || change.after) && <code>{formatChangeArrow(change)}</code>}
+            </li>;
+          })}</ul> : <p>No changes recorded.</p>}
+        </section>
+        {(successor || evidence.branches.length > 0) && <section aria-label="Recorded control flow">
+          <h4>Control flow</h4>
+          {successor && (onInspectSuccessor
+            ? <button type="button" className="machine-v2-link" onClick={() => onInspectSuccessor(successor)}>
+              → PC {successor.pc} · line {successor.line}
+            </button>
+            : <code>→ PC {successor.pc} · line {successor.line}</code>)}
+          {evidence.branches.length > 0 && <ul>{evidence.branches.slice(0, 4).map((branch, index) =>
+            <li key={`${branch.label}-${index}`}><span>{branch.label}</span><strong>{branch.outcome}</strong></li>)}</ul>}
+        </section>}
+      </div>
+      {(evidence.changesTruncated || evidence.operands.length > 4 || evidence.changes.length > 4 || evidence.branches.length > 4)
+        && <p>{evidence.changesTruncated ? "Capture truncated. " : ""}Open evidence details for the full recorded list.</p>}
+    </figure> : <p className="instruction-visual__summary">No matching observed execution; static decode is separate from captured effects.</p>}
     <details className="instruction-visual__details">
       <summary>Evidence details <span>(collapsed)</span></summary>
       {instruction ? <p className="instruction-visual__static">
@@ -128,12 +118,12 @@ export function InstructionVisual({ instruction, transition, className }: Instru
       </p> : <p className="instruction-visual__static"><strong>Static decode unavailable.</strong> No operands are inferred.</p>}
       {transition ? <div className="instruction-visual__observed" aria-label="Observed execution">
         <strong>Observed execution · {transition.operation}</strong>
-        {matchingTransition ? null : instruction ? <p>Transition opcode does not match this decode; evidence is shown separately and is not attributed to it.</p> : null}
+        {!matchingTransition && <p>Transition opcode or instruction word does not match this decode; evidence is shown separately and is not attributed to it.</p>}
         {transition.operands.length
-          ? <ul>{transition.operands.map((operand, index) => <li key={`${operand.label}-${index}`}><span>{operand.label}{operand.register !== undefined ? ` (R${operand.register})` : ""}</span><code>{operand.value.tag}: {String(operand.value.value)}</code></li>)}</ul>
+          ? <ul>{transition.operands.map((operand, index) => <li key={`${operand.label}-${index}`}><span>{operand.label}{operand.register !== undefined ? ` (R${operand.register})` : ""}</span><code>{formatObservedValue(operand.value)}</code></li>)}</ul>
           : <p>No typed operands were captured.</p>}
         {transition.changes.length
-          ? <ul>{transition.changes.map((change, index) => <li key={`${change.id}-${index}`}><span>{change.label}</span><code>{change.before ? String(change.before.value) : "—"} → {change.after ? String(change.after.value) : "—"}</code></li>)}</ul>
+          ? <ul>{transition.changes.map((change) => <li key={change.id}><span>{change.label}</span><code>{formatChangeArrow(change)}</code></li>)}</ul>
           : <p>No changes were recorded for this transition.</p>}
         {transition.branches.length
           ? <ul>{transition.branches.map((branch, index) => <li key={`${branch.label}-${index}`}><span>{branch.label}</span><code>{branch.outcome}{branch.detail ? ` · ${branch.detail}` : ""}</code></li>)}</ul>

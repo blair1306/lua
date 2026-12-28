@@ -145,9 +145,9 @@ for (const viewport of VIEWPORTS) {
       await expect(viewItem).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(page.locator(".reference-pane")).toBeVisible({ timeout: 20_000 });
-      await expect(page.locator(".main-view-tabs [aria-selected=true]")).toHaveText("Reference");
+      await expect(page.locator('.main-view-tabs [aria-current="page"]')).toHaveText("Explore · Reference");
 
-      await page.locator(".main-view-tabs").getByRole("tab", { name: "Machine", exact: true }).click();
+      await page.locator(".main-view-tabs").getByRole("button", { name: "Machine", exact: true }).click();
       await expect(page.locator(".machine-v2-machine")).toBeVisible();
       await showPane(page, "operation");
       const opAreaAgain = page.locator(".machine-v2-operation");

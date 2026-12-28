@@ -64,9 +64,9 @@ export function MapPane({
     <section className="map-view" aria-label="Map of Lua">
       <header className="map-header">
         <div>
-          <span className="map-eyebrow">LUA 5.5.1 · SOURCE ARCHITECTURE</span>
+          <span className="map-eyebrow">LEARN · LUA 5.5.1</span>
           <h1>Map of Lua</h1>
-          <p>Pick a subsystem to see where it lives, then open a chapter or trace a concrete execution through the layers.</p>
+          <p>Start with a verified execution, pick a subsystem, or open any of the {chapters.length} chapters directly.</p>
         </div>
         <div className="map-actions">
           {hasResume && <button onClick={onResume}>Resume last passage</button>}
@@ -172,7 +172,17 @@ export function MapPane({
               {completedChecks.includes(chapterIndex) && <b title="Independent check completed">✓</b>}
             </button>;
           })}
-          <button className="map-all-chapters" onClick={() => onOpenChapter(5, true)}>Open Chapter 06 reference lesson →</button>
+          <details className="map-chapter-index">
+            <summary>Browse all {chapters.length} chapters <small>{completedChecks.length} checks completed</small></summary>
+            <ol>
+              {chapters.map((chapter, index) => <li key={chapter.title}>
+                <button type="button" onClick={() => onOpenChapter(index)}>
+                  <span>{chapter.title}</span>
+                  {completedChecks.includes(index) && <small>Check complete</small>}
+                </button>
+              </li>)}
+            </ol>
+          </details>
           {coverage && <div className="map-coverage">
             <strong>Coverage inventory</strong>
             <span>{coverage.totals.symbols} symbols · {coverage.totals.reviewed} reviewed · {coverage.totals.pending} pending · {coverage.totals.unresolved ?? 0} unresolved · {coverage.totals.excluded} excluded</span>

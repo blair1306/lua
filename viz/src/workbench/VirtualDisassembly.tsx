@@ -135,7 +135,7 @@ export function VirtualDisassembly({
           style={{ transform: `translateY(${index * ROW_HEIGHT}px)` }}>
           <button className={`breakpoint-cell ${hasBreakpoint ? "breakpoint-on" : ""}`} title={`Toggle breakpoint at PC ${row.pc}`}
             onClick={(event) => { event.stopPropagation(); onToggleBreakpoint(row.pc); }}>{hasBreakpoint ? "●" : "·"}</button>
-          <button className="disassembly-select" onClick={() => onSelectRow(row.pc)}>
+          <button className="disassembly-select" aria-current={row.pc === livePc ? "step" : undefined} onClick={() => onSelectRow(row.pc)}>
             <span className="disasm-pc">{String(row.pc).padStart(3, "0")}</span>
             <span className="disasm-line">{row.line || "—"}</span>
             <span className="disasm-raw-hex">{row.word.toString(16).padStart(8, "0")}</span>

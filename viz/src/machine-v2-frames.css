@@ -12,9 +12,29 @@
 .machine-v2-register-head strong { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .machine-v2-register-head span { font: 9px var(--mono, monospace); }
 .machine-v2-register-head button { flex: 0 0 auto; height: 22px; padding: 0 5px; border: 1px solid #ccc; font: 9px var(--mono, monospace); }
-.machine-v2-register-table { display: flex; flex-direction: column; min-height: 42px; overflow: auto; border-top: 1px solid #ddddda; }
-.machine-v2-register-row { display: grid; grid-template-columns: 38px minmax(54px, 1fr) 58px minmax(58px, 1.4fr); align-items: baseline; gap: 5px; min-height: 24px; padding: 4px 8px; border-bottom: 1px solid #eeeeea; font: 10px/1.35 var(--mono, monospace); }
-.machine-v2-register-row:has(code:first-child) { grid-template-columns: 28px 28px minmax(48px, 1fr) 58px minmax(58px, 1.4fr); }
+.machine-v2-register-table {
+  --register-columns: 44px minmax(42px, .8fr) 52px minmax(76px, 1.4fr);
+  --register-min-width: 245px;
+  display: flex;
+  flex-direction: column;
+  min-height: 42px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+.machine-v2-register-table[data-watches] { --register-columns: 44px minmax(42px, .8fr) 30px 52px minmax(76px, 1.4fr); --register-min-width: 280px; }
+.machine-v2-register-table[data-physical] { --slot-column: 75px; }
+.machine-v2-register-row {
+  display: grid;
+  grid-template-columns: var(--slot-column, ) var(--register-columns);
+  box-sizing: border-box;
+  min-width: calc(var(--register-min-width) + var(--slot-column, 0px));
+  align-items: baseline;
+  gap: 5px;
+  min-height: 24px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  font: 10px/1.35 var(--mono, monospace);
+}
 .machine-v2-register-heading { min-height: 21px; font-size: 8px; letter-spacing: .05em; text-transform: uppercase; }
 .machine-v2-register-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .machine-v2-register-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -33,9 +53,6 @@
 .machine-v2-upvalue-cell > span { color: #555; }
 .machine-v2-frame-foot { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 5px 8px; font: 8px var(--mono, monospace); }
 .machine-v2-empty { margin: 0; padding: 10px 8px; font: 10px/1.45 var(--mono, monospace); }
-.machine-v2-register-row:has(.machine-v2-slot-cell) { grid-template-columns: 46px 28px minmax(46px, 1fr) 58px minmax(58px, 1.4fr); }
-.machine-v2-register-row:has(code:first-child):has(.machine-v2-pin-watch) { grid-template-columns: 28px minmax(48px, 1fr) auto 58px minmax(58px, 1.4fr); }
-.machine-v2-register-row:has(.machine-v2-slot-cell):has(.machine-v2-pin-watch) { grid-template-columns: 46px 28px minmax(42px, 1fr) auto 58px minmax(58px, 1.4fr); }
 .machine-v2-register-row { flex: 0 0 auto; }
 .machine-v2-slot-cell { display: flex; flex-direction: column; line-height: 1.15; }
 .machine-v2-slot-cell .machine-v2-slot-address { color: #315a91; font-size: 8px; }

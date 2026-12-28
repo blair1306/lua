@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import "../machine-v2-frames.css";
-import type { LuaCallInfo, LuaProto, LuaSnapshot, LuaThreadInfo } from "../worker/protocol";
+import type { LuaCallInfo, LuaProto, LuaSnapshot, LuaThreadInfo, LuaTransition } from "../worker/protocol";
 import { formatAddress } from "../engine/machineModel";
 import { addressButtonTitle, parseLuaAddress } from "../engine/referenceTargets";
 import { liveLocalName } from "./locals";
@@ -34,6 +34,7 @@ export function MachineFramesPane({
   defaultShowPhysical = false,
   closureCaptures = [],
   transitions = [],
+  registerEvidence,
 }: {
   snapshot?: LuaSnapshot;
   protos: LuaProto[];
@@ -52,6 +53,7 @@ export function MachineFramesPane({
   /** Explicit closure→UpVal evidence; absent evidence is never inferred from stack slots. */
   closureCaptures?: Array<{ closureAddress: number; upvalueAddresses: number[] }>;
   transitions?: Array<{ step: number; fromStep: number; toStep: number; opcode: string | null; changes: Array<{ kind: string; subject: string | number; label: string }> }>;
+  registerEvidence?: LuaTransition;
 }) {
   const byAddress = useMemo(() => new Map(protos.map((proto) => [proto.address, proto])), [protos]);
   const inspecting = Boolean(inspectedThread);
@@ -69,6 +71,13 @@ export function MachineFramesPane({
   const registers = shown && selected
     ? shown.stack.filter((slot) => slot.slot >= selected.baseSlot && slot.slot < selected.topSlot)
     : [];
+  const evidence = !inspecting && selected && selected.address === current?.address
+    && registerEvidence?.frameAddress === selected.address
+    && registerEvidence.toStep === shown?.step ? registerEvidence : undefined;
+  const capturedOperands = new Set(evidence?.operands.map((operand) => operand.register));
+  const observedWrites = new Set(evidence?.changes
+    .filter((change) => change.kind === "register" && change.frameAddress === selected?.address && change.after)
+    .map((change) => change.register));
 
   return <section className="pane machine-v2-frames" aria-label="Call stack and registers">
     <header className="pane-header">
@@ -120,12 +129,16 @@ export function MachineFramesPane({
             title="Show physical stack slot, address and tag for each register"
           >{showPhysical ? "Hide physical details" : "Physical details"}</button>
         </div>
-        <div className="machine-v2-register-table" role="table" aria-label="Current frame registers">
+        {evidence && <div className="machine-register-evidence-key" aria-label="Register highlight legend">
+          <span data-access="operand">Captured operand</span><span data-access="write">Recorded write</span>
+        </div>}
+        <div className="machine-v2-register-table" role="table" aria-label="Current frame registers"
+          data-physical={showPhysical ? "true" : undefined} data-watches={onPinWatch ? "true" : undefined}>
           <div className="machine-v2-register-row machine-v2-register-heading" role="row">
             {showPhysical && <span role="columnheader">Slot</span>}
             <span role="columnheader">Register</span>
             <span role="columnheader">Name</span>
-            {onPinWatch && <span role="columnheader">Watch</span>}
+            {onPinWatch && <span role="columnheader">Pin</span>}
             <span role="columnheader">Type</span>
             <span role="columnheader">Value</span>
           </div>
@@ -142,7 +155,13 @@ export function MachineFramesPane({
             const slotTitle = addressButtonTitle(slot.address, `stack slot ${slot.slot}`);
             const selectedLive = !inspecting && current?.address === selected.address && selectedRegister === index;
             const objectHighlighted = pointerAddress !== undefined && pointerAddress === highlightedObjectAddress;
-            return <div className={`machine-v2-register-row ${captures.length ? "machine-v2-register-captured" : ""} ${selectedLive ? "machine-v2-register-selected" : ""} ${objectHighlighted ? "machine-v2-register-object-highlighted" : ""}`} role="row" key={slot.slot} aria-label={objectHighlighted ? `Register R${index}, references selected object` : undefined}>
+            const operand = capturedOperands.has(index);
+            const write = observedWrites.has(index);
+            const access = operand && write ? "operand-write" : write ? "write" : operand ? "operand" : undefined;
+            const annotations = [operand && "captured operand", write && "recorded write", objectHighlighted && "references selected object"].filter(Boolean);
+            return <div className={`machine-v2-register-row ${captures.length ? "machine-v2-register-captured" : ""} ${selectedLive ? "machine-v2-register-selected" : ""} ${objectHighlighted ? "machine-v2-register-object-highlighted" : ""}`}
+              role="row" key={slot.slot} data-observed-access={access}
+              aria-label={annotations.length ? `Register R${index}, ${annotations.join(", ")}` : undefined}>
               {showPhysical && <code role="cell" className="machine-v2-slot-cell" title={`StackValue ${formatAddress(slot.address)}`}>
                 <span className="machine-v2-slot-index">{slot.slot}</span>
                 {onInspectAddress

@@ -90,8 +90,7 @@ async function stepForward(page: Page, times = 1) {
 
 async function stepUntilLine(page: Page, line: number, maxSteps = 80) {
   for (let index = 0; index < maxSteps; index++) {
-    const text = await page.locator(".machine-v2-position-strip").innerText();
-    if (new RegExp(`\\bline ${line}\\b`).test(text)) return;
+    if (await page.locator(`.machine-v2-position-strip [data-live-line="${line}"]`).count()) return;
     await stepForward(page);
   }
   throw new Error(`Position did not reach line ${line} within ${maxSteps} VM steps`);
@@ -123,8 +122,10 @@ async function selectedObjectId(page: Page) {
   return id.innerText();
 }
 
-function mainViewTab(page: Page, name: string) {
-  return page.locator(".main-view-tabs").getByRole("tab", { name, exact: true });
+async function openMainView(page: Page, name: "Machine" | "GC") {
+  const nav = page.getByRole("navigation", { name: "Workspace view" });
+  if (name === "GC") await nav.locator("summary").click();
+  await nav.getByRole("button", { name: name === "GC" ? /^GC\b/ : /^Machine$/ }).click();
 }
 
 function parsePointer(text: string) {
@@ -202,7 +203,7 @@ for (const viewport of VIEWPORTS) {
       const stepBeforeGc = await stepNumber(page);
 
       // GC view lists the object as live before collection.
-      await mainViewTab(page, "GC").click();
+      await openMainView(page, "GC");
       await expect(page.locator(".gc-inspector")).toBeVisible({ timeout: 15_000 });
       await expect(page.locator(".gc-state-strip span")).toHaveCount(9);
       await expect(page.locator(".gc-state-strip .gc-state-active")).toHaveCount(1);
@@ -228,7 +229,7 @@ for (const viewport of VIEWPORTS) {
 
       // Return to the Machine. Advancing one VM instruction refreshes the still-pinned inspector:
       // the worker reports the same object identity as freed, proving the inspector did not retain it.
-      await mainViewTab(page, "Machine").click();
+      await openMainView(page, "Machine");
       await expect(page.locator(".machine-v2-machine")).toBeVisible();
       await unit.selectOption("instruction");
       await stepForward(page);
@@ -325,11 +326,11 @@ for (const viewport of VIEWPORTS) {
       await expect(page.locator(".machine-v2-object-pane")).toContainText("was freed at step");
       await expect(page.locator(".machine-v2-object-pane")).toContainText("no longer inspectable");
 
-      await mainViewTab(page, "GC").click();
+      await openMainView(page, "GC");
       await expect(page.locator(".gc-inspector")).toBeVisible({ timeout: 15_000 });
       const gcObject = page.locator(`.gc-lists .gc-object[title^="@0x${targetAddress.toString(16)} "]`);
       await expect(gcObject).toHaveCount(0);
-      await mainViewTab(page, "Machine").click();
+      await openMainView(page, "Machine");
       await expect(page.locator(".machine-v2-machine")).toBeVisible();
 
       const changesPanel = page.locator(".machine-v2-changes");
@@ -384,6 +385,8 @@ for (const viewport of VIEWPORTS) {
       expect(liveFramePc).not.toBe("");
       const register0Before = await registerValue(page, 0);
       const register1Before = await registerValue(page, 1);
+      const liveThread = page.locator(".machine-live-thread");
+      const threadBefore = await liveThread.innerText();
 
       await showPane(page, "instructions");
       const protoSelect = page.getByLabel("Viewed prototype");
@@ -410,7 +413,8 @@ for (const viewport of VIEWPORTS) {
       const positionAfter = (await page.locator(".machine-v2-position-strip").innerText()).replace(/\s+/g, " ");
       expect(positionAfter).toContain(`line ${liveLine}`);
       expect(positionAfter).toContain(`PC ${livePc}`);
-      expect(positionAfter).toContain("thread main");
+      expect(threadBefore).toMatch(/^thread (main|@0x[0-9a-f]+)$/);
+      await expect(liveThread).toHaveText(threadBefore);
       await showPane(page, "calls");
       await expect(frames).toHaveCount(frameCountBefore);
       await expect(liveFrame).toHaveCount(1);

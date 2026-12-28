@@ -1,0 +1,175 @@
+.machine-shell {
+  --bg-chrome: #edf1f6;
+  --bg-surface: #fff;
+  --bg-subtle: #f5f7fb;
+  --bg-selected: #e6effc;
+  --border-hairline: #ccd5e2;
+  --border-strong: #8494ab;
+  --ink-primary: #1e293b;
+  --ink-secondary: #41546c;
+  --ink-muted: #52657d;
+  --ink-link: #245b9c;
+  --state-pc-bg: #fff0ce;
+  --state-pc-ink: #6d4407;
+  --state-read-bg: #e6effc;
+  --state-read-ink: #254e85;
+  --state-write-bg: #e2f7eb;
+  --state-write-ink: #176043;
+  --state-alloc-bg: var(--state-write-bg);
+  --state-free-bg: #fbe8e9;
+  --state-free-ink: #9a2736;
+  --state-ref-bg: #f0e8f7;
+  --state-ref-ink: #65438e;
+  --chrome: var(--bg-chrome);
+  --surface: var(--bg-surface);
+  --subtle: var(--bg-subtle);
+  --line: var(--border-hairline);
+  --line-strong: var(--border-strong);
+  --ink: var(--ink-primary);
+  --muted: var(--ink-muted);
+  --blue: var(--ink-link);
+  --panel: var(--surface);
+  --text: var(--ink);
+  --border: var(--line);
+  --machine-border: var(--line);
+  --focus: var(--ink-link);
+  --accent: var(--ink-link);
+  --machine-v2-text: var(--ink);
+  --machine-v2-panel: var(--surface);
+  --machine-v2-border: var(--line);
+  color: var(--ink);
+}
+.machine-shell[data-machine-theme="dark"] {
+  color-scheme: dark;
+  --bg-chrome: #191f2a;
+  --bg-surface: #111722;
+  --bg-subtle: #1d2634;
+  --bg-selected: #223752;
+  --border-hairline: #343f52;
+  --border-strong: #62748e;
+  --ink-primary: #e6edf7;
+  --ink-secondary: #c2cfe0;
+  --ink-muted: #a8b8ce;
+  --ink-link: #a4c9ff;
+  --state-pc-bg: #392e21;
+  --state-pc-ink: #f4c87a;
+  --state-read-bg: #223752;
+  --state-read-ink: #b0d3ff;
+  --state-write-bg: #19382f;
+  --state-write-ink: #a7ebca;
+  --state-free-bg: #3d252e;
+  --state-free-ink: #ffb5bf;
+  --state-ref-bg: #342944;
+  --state-ref-ink: #e0bcff;
+}
+.machine-shell[data-machine-theme="light"] { color-scheme: light; }
+.machine-shell[data-machine-theme="light"] :is(.toolbar, .command-palette, .explore-nav-options) {
+  background: var(--chrome);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.machine-shell[data-machine-theme="light"] .toolbar :is(button, select, summary, .brand-mark, .speed-control, .command-palette input) {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+.machine-shell[data-machine-theme="light"] .toolbar :is(.brand, .version, .explore-nav-options span, .command-palette li span) { color: var(--ink-secondary); }
+.machine-shell[data-machine-theme="light"] .toolbar :is([aria-current="page"], [aria-pressed="true"], button:hover:not(:disabled)) { background: var(--bg-selected); }
+.machine-shell[data-machine-theme="light"] .toolbar .primary-button {
+  background: var(--state-write-bg);
+  color: var(--state-write-ink);
+  border-color: var(--border-strong);
+}
+.machine-shell[data-machine-theme="light"] .toolbar :focus-visible { outline-color: var(--ink-link); }
+
+.machine-shell :is(.pane-header, .console-panel, .status-bar, .disassembly-heading, .machine-entry-instruction) {
+  color: var(--ink);
+  background: var(--subtle);
+  border-color: var(--line);
+}
+.machine-shell :is(.pane-header span, .timeline-label, .timeline-current, .machine-v2-position-strip, .machine-v2-latest-change,
+  .machine-entry-instruction > span, .machine-entry-instruction small, .console-head strong, .console-head strong small,
+  .console-empty, .console-line > span, .disasm-pc, .disasm-line, .disasm-raw-hex, .disasm-operands, .hex-meta, .hex-heading,
+  .hex-address, .hex-ascii, .machine-diagram-status, .machine-diagram-evidence, .machine-v2-upvalue-cell > span) {
+  color: var(--ink-muted);
+}
+.machine-shell :is(.pane-header strong, .console-line > code, .hex-bytes, .disasm-opcode) { color: var(--ink); }
+.machine-shell .branch-target { color: var(--state-pc-ink); }
+.machine-shell .instruction-annotation { color: var(--state-ref-ink); }
+.machine-shell .annotation-empty { color: var(--muted); }
+.machine-shell :is(.console-head button, .machine-v2-slot-cell .machine-v2-slot-address) {
+  background: var(--surface);
+  color: var(--ink-link);
+  border-color: var(--line);
+}
+.machine-shell :is(.console-head button:disabled, .breakpoint-cell) { color: var(--muted); }
+.machine-shell .breakpoint-cell.breakpoint-on { color: var(--state-free-ink); }
+.machine-shell :is(.editor-content, .editor-codemirror .cm-editor, .console-body, .disassembly-row, .machine-menu) {
+  background: var(--surface);
+  color: var(--ink);
+}
+.machine-shell :is(.console-line, .console-body, .disassembly-row, .machine-v2-frame, .machine-v2-register-table,
+  .machine-v2-register-row, .machine-v2-frame-foot, .machine-v2-register-head button, .machine-v2-console-lines) {
+  border-color: var(--line);
+}
+.machine-shell :is(.disassembly-row:hover, .machine-diagram-row, .machine-diagram-object, .machine-diagram-relationships) { background: var(--subtle); }
+.machine-shell .machine-v2-bytecode-host .disassembly-row.active-instruction:not([data-live="true"]) {
+  background: var(--bg-selected);
+  border-left-color: var(--ink-link);
+}
+.machine-shell .machine-v2-bytecode-host .disassembly-row.live-instruction {
+  background: var(--state-pc-bg);
+  border-left-color: var(--state-pc-ink);
+}
+.machine-shell :is(.machine-v2-register-object-highlighted, .machine-v2-upvalue-cell) {
+  background: var(--state-ref-bg);
+  box-shadow: inset 3px 0 var(--state-ref-ink);
+}
+.machine-shell .machine-v2-frame-live { background: var(--state-pc-bg); }
+.machine-shell :is(.machine-v2-capture-address, .machine-diagram-relationships code) { color: var(--state-ref-ink); }
+.machine-shell :is(.machine-inspection-status, .editor-codemirror .cm-inspection-line, .editor-codemirror .cm-hover-line) {
+  background: var(--state-read-bg);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.machine-shell .editor-codemirror .cm-exec-active.cm-inspection-line {
+  background: linear-gradient(90deg, var(--state-read-bg) 50%, var(--state-pc-bg) 50%);
+}
+.machine-shell :is(.editor-codemirror .cm-gutters, .editor-codemirror .cm-activeLineGutter) { background: var(--chrome); color: var(--muted); }
+.machine-shell .editor-codemirror .cm-content { caret-color: var(--ink); }
+.machine-shell .editor-codemirror .cm-cursor { border-left-color: var(--ink); }
+.machine-shell .editor-codemirror .cm-selectionBackground { background: var(--bg-selected) !important; }
+.machine-shell :is(.compile-diagnostic, .compile-diagnostic small, .cm-error-line, .disassembly-stale, .machine-welcome-status.is-error) {
+  color: var(--state-free-ink);
+  background: var(--state-free-bg);
+}
+.machine-shell[data-machine-theme="dark"] .tok-keyword { color: #e0bcff; }
+.machine-shell[data-machine-theme="dark"] .tok-string { color: #a7ebca; }
+.machine-shell[data-machine-theme="dark"] .tok-number { color: #f4c87a; }
+.machine-shell[data-machine-theme="dark"] .tok-builtin { color: var(--ink-link); }
+.machine-shell[data-machine-theme="dark"] .tok-comment { color: var(--muted); }
+.machine-shell .machine-welcome-status:not(.is-error) { background: var(--state-read-bg); }
+.machine-shell .machine-status { background: var(--subtle); border-color: var(--line-strong); }
+.machine-shell .machine-status:is([data-status="Ready"], [data-status="Running"], [data-status="Finished"]) {
+  color: var(--state-write-ink);
+  background: var(--state-write-bg);
+}
+.machine-shell .machine-status[data-status="Paused"] { color: var(--state-pc-ink); background: var(--state-pc-bg); }
+.machine-shell .machine-status[data-status$="error"] { color: var(--state-free-ink); background: var(--state-free-bg); }
+.machine-register-evidence-key {
+  display: flex;
+  gap: 4px;
+  padding: 2px 8px 4px;
+  font: 9px var(--mono);
+}
+.machine-register-evidence-key span { padding: 2px 4px; border-radius: 3px; }
+.machine-shell :is([data-access="operand"], [data-observed-access="operand"]) {
+  background: var(--state-read-bg);
+  color: var(--state-read-ink);
+}
+.machine-shell :is([data-access="write"], [data-observed-access="write"], [data-observed-access="operand-write"]) {
+  background: var(--state-write-bg);
+  color: var(--state-write-ink);
+}
+.machine-shell [data-observed-access="operand-write"] { border-bottom-color: var(--state-read-ink); }
+.machine-shell .machine-v2-register-table { flex: 0 0 auto; min-height: 0; }

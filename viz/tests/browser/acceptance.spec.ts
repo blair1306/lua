@@ -11,12 +11,62 @@ async function waitRuntimeReady(page: Page) {
   );
 }
 
-function viewTab(page: Page, name: string) {
-  return page.locator(".main-view-tabs").getByRole("tab", { name, exact: true });
+async function openExploreView(page: Page, name: string) {
+  const nav = page.getByRole("navigation", { name: "Workspace view" });
+  await nav.locator("summary").click();
+  await nav.getByRole("button", { name: new RegExp(`^${name}\\b`) }).click();
 }
 
+test("workspace commands search and switch views from the keyboard", async ({ page }) => {
+  await page.goto("/");
+  await waitRuntimeReady(page);
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "Commands" });
+  const search = palette.getByRole("searchbox", { name: "Find a command" });
+  await expect(search).toBeFocused();
+  await search.fill("original c");
+  await search.press("ArrowDown");
+  const reference = palette.getByRole("button", { name: /^Reference/ });
+  await expect(reference).toBeFocused();
+  await reference.press("Enter");
+  await expect(palette).toBeHidden();
+  await expect(page.locator('.main-view-tabs [aria-current="page"]')).toHaveText("Explore · Reference");
+  await expect(page.locator(".timeline-current")).toHaveText("Step 00000");
+});
+
+test("Explore and Learn offer focused tools and a direct chapter index", async ({ page }) => {
+  await page.goto("/");
+  await waitRuntimeReady(page);
+  const nav = page.getByRole("navigation", { name: "Workspace view" });
+  await nav.locator("summary").click();
+  await nav.getByRole("button", { name: /^All tools/ }).click();
+  const explore = page.getByRole("region", { name: "Explore the machine" });
+  await expect(explore.getByRole("button", { name: /^Compiler/ })).toBeVisible();
+  await expect(explore.getByRole("button", { name: /^Reference/ })).toBeVisible();
+  await expect(page.locator(".timeline-current")).toHaveText("Step 00000");
+  await explore.getByRole("button", { name: "Open the Map of Lua" }).click();
+  await page.getByText("Browse all 14 chapters", { exact: false }).click();
+  const index = page.locator(".map-chapter-index");
+  await expect(index.getByRole("button")).toHaveCount(14);
+  await index.getByRole("button", { name: "Metamethods", exact: true }).click();
+  await expect(page.locator(".study-grid")).toBeVisible();
+  await expect(page.locator(".workspace-select option:checked")).toHaveText(/Metamethods$/);
+});
+
+test("the context inspector opens the selected opcode in C without advancing the VM", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".machine-status").getByText("Ready", { exact: true }).waitFor();
+  await page.locator('[data-pc="1"] .disassembly-select').click();
+  const inspector = page.getByRole("region", { name: "Context inspector" });
+  await expect(inspector).toContainText("PC 1 · NEWTABLE");
+  await inspector.getByRole("button", { name: "Open opcode in C" }).click();
+  await expect(page.locator(".reference-pane")).toBeVisible();
+  await expect(page.locator(".timeline-event")).toContainText("Opcode dispatch case NEWTABLE");
+  await expect(page.locator(".timeline-current")).toHaveText("Step 00000");
+});
+
 async function openGuideMap(page: Page) {
-  await viewTab(page, "Guide").click();
+  await page.getByRole("navigation", { name: "Workspace view" }).getByRole("button", { name: "Learn", exact: true }).click();
   await expect(page.locator(".map-view")).toBeVisible();
   await expect(page.locator(".workspace-select select")).toBeVisible();
 }
@@ -85,10 +135,8 @@ async function goToLessonStop(page: Page, stopId: string) {
 test("Machine opens first and Guide opens Map of Lua with layers, connections and coverage", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(".machine-v2-machine")).toBeVisible();
-  await expect(page.locator(".main-view-tabs [role=tab]")).toHaveText([
-    "Machine", "Compiler", "Memory", "GC", "Reference", "Guide",
-  ]);
-  await expect(page.locator(".main-view-tabs [aria-selected=true]")).toHaveText("Machine");
+  await expect(page.locator(".main-view-tabs > button, .main-view-tabs summary")).toHaveText(["Machine", "Explore", "Learn"]);
+  await expect(page.locator('.main-view-tabs [aria-current="page"]')).toHaveText("Machine");
   await expect(page.locator(".timeline-current")).toHaveText("Step 00000");
   await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".workspace-select")).toHaveCount(0);
@@ -484,7 +532,7 @@ test("CodeMirror editor marks breakpoints, highlights syntax, and keeps stale di
 test("canvas heap map is keyboard accessible and Memory exposes all saved presets", async ({ page }) => {
   await page.goto("/");
   await waitRuntimeReady(page);
-  await viewTab(page, "Memory").click();
+  await openExploreView(page, "Memory");
   await expect(page.locator(".workbench-grid")).toBeVisible({ timeout: 15_000 });
   const canvas = page.locator("canvas.heap-canvas");
   await expect(canvas).toBeVisible();
@@ -634,7 +682,7 @@ test("reverse line and GC stepping restore earlier positions through replay", as
   await expect.poll(stepNumber).toBeGreaterThan(reverseStep);
   expect(await lineOf()).toBe(beforeLine);
 
-  await viewTab(page, "GC").click();
+  await openExploreView(page, "GC");
   await expect(page.locator(".gc-inspector summary")).toBeVisible({ timeout: 15_000 });
   await unit.selectOption("gc");
   await expect(page.locator(".step-unit-warning")).toHaveText("explicit GC action");
@@ -661,7 +709,7 @@ test("hex viewer virtualizes the full WASM memory window beyond the focused read
   test.setTimeout(90_000);
   await page.goto("/");
   await waitRuntimeReady(page);
-  await viewTab(page, "Memory").click();
+  await openExploreView(page, "Memory");
   await expect(page.locator(".workbench-grid")).toBeVisible({ timeout: 15_000 });
   await page.getByRole("button", { name: "Hex", exact: true }).click();
   const scroller = page.getByLabel("Virtualized WASM memory hex viewer");
@@ -687,8 +735,8 @@ test("hex viewer virtualizes the full WASM memory window beyond the focused read
 test("Editor and Compiler tabs switch between editing and live compiler inspection", async ({ page }) => {
   await page.goto("/");
   await waitRuntimeReady(page);
-  await viewTab(page, "Compiler").click();
-  await expect(viewTab(page, "Compiler")).toHaveAttribute("aria-selected", "true");
+  await openExploreView(page, "Compiler");
+  await expect(page.locator('.main-view-tabs [aria-current="page"]')).toHaveText("Explore · Compiler");
   await expect(page.locator(".workbench-grid")).toBeVisible({ timeout: 15_000 });
   const editorTabs = page.locator(".editor-view-tabs");
   const editorTab = editorTabs.getByRole("tab", { name: "Editor", exact: true });
@@ -717,7 +765,7 @@ test("Table Lab decodes and displays Limbox and getlastfree for large hash table
   test.setTimeout(90_000);
   await page.goto("/");
   await waitRuntimeReady(page);
-  await viewTab(page, "Memory").click();
+  await openExploreView(page, "Memory");
   await expect(page.locator(".workbench-grid")).toBeVisible({ timeout: 15_000 });
   await page.getByLabel("Lua source editor").fill(`local t = {}\nfor i = 1, 40 do\n  t["key" .. i] = i\nend\nreturn t`);
   await page.waitForTimeout(800);
@@ -780,7 +828,7 @@ test("virtualized disassembly renders only windowed rows and scrolls to far opco
 test("unified stack shows max(top, ci.top) and expands to reserved stack capacity", async ({ page }) => {
   await page.goto("/");
   await waitRuntimeReady(page);
-  await viewTab(page, "Memory").click();
+  await openExploreView(page, "Memory");
   await expect(page.locator(".stack-window-bar")).toContainText("L->top", { timeout: 15_000 });
   await expect(page.locator(".stack-window-bar")).toContainText("ci->top");
   const bar = await page.locator(".stack-window-bar").innerText();

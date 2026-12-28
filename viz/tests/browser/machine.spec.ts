@@ -183,10 +183,10 @@ for (const viewport of VIEWPORTS) {
       await page.goto("/");
       await expect(page.locator(".machine-v2-machine")).toBeVisible();
       await expect(page.locator(".timeline-current")).toHaveText("Step 00000");
-      await expect(page.locator(".main-view-tabs [role=tab]")).toHaveText([
-        "Machine", "Compiler", "Memory", "GC", "Reference", "Guide",
-      ]);
-      await expect(page.locator(".main-view-tabs [aria-selected=true]")).toHaveText("Machine");
+      await expect(page.locator(".main-view-tabs > button, .main-view-tabs summary")).toHaveText(["Machine", "Explore", "Learn"]);
+      await expect(page.locator('.main-view-tabs [aria-current="page"]')).toHaveText("Machine");
+      await expect(page.locator(".machine-status")).toHaveText("Ready");
+      await expect(page.getByLabel("Choose an example")).toBeHidden();
       await expect(page.locator(".workspace-select")).toHaveCount(0);
       await expect(page.locator(".guide-pane, .guide-lesson, .study-grid, .lesson-actions")).toHaveCount(0);
       await expect(page.locator(".reference-pane, .source-pane, .compiler-tab")).toHaveCount(0);
@@ -277,12 +277,13 @@ for (const viewport of VIEWPORTS) {
       await showPane(page, "operation");
       await expect(page.locator(".machine-v2-opcode")).toHaveText("SETFIELD");
       const operation = page.locator(".machine-v2-operation");
-      const instructionDiagram = page.locator("[data-machine-area=\"operation\"] .instruction-visual__diagram");
-      await expect(instructionDiagram).toBeVisible();
-      const instructionCardFill = await instructionDiagram.locator(".instruction-visual__node rect").first().evaluate(
-        (node) => getComputedStyle(node).fill,
-      );
-      expect(instructionCardFill).not.toBe("rgba(0, 0, 0, 0)");
+      const effects = page.locator(".instruction-visual").getByRole("region", { name: "Recorded effects" });
+      await expect(effects).toBeVisible();
+      await expect(effects).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(effects).toContainText("integer 42 → integer 100");
+      await effects.getByRole("button", { name: "table field x changed", exact: true }).click();
+      await expect(page.locator(".timeline-current")).toHaveText("Step 00005");
+      await expect(page.locator(".machine-v2-object-id")).toHaveText(sharedId);
       await expect(operation).toContainText("OP_SETFIELD");
       await expect(operation).toContainText("PC 5");
       await expect(operation).toContainText("line 3");
@@ -439,6 +440,15 @@ for (const viewport of VIEWPORTS) {
       await expect(integerOp).toContainText("next fallback instruction was skipped");
       await expect(integerOp).toContainText("register R2 changed");
       await expect(integerOp).toContainText("nil → integer 30");
+      const evidence = page.locator(".instruction-visual");
+      await expect(evidence.getByRole("region", { name: "Recorded effects" })).toContainText("nil → integer 30");
+      await expect(evidence.getByRole("region", { name: "Recorded control flow" })).toContainText("→ PC 5");
+      const input = evidence.getByRole("button", { name: "R0 (a)", exact: true });
+      await input.click();
+      await showPane(page, "calls");
+      await expect(page.getByRole("row", { name: "Register R0, captured operand", exact: true }))
+        .toHaveClass(/machine-v2-register-selected/);
+      await expect(page.getByRole("row", { name: /Register R2,.*recorded write/ })).toContainText("30");
       await finishProgram(page);
       expect(await returnedText(page)).toContain("1 returned: 30 [integer]");
 
@@ -639,6 +649,9 @@ for (const viewport of VIEWPORTS) {
       const banner = page.locator(".machine-v2-banner");
       await expect(banner).toContainText("Inspecting PC 1 · live PC 5");
       await expect(banner).toContainText("Return to execution");
+      const context = page.getByRole("region", { name: "Context inspector" });
+      await expect(context).toContainText("PC 1 · NEWTABLE");
+      await expect(context.getByRole("button", { name: "Open opcode in C" })).toBeVisible();
       await expect(page.locator(".timeline-current")).toHaveText("Step 00004");
       await expect(page.locator(".disassembly-row.active-instruction")).toHaveAttribute("data-pc", "1");
       await expect(page.locator(".disassembly-row[data-live=\"true\"]")).toHaveAttribute("data-pc", "5");
@@ -774,7 +787,7 @@ for (const viewport of VIEWPORTS) {
       await page.locator(".machine-v2-operation").getByText("C implementation", { exact: true }).click();
       await page.locator(".machine-v2-operation").getByRole("button", { name: /C implementation/ }).click();
       await expect(page.locator(".reference-pane")).toBeVisible({ timeout: 20_000 });
-      await expect(page.locator(".main-view-tabs [aria-selected=true]")).toHaveText("Reference");
+      await expect(page.locator('.main-view-tabs [aria-current="page"]')).toHaveText("Explore · Reference");
       await expect(page.locator(".reference-pane .source-pane")).toBeVisible();
       const sourceSelect = page.locator(".reference-pane select[aria-label=\"C source file\"]");
       await expect(sourceSelect).toBeVisible();
@@ -788,7 +801,7 @@ for (const viewport of VIEWPORTS) {
       await expect(sourceSelect).toHaveValue("lobject.h");
       await expect(page.locator(".reference-pane .source-jump-line .line-number")).toHaveText("358");
 
-      await page.locator(".main-view-tabs").getByRole("tab", { name: "Machine", exact: true }).click();
+      await page.locator(".main-view-tabs").getByRole("button", { name: "Machine", exact: true }).click();
       await expect(page.locator(".machine-v2-machine")).toBeVisible();
       await expect(page.locator(".timeline-current")).toHaveText("Step 00004");
       await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", DEMO);
@@ -814,7 +827,7 @@ for (const viewport of VIEWPORTS) {
       const objectId = await selectedObjectId(page);
       const historyText = await page.locator(".machine-v2-changes").innerText();
 
-      await page.locator(".main-view-tabs").getByRole("tab", { name: "Guide", exact: true }).click();
+      await page.locator(".main-view-tabs").getByRole("button", { name: "Learn", exact: true }).click();
       await expect(page.locator(".map-view")).toBeVisible();
       await expect(page.getByRole("heading", { name: "Map of Lua" })).toBeVisible();
       await expect(page.locator(".workspace-select select")).toHaveValue("-1");
@@ -827,7 +840,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.locator(".map-connection-detail")).toContainText("Callee");
       await expect(page.locator(".map-connection-detail")).toContainText("Data crossing");
 
-      await page.locator(".main-view-tabs").getByRole("tab", { name: "Machine", exact: true }).click();
+      await page.locator(".main-view-tabs").getByRole("button", { name: "Machine", exact: true }).click();
       await expect(page.locator(".machine-v2-machine")).toBeVisible();
       await expect(page.locator(".timeline-current")).toHaveText("Step 00004");
       await expect(page.locator(".editor-codemirror")).toHaveAttribute("data-code", DEMO);

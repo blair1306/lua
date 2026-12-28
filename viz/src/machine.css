@@ -16,13 +16,13 @@
   --m2-link: var(--ink-link, #1D4ED8);
   --m2-pc: var(--state-pc-bg, #FFF3BF);
   --m2-write: var(--state-write-bg, #FCE8E6);
-  --m2-write-ink: #991B1B;
+  --m2-write-ink: var(--state-write-ink, #991B1B);
   --m2-read: var(--state-read-bg, #E8F0FE);
-  --m2-read-ink: #1E3A5F;
+  --m2-read-ink: var(--state-read-ink, #1E3A5F);
   --m2-alloc: var(--state-alloc-bg, #E6F4EA);
-  --m2-alloc-ink: #137333;
+  --m2-alloc-ink: var(--state-write-ink, #137333);
   --m2-free: var(--state-free-bg, #F1F3F4);
-  --m2-free-ink: #7F1D1D;
+  --m2-free-ink: var(--state-free-ink, #7F1D1D);
   --m2-mono: "SF Mono", "JetBrains Mono", "Menlo", monospace;
   --m2-ui: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
   color: var(--m2-ink);
@@ -530,7 +530,7 @@
   border-style: dashed;
   border-color: #C6A254;
   background: var(--m2-pc);
-  color: #6B4700;
+  color: var(--state-pc-ink, #6B4700);
 }
 
 .machine-v2-badge-unavailable,
@@ -557,7 +557,7 @@
 .machine-v2-badge-displacement {
   border-color: #C6A254;
   background: var(--m2-pc);
-  color: #6B4700;
+  color: var(--state-pc-ink, #6B4700);
 }
 
 .machine-v2-badge-resize {
@@ -675,7 +675,7 @@
 .machine-v2-notice-partial {
   border-left-color: #B98B2E;
   background: var(--m2-pc);
-  color: #5B3E00;
+  color: var(--state-pc-ink, #5B3E00);
 }
 
 .machine-v2-notice-unavailable {
@@ -859,7 +859,7 @@
   border-left-style: dashed;
   border-left-color: #B98B2E;
   background: var(--m2-pc);
-  color: #5B3E00;
+  color: var(--state-pc-ink, #5B3E00);
 }
 
 .machine-v2-outcome-card-terminal,

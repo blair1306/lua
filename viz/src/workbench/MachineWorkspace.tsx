@@ -1,15 +1,45 @@
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import "../machine.css";
 
 export type WorkspaceAreaKey = "editor" | "instructions" | "calls" | "operation" | "objects";
 
 export const WORKSPACE_AREAS: Array<{ key: WorkspaceAreaKey; title: string; hint: string }> = [
-  { key: "editor", title: "Lua", hint: "editor · draft" },
-  { key: "instructions", title: "Instructions", hint: "bytecode · prototypes" },
-  { key: "calls", title: "Call stack / Registers", hint: "frames · live registers" },
-  { key: "operation", title: "Current operation", hint: "last transition · next step" },
-  { key: "objects", title: "Object memory", hint: "objects · storage · references" },
+  { key: "editor", title: "Lua", hint: "Source" },
+  { key: "instructions", title: "Instructions", hint: "Bytecode" },
+  { key: "calls", title: "Call stack / Registers", hint: "Machine state" },
+  { key: "operation", title: "Current operation", hint: "Instruction effects" },
+  { key: "objects", title: "Object memory", hint: "Heap" },
 ];
+
+const DEFAULT_SPLITS = [32, 69, 57] as const;
+type Splits = [number, number, number];
+type Split = 0 | 1 | 2;
+const SPLIT_STORAGE = "lua-lab-machine-splits";
+const SPLITTERS = [
+  { index: 0, area: "editor", label: "Resize source and bytecode" },
+  { index: 1, area: "instructions", label: "Resize bytecode and machine state" },
+  { index: 2, area: "editor", label: "Resize upper panes and effects" },
+] as const;
+
+const boundsFor = (index: Split, [first, second]: Splits): [number, number] =>
+  index === 0 ? [22, second - 22] : index === 1 ? [first + 22, 78] : [36, 72];
+
+function loadSplits(): Splits {
+  try {
+    const values: unknown = JSON.parse(window.localStorage.getItem(SPLIT_STORAGE) ?? "null");
+    if (Array.isArray(values) && values.length === 3
+      && values.every((value) => typeof value === "number" && Number.isFinite(value))) {
+      const splits = values as Splits;
+      if (SPLITTERS.every(({ index }) => {
+        const [min, max] = boundsFor(index, splits);
+        return splits[index] >= min && splits[index] <= max;
+      })) return splits;
+    }
+  } catch {
+    // Resizing still works when storage is unavailable.
+  }
+  return [...DEFAULT_SPLITS];
+}
 
 export type MachineWorkspaceProps = {
   /** Lua editor slot (existing EditorPane or a compatible node). */
@@ -60,6 +90,10 @@ export function MachineWorkspace({
   };
   const baseId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [splits, setSplits] = useState(loadSplits);
+  const liveSplits = useRef(splits);
+  const drag = useRef<{ pointerId: number; from: number; size: number; start: number }>();
   const contents: Record<WorkspaceAreaKey, ReactNode> = {
     editor,
     instructions: typeof instructions === "function" ? instructions() : instructions,
@@ -83,6 +117,24 @@ export function MachineWorkspace({
     tabRefs.current[next.key]?.focus();
   };
 
+  const saveSplits = () => {
+    try { window.localStorage.setItem(SPLIT_STORAGE, JSON.stringify(liveSplits.current)); } catch { /* Optional preference. */ }
+  };
+  const setSplit = (index: Split, value: number) => {
+    const next: Splits = [...liveSplits.current];
+    const [min, max] = boundsFor(index, next);
+    next[index] = Math.round(Math.max(min, Math.min(max, value)) * 10) / 10;
+    liveSplits.current = next;
+    setSplits(next);
+  };
+  const [first, second, row] = splits;
+  const gridStyle = {
+    "--machine-source-width": `${first}%`,
+    "--machine-state-boundary": `${second}%`,
+    "--machine-bytecode-width": `${second - first}%`,
+    "--machine-top-height": `${row}%`,
+  } as CSSProperties;
+
   return <div className={`machine-v2-machine ${className ?? ""}`} aria-label={ariaLabel}>
     {banner ? <div className="machine-v2-banner">{banner}</div> : null}
     <div className="machine-v2-narrow-tabs" role="tablist" aria-label="Workspace panes">
@@ -105,7 +157,7 @@ export function MachineWorkspace({
         </button>;
       })}
     </div>
-    <div className="machine-v2-grid">
+    <div className="machine-v2-grid" ref={gridRef} style={gridStyle}>
       {WORKSPACE_AREAS.map((area) => {
         const content = contents[area.key];
         const hasContent = content !== undefined && content !== null && content !== false;
@@ -115,6 +167,7 @@ export function MachineWorkspace({
           id={`machine-v2-area-${baseId}-${area.key}`}
           className={`machine-v2-area machine-v2-area-${area.key} ${active ? "machine-v2-area-active" : ""}`}
           aria-label={area.title}
+          tabIndex={-1}
           data-machine-area={area.key}
           data-narrow-active={active ? "true" : "false"}
         >
@@ -130,6 +183,62 @@ export function MachineWorkspace({
             </div>}
           </div>
         </section>;
+      })}
+      {SPLITTERS.map(({ index, area, label }) => {
+        const vertical = index !== 2;
+        const [min, max] = boundsFor(index, splits);
+        return <div
+          key={index}
+          role="separator"
+          tabIndex={0}
+          aria-label={label}
+          aria-controls={`machine-v2-area-${baseId}-${area}`}
+          aria-orientation={vertical ? "vertical" : "horizontal"}
+          aria-valuemin={min}
+          aria-valuemax={max}
+          aria-valuenow={splits[index]}
+          aria-valuetext={`${splits[index]} percent`}
+          title={`${label} · arrow keys to resize, Enter to reset`}
+          className={`machine-splitter machine-splitter-${index}`}
+          onPointerDown={(event) => {
+            const rect = gridRef.current?.getBoundingClientRect();
+            if (!rect || event.button !== 0 || !event.isPrimary) return;
+            event.currentTarget.focus();
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = {
+              pointerId: event.pointerId,
+              from: vertical ? event.clientX : event.clientY,
+              size: vertical ? rect.width : rect.height,
+              start: liveSplits.current[index],
+            };
+          }}
+          onPointerMove={(event) => {
+            const active = drag.current;
+            if (!active || active.pointerId !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            const coordinate = vertical ? event.clientX : event.clientY;
+            setSplit(index, active.start + 100 * (coordinate - active.from) / active.size);
+          }}
+          onLostPointerCapture={(event) => {
+            if (drag.current?.pointerId !== event.pointerId) return;
+            drag.current = undefined;
+            saveSplits();
+          }}
+          onDoubleClick={() => { setSplit(index, DEFAULT_SPLITS[index]); saveSplits(); }}
+          onKeyDown={(event) => {
+            const current = liveSplits.current[index];
+            const delta = event.shiftKey ? 1 : 4;
+            const decrease = vertical ? "ArrowLeft" : "ArrowUp";
+            const increase = vertical ? "ArrowRight" : "ArrowDown";
+            if (event.key === decrease) setSplit(index, current - delta);
+            else if (event.key === increase) setSplit(index, current + delta);
+            else if (event.key === "Home") setSplit(index, min);
+            else if (event.key === "End") setSplit(index, max);
+            else if (event.key === "Enter") setSplit(index, DEFAULT_SPLITS[index]);
+            else return;
+            event.preventDefault();
+            saveSplits();
+          }}
+        />;
       })}
     </div>
     {bottom ? <div className="machine-v2-bottom">{bottom}</div> : null}

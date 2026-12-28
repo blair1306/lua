@@ -31,6 +31,9 @@ import { registerAccess } from "../engine/registerAccess";
 import { deriveCausality } from "../engine/causality";
 import { MachineFramesPane } from "./MachineFramesPane";
 import { MachineWorkspace, type WorkspaceAreaKey } from "./MachineWorkspace";
+import { CommandPalette } from "./CommandPalette";
+import { ContextInspector } from "./ContextInspector";
+import { ExplorePane } from "./ExplorePane";
 import { ExecutionTimeline, type ExecutionTimelineItem } from "./ExecutionTimeline";
 import { MachineWelcome, MACHINE_WELCOME_EXAMPLES } from "./MachineWelcome";
 import { MachineDiagram } from "./MachineDiagram";
@@ -83,6 +86,16 @@ const demo = `local a = { x = 42 }
 local b = a
 b.x = 100
 return a.x`;
+
+const MACHINE_THEME_KEY = "lua-lab-machine-theme";
+
+function loadMachineTheme(): "light" | "dark" {
+  try {
+    return window.localStorage.getItem(MACHINE_THEME_KEY) === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
 
 const MACHINE_VISUAL_EXPERIMENTS = [
   {
@@ -141,7 +154,7 @@ const COMPARATIVE_VARIANTS = [
 type ComparativePendingAction = { action: ComparativeAction; mode: "step" | "run" };
 type ComparativeCapture = { actionId: string; variantId: string; mode: "step" | "run"; transitions: Array<{ actionId: string; transition: LuaTransition }> };
 
-type WorkspaceMode = "machine" | "compiler" | "memory" | "gc" | "reference" | "guide" | "map" | "guided" | "workbench";
+type WorkspaceMode = "machine" | "explore" | "compiler" | "memory" | "gc" | "reference" | "guide" | "map" | "guided" | "workbench";
 
 type HistoryPager = {
   entries: LuaHistoryEntry[];
@@ -287,6 +300,7 @@ function getBranchTarget(decoded: DecodedInstruction, pc: number): number | unde
 }
 
 function App() {
+  const [machineTheme, setMachineTheme] = useState(loadMachineTheme);
   const [code, setCode] = useState(demo);
   const [machineDraft, setMachineDraft] = useState(demo);
   const [machineBreakpoints, setMachineBreakpoints] = useState<number[]>([]);
@@ -372,6 +386,7 @@ function App() {
   const [changeSeekStatus, setChangeSeekStatus] = useState<string>();
   const [historyTicket, setHistoryTicket] = useState(0);
   const [objectTarget, setObjectTarget] = useState<{ address?: number; objectId?: string }>();
+  const [explicitObjectInspection, setExplicitObjectInspection] = useState(false);
   const [selectedObject, setSelectedObject] = useState<LuaObjectInspection>();
   const [objectError, setObjectError] = useState<string>();
   const [stepUnit, setStepUnit] = useState<"instruction" | "line" | "micro" | "gc">("instruction");
@@ -732,6 +747,7 @@ function App() {
     }
   };
   const switchView = (next: WorkspaceMode) => {
+    if (next === workspaceMode) return;
     if (workspaceMode === "machine") {
       setMachineDraft(code);
       setMachineBreakpoints(sourceBreakpoints);
@@ -743,7 +759,7 @@ function App() {
       setSelectedTransitionId(undefined);
       setSelectedChangeId(undefined);
       setSelectedPc(undefined);
-       setNarrowWorkspaceTab("editor");
+      setNarrowWorkspaceTab("editor");
       return;
     }
     if (next === "compiler" || next === "memory" || next === "gc") {
@@ -890,6 +906,7 @@ function App() {
     setTransition(undefined);
     setTransitions([]);
     setHistoryRange(undefined);
+    setExplicitObjectInspection(false);
     setObjectTarget(undefined);
     setSelectedObject(undefined);
     setObjectError(undefined);
@@ -1114,6 +1131,7 @@ function App() {
     setSnapshot(undefined);
     setTransition(undefined);
     setTransitions([]);
+    setExplicitObjectInspection(false);
     setObjectTarget(undefined);
     setSelectedObject(undefined);
     setObjectError(undefined);
@@ -1689,6 +1707,7 @@ function App() {
       setTransition(undefined);
       setTransitions([]);
       setHistoryRange(undefined);
+      setExplicitObjectInspection(false);
       setObjectTarget(undefined);
       setSelectedObject(undefined);
       setObjectError(undefined);
@@ -2081,6 +2100,14 @@ function App() {
     ? transitions.find((entry) => entry.id === selectedTransitionId)
     : undefined;
   const displayedTransition = selectedHistoricalTransition ?? transition;
+  const executionThread = threads.find((thread) => thread.isActive);
+  const executionFrame = snapshot?.callInfos.find((frame) => frame.current && frame.isLua);
+  const liveRegisterEvidence = !selectedHistoricalTransition && !inspectedThread
+    && transition?.kind === "instruction" && transition.toStep === snapshot?.step
+    && transition.toStep - transition.fromStep === 1
+    && transition.thread !== null && transition.thread === executionThread?.address
+    && transition.frameAddress !== null && transition.frameAddress === executionFrame?.address
+    ? transition : undefined;
   const liveSummaryChange = transition
     ? [...transition.changes].reverse().find((change) => change.before || change.after)
     : undefined;
@@ -2244,6 +2271,7 @@ function App() {
     const nextTarget = target.objectId
       ? { objectId: target.objectId }
       : target.address !== undefined ? { address: target.address } : undefined;
+    setExplicitObjectInspection(!!nextTarget);
     if (nextTarget?.objectId === objectTarget?.objectId && nextTarget?.address === objectTarget?.address) return;
     setSelectedObject(undefined);
     setObjectTarget(nextTarget);
@@ -2393,11 +2421,13 @@ function App() {
     if (target) selectObjectTarget(target);
   };
   const returnToObjectExecution = () => {
+    setExplicitObjectInspection(false);
     setObjectTarget(undefined);
     setSelectedObject(undefined);
     setObjectError(undefined);
   };
-  const storedView: WorkspaceData["view"] = workspaceMode === "machine" || workspaceMode === "reference" || workspaceMode === "map" || workspaceMode === "guided"
+  const storedView: WorkspaceData["view"] = workspaceMode === "explore" ? "machine"
+    : workspaceMode === "machine" || workspaceMode === "reference" || workspaceMode === "map" || workspaceMode === "guided"
     ? workspaceMode
     : "workbench";
   const activeBreakpoints = workspaceMode === "machine" ? machineBreakpoints : sourceBreakpoints;
@@ -2484,6 +2514,7 @@ function App() {
     setWorkspaceMode("machine");
     setTransition(undefined);
     setTransitions([]);
+    setExplicitObjectInspection(false);
     setObjectTarget(undefined);
     setSelectedObject(undefined);
     setPinned(["lobject.h", "lstate.h"]);
@@ -2698,8 +2729,16 @@ function App() {
       </select>}
       {selectedPc !== undefined && <button type="button" className="machine-v2-button" onClick={() => { setSelectedPc(undefined); setSelectedProtoAddress(snapshot?.event.proto); setSelectedRegister(undefined); }}>Follow live PC</button>}
     </header>
+    {selectedPc !== undefined && selectedDecoded && <div className="machine-v2-decoded-selection">
+      <strong>Selected · PC {selectedPc}</strong>
+      <code>{describeInstruction(selectedDecoded).expression}</code>
+    </div>}
     {compileDiagnostic && <div className="disassembly-stale" role="status">Stale disassembly · retained from the last valid compile until the current error is fixed.</div>}
-    {decodedRows.length ? <VirtualDisassembly
+    {decodedRows.length ? <>
+      <div className="disassembly-heading" aria-hidden="true">
+        <span>·</span><span>PC</span><span>Line</span><span>Word</span><span>Opcode</span><span>Operands</span><span>Details</span>
+      </div>
+      <VirtualDisassembly
       rows={decodedRows}
       activePc={activePc}
       livePc={viewedProtoHasLivePc ? livePc : undefined}
@@ -2713,7 +2752,8 @@ function App() {
           ? current.filter((key) => key !== bpKey)
           : [...current, bpKey]);
       }}
-    /> : <div className="machine-v2-empty" role="status"><strong>Instructions unavailable</strong><p>{compileDiagnostic ? "Fix the compile error to rebuild bytecode." : "Wait for the Lua compiler."}</p></div>}
+      />
+    </> : <div className="machine-v2-empty" role="status"><strong>Instructions unavailable</strong><p>{compileDiagnostic ? "Fix the compile error to rebuild bytecode." : "Wait for the Lua compiler."}</p></div>}
   </section>;
   const causalityRegister = selectedRegister
     ?? [...(displayedTransition?.changes ?? [])].reverse().find((change) => change.register !== undefined)?.register;
@@ -2805,6 +2845,52 @@ function App() {
       : objectTarget;
   const highlightedObjectAddress = highlightedTarget?.address
     ?? (highlightedTarget?.objectId === selectedObject?.objectId ? selectedObject?.address : undefined);
+  const clearContextInspection = () => {
+    returnToExecution();
+    returnToObjectExecution();
+  };
+  const focusMachineArea = (area: WorkspaceAreaKey) => {
+    setNarrowWorkspaceTab(area);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-machine-area="${area}"]`)?.focus());
+  };
+  const inspectSelectedOpcodeSource = (name: string, line: number) => {
+    navigateToSource("lvm.c", line);
+    setMessage(`Opcode dispatch case ${name} · lvm.c:${line}`);
+    switchView("reference");
+  };
+  const contextInspector = selectedRegister !== undefined && !inspectedThread ? <ContextInspector
+    kind={selectedHistoricalTransition ? "Register · recorded history" : "Register"}
+    title={machineCausality?.label ?? `R${selectedRegister}`}
+    detail={machineCausality?.lastWrite
+      ? `Last recorded write · step ${machineCausality.lastWrite.step ?? "—"} · ${machineCausality.lastWrite.arrow}`
+      : machineCausality?.writeMessage}
+    onClear={clearContextInspection}
+  >
+    {machineCausality?.available && machineCausality.currentValueText && <code>Live: {machineCausality.currentValueText}</code>}
+    {selectedRegisterPointerAddress !== undefined && <button type="button" className="machine-v2-button" onClick={() => {
+      selectObjectTarget({ address: selectedRegisterPointerAddress });
+      setSelectedRegister(undefined);
+      setSelectedPc(undefined);
+      focusMachineArea("objects");
+    }}>Inspect referenced object</button>}
+    <button type="button" className="machine-v2-button" onClick={() => focusMachineArea("calls")}>Show registers</button>
+  </ContextInspector> : selectedPc !== undefined && selectedDecoded ? <ContextInspector
+    kind="Bytecode · static decode"
+    title={`PC ${selectedPc} · ${selectedDecoded.name}`}
+    detail={instructionExplanation?.expression}
+    onClear={clearContextInspection}
+  >
+    {selectedDecoded && selectedOpcodeLine !== undefined && <button type="button" className="machine-v2-button"
+      onClick={() => inspectSelectedOpcodeSource(selectedDecoded.name, selectedOpcodeLine)}>Open opcode in C</button>}
+  </ContextInspector> : selectedObject && explicitObjectInspection ? <ContextInspector
+    kind="Heap object"
+    title={`${selectedObject.kind} #${selectedObject.objectId}`}
+    detail={`${selectedObject.references.length} outgoing references captured`}
+    onClear={clearContextInspection}
+  >
+    <button type="button" className="machine-v2-button" onClick={() => focusMachineArea("objects")}>Show heap object</button>
+    <button type="button" className="machine-v2-button" onClick={openObjectImplementation}>Open object type in C</button>
+  </ContextInspector> : null;
   const machineVisualClosureCaptures = selectedObject?.kind === "closure"
     ? [{
         closureAddress: selectedObject.address,
@@ -2872,8 +2958,8 @@ function App() {
     if (code === action.variant.program) setProgramReloadToken((current) => current + 1);
     setMessage(`${action.variant.label} selected for explicit ${mode === "run" ? "Run" : "Step"} · loading before execution`);
   };
-  const machineOperation = <div className="machine-v2-operation-stack">
-    {snapshot?.step === 0 && !transition
+  const atProgramStart = snapshot?.step === 0 && !transition;
+  const machineExamples = atProgramStart
       ? <MachineWelcome
         programText={code}
         bytecodeCount={decodedRows.length}
@@ -2912,8 +2998,31 @@ function App() {
           setVisualExperimentResetKey((value) => value + 1);
         }}
       />
-      : <>
-    <InstructionVisual instruction={displayedDecoded} transition={displayedTransition} />
+      : null;
+  const firstBytecode = !compileDiagnostic && !programLoadPending ? decodedRows[0] : undefined;
+  const machineOperationEvidence = atProgramStart && firstBytecode ? <section className="machine-entry-instruction" aria-label="First instruction">
+    <span>COMPILED BYTECODE · NOT YET EXECUTED</span>
+    <div><small>PC {firstBytecode.pc}</small> <strong>{firstBytecode.decoded.name}</strong></div>
+    <code>{describeInstruction(firstBytecode.decoded).expression}</code>
+    <p>Step to capture the first operation and its effects.</p>
+  </section> : <>
+    {displayedTransition && <InstructionVisual instruction={displayedDecoded} transition={displayedTransition}
+      onInspectRegister={liveRegisterEvidence ? (register) => {
+        setSelectedRegister(register);
+        focusMachineArea("calls");
+      } : undefined}
+      onInspectObject={(target) => {
+        selectObjectTarget(target);
+        setSelectedRegister(undefined);
+        setSelectedPc(undefined);
+        focusMachineArea("objects");
+      }}
+      onInspectSuccessor={({ proto: address, pc }) => {
+        setSelectedProtoAddress(address);
+        setSelectedPc(pc);
+        focusMachineArea("instructions");
+      }}
+    />}
     <OperationPane
     transition={displayedTransition}
     causality={machineCausality}
@@ -2937,11 +3046,15 @@ function App() {
       writes: registerAccess(displayedDecoded).writes.map((register) => ({ label: `R${register}`, register })),
       source: `lopcodes.h / lvm.c · ${displayedDecoded.name}`,
     } : undefined}
-    unavailableReason={compileDiagnostic ? "The current program has a compile error." : undefined}
+    unavailableReason={compileDiagnostic ? "The current program has a compile error."
+      : snapshot?.step === 0 ? "Nothing has executed. Step to see the first instruction’s effects."
+      : undefined}
     />
-      </>}
-    {visualExperiment}
+  </>;
+  const machineOperation = <div className="machine-v2-operation-stack">
     <DeferredDetails className="machine-v2-investigation-tools" summary="Explore captured execution and labs">
+      {machineExamples}
+      {visualExperiment}
       {displayedTransition && <details className="machine-v2-execution-playback">
         <summary>Animate captured instruction</summary>
         <InstructionPlayback transition={displayedTransition} onReverse={() => performStep(-1)} />
@@ -2991,18 +3104,9 @@ function App() {
       />
     </details>
     </DeferredDetails>
+    {machineOperationEvidence}
   </div>;
   const machineObject = <div className="machine-v2-object-composite">
-    <MachineDiagram
-      snapshot={snapshot}
-      inspection={selectedObject}
-      transition={displayedTransition}
-      selectedTarget={objectTarget}
-      highlightedTarget={highlightedTarget}
-      onSelectTarget={selectObjectTarget}
-      maxRegisters={8}
-      maxFields={8}
-    />
     <ObjectPane
     inspection={selectedObject}
     selectedObjectId={selectedObject?.objectId ?? objectTarget?.objectId}
@@ -3016,14 +3120,24 @@ function App() {
     onSelectObject={selectObjectTarget}
     onInspectAddress={inspectAddress}
     onPinWatch={pinWatchTarget}
-    onOpenCImplementation={openObjectImplementation}
-    onReturnToExecution={returnToObjectExecution}
+    onOpenCImplementation={selectedObject ? openObjectImplementation : undefined}
+    onReturnToExecution={objectTarget ? returnToObjectExecution : undefined}
     unavailableReason={objectError
       ? objectError
       : objectTarget && !selectedObject
         ? "Select a register or linked value to inspect an object."
         : undefined}
     />
+    {selectedObject && <MachineDiagram
+      snapshot={snapshot}
+      inspection={selectedObject}
+      transition={displayedTransition}
+      selectedTarget={objectTarget}
+      highlightedTarget={highlightedTarget}
+      onSelectTarget={selectObjectTarget}
+      maxRegisters={8}
+      maxFields={8}
+    />}
     <details className="machine-v2-gc-reachability">
       <summary>GC reachability evidence</summary>
     <GCReachabilityView
@@ -3286,8 +3400,41 @@ function App() {
     />
   </section>;
 
+  const exploreViews = [
+    { mode: "compiler", label: "Compiler", description: "Tokens, prototypes and generated bytecode", question: "What code did Lua generate?", active: workspaceMode === "compiler" || (workspaceMode === "workbench" && layoutPreset === "compiler") },
+    { mode: "memory", label: "Memory", description: "Object storage, tables and raw bytes", question: "How is this value represented?", active: workspaceMode === "memory" || (workspaceMode === "workbench" && layoutPreset === "table") },
+    { mode: "gc", label: "GC", description: "Reachability and collection", question: "What keeps an object alive?", active: workspaceMode === "gc" || (workspaceMode === "workbench" && layoutPreset === "gc") },
+    { mode: "reference", label: "Reference", description: "Search the original C implementation", question: "Where does Lua implement this?", active: workspaceMode === "reference" },
+  ] as const;
+  const activeExploreView = exploreViews.find((view) => view.active);
+  const timeline = <ExecutionTimeline
+    tracks={timelineTracks}
+    cursor={step}
+    range={{ start: timelineStart, end: timelineEnd }}
+    message={message}
+    history={{
+      earliest: timelineEarliest,
+      latest: timelineLatest,
+      hasEarlier: timelineEarliest > 0,
+      hasLater: timelineLatest < timelineEnd && timelineLatest < maxStep,
+    }}
+    unavailable={!snapshot ? "No runtime position has been recorded yet." : false}
+    onSeek={sharedLinkPreview ? undefined : (position) => {
+      invalidateHistory();
+      workerRef.current?.postMessage({ type: "SEEK", step: position });
+    }}
+  />;
+  const machineStatus = compileDiagnostic ? "Compile error"
+    : programLoadPending || !snapshot ? "Compiling"
+    : running ? "Running"
+    : snapshot.status === 2 ? "Runtime error"
+    : snapshot.status === 0 ? "Finished"
+    : snapshot.step === 0 ? "Ready"
+    : "Paused";
+
   return (
-    <main className="app-shell">
+    <main className={`app-shell${workspaceMode === "machine" ? " machine-shell" : ""}`}
+      data-machine-theme={workspaceMode === "machine" ? machineTheme : undefined}>
       <header className="toolbar">
         <div className="brand"><span className="brand-mark">L</span><strong>Lua 5.5.1</strong><span className="version">VM</span>
           {import.meta.env.VITE_LAB_STAGE === "preview" && <span className="release-stage-badge" title="Release qualification and owner acceptance are still in progress">PREVIEW</span>}
@@ -3298,18 +3445,38 @@ function App() {
             {chapters.map((item, index) => <option key={item.title} value={index}>Chapter {String(index + 1).padStart(2, "0")} · {item.title}</option>)}
           </select>
         </label>}
-        <div className="mode-switch main-view-tabs" role="tablist" aria-label="Workspace view">
-          <button role="tab" aria-selected={workspaceMode === "machine"} className={workspaceMode === "machine" ? "selected-tab" : ""} onClick={() => switchView("machine")}>Machine</button>
-          <button role="tab" aria-selected={workspaceMode === "compiler" || (workspaceMode === "workbench" && layoutPreset === "compiler")} className={workspaceMode === "compiler" || (workspaceMode === "workbench" && layoutPreset === "compiler") ? "selected-tab" : ""} onClick={() => switchView("compiler")}>Compiler</button>
-          <button role="tab" aria-selected={workspaceMode === "memory" || (workspaceMode === "workbench" && layoutPreset === "table")} className={workspaceMode === "memory" || (workspaceMode === "workbench" && layoutPreset === "table") ? "selected-tab" : ""} onClick={() => switchView("memory")}>Memory</button>
-          <button role="tab" aria-selected={workspaceMode === "gc" || (workspaceMode === "workbench" && layoutPreset === "gc")} className={workspaceMode === "gc" || (workspaceMode === "workbench" && layoutPreset === "gc") ? "selected-tab" : ""} onClick={() => switchView("gc")}>GC</button>
-          <button role="tab" aria-selected={workspaceMode === "reference"} className={workspaceMode === "reference" ? "selected-tab" : ""} onClick={() => switchView("reference")}>Reference</button>
-          <button role="tab" aria-selected={workspaceMode === "map" || workspaceMode === "guided"} className={workspaceMode === "map" || workspaceMode === "guided" ? "selected-tab" : ""} onClick={() => switchView("guide")}>Guide</button>
-        </div>
+        <nav className="main-view-tabs" aria-label="Workspace view">
+          <button aria-current={workspaceMode === "machine" ? "page" : undefined} onClick={() => switchView("machine")}>Machine</button>
+          <details className="explore-nav" onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }} onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }}>
+            <summary aria-current={activeExploreView || workspaceMode === "explore" ? "page" : undefined}>
+              {activeExploreView ? `Explore · ${activeExploreView.label}` : "Explore"}
+            </summary>
+            <div className="explore-nav-options">
+              {[{ mode: "explore", label: "All tools", description: "Find the right view for your question" } as const, ...exploreViews].map((view) => <button key={view.mode} type="button" onClick={(event) => {
+                const disclosure = event.currentTarget.closest("details");
+                if (disclosure) {
+                  disclosure.open = false;
+                  disclosure.querySelector("summary")?.focus();
+                }
+                switchView(view.mode);
+              }}>
+                <strong>{view.label}</strong>
+                <span>{view.description}</span>
+              </button>)}
+            </div>
+          </details>
+          <button aria-current={workspaceMode === "map" || workspaceMode === "guided" ? "page" : undefined} onClick={() => switchView("guide")}>Learn</button>
+        </nav>
         <div className="toolbar-controls execution-controls">
           <button onClick={restartChunk} disabled={Boolean(sharedLinkPreview)} title="Compile and reset the chunk">⟲ Restart</button>
           <button aria-label="Step back" onClick={() => performStep(-1)} disabled={stepDisabled(-1)} title={`Step back one ${stepUnit === "instruction" ? "VM instruction" : stepUnit === "micro" ? "captured event" : stepUnit === "gc" ? "explicit GC action" : "Lua line"}`}>◀</button>
-          <label className="step-unit-label">Step
+          <label className="step-unit-label">
             <select aria-label="Step unit" value={stepUnit} onChange={(event) => setStepUnit(event.target.value as typeof stepUnit)}>
               <option value="instruction">Instruction</option>
               <option value="line">Lua line</option>
@@ -3317,7 +3484,7 @@ function App() {
               <option value="gc">GC step</option>
             </select>
           </label>
-          <button aria-label="Step forward" onClick={() => performStep(1)} disabled={stepDisabled(1)} title={`Step forward one ${stepUnit === "instruction" ? "VM instruction" : stepUnit === "micro" ? "captured event" : stepUnit === "gc" ? "explicit GC action" : "Lua line"}`}>▶</button>
+          <button aria-label="Step forward" onClick={() => performStep(1)} disabled={stepDisabled(1)} title={`Step forward one ${stepUnit === "instruction" ? "VM instruction" : stepUnit === "micro" ? "captured event" : stepUnit === "gc" ? "explicit GC action" : "Lua line"}`}>Step <span aria-hidden="true">→</span></button>
           {stepUnit === "gc" && <span className="step-unit-warning">explicit GC action</span>}
           {workspaceMode === "guided" && <button onClick={() => selectConcept(activeConcept + 1)} disabled={activeConcept >= concepts.length - 1} title="Move through the C implementation concepts for this instruction">Next concept →</button>}
           <button onClick={() => setRunning(!running)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} className="primary-button">{running ? "Pause" : "Run"}</button>
@@ -3336,27 +3503,22 @@ function App() {
             <option value="gc">Layout: GC Focus</option>
             {layoutPreset === "custom" && <option value="custom">Layout: Custom</option>}
           </select>}
+          <CommandPalette commands={[
+            { label: "Machine", description: "Edit Lua, step and replay execution", run: () => switchView("machine") },
+            { label: "Explore", description: "Browse all investigation tools", run: () => switchView("explore") },
+            ...exploreViews.map((view) => ({ label: view.label, description: view.description, run: () => switchView(view.mode) })),
+            { label: "Learn", description: "Map of Lua and guided chapters", run: () => switchView("guide") },
+          ]} />
+          {workspaceMode === "machine" && <button type="button" aria-label="Light theme" aria-pressed={machineTheme === "light"} onClick={() => {
+            const next = machineTheme === "dark" ? "light" : "dark";
+            setMachineTheme(next);
+            try { window.localStorage.setItem(MACHINE_THEME_KEY, next); } catch { /* Optional preference. */ }
+          }}>Light</button>}
           <button onClick={() => void shareWorkbench()} title="Copy a share link with source, chapter, and VM step">Share</button>
         </div>
       </header>
 
-      <ExecutionTimeline
-        tracks={timelineTracks}
-        cursor={step}
-        range={{ start: timelineStart, end: timelineEnd }}
-        message={message}
-        history={{
-          earliest: timelineEarliest,
-          latest: timelineLatest,
-          hasEarlier: timelineEarliest > 0,
-          hasLater: timelineLatest < timelineEnd && timelineLatest < maxStep,
-        }}
-        unavailable={!snapshot ? "No runtime position has been recorded yet." : false}
-        onSeek={sharedLinkPreview ? undefined : (position) => {
-          invalidateHistory();
-          workerRef.current?.postMessage({ type: "SEEK", step: position });
-        }}
-      />
+      {workspaceMode !== "machine" && timeline}
 
       {workspaceNotice && <div className="workspace-notice" role="status">{workspaceNotice}<button onClick={() => setWorkspaceNotice(undefined)}>Dismiss</button></div>}
       {savedReplayTarget && step === 0 && !sharedLinkPreview && <div className="shared-link-banner replay-banner" role="status">
@@ -3391,12 +3553,11 @@ function App() {
           areaHeaderActions={{ operation: moreMenuButton("operation"), objects: moreMenuButton("object") }}
           narrowTab={narrowWorkspaceTab}
           onNarrowTabChange={setNarrowWorkspaceTab}
-          banner={<div className="machine-v2-position-strip" role="status">
-            <strong>{snapshot ? snapshot.status === 2 ? "ERROR" : snapshot.status === 0 ? "COMPLETE" : "PAUSED" : "READY"}</strong>
+          banner={<><div className="machine-v2-position-strip" role="status">
+            <strong className="machine-status" data-status={machineStatus}>{machineStatus}</strong>
             <span>{liveProto?.name || "main chunk"}</span>
-            <span>{snapshot?.event.valid ? `line ${snapshot.event.line}` : "line —"}</span>
-            <span>PC {snapshot?.event.valid ? snapshot.event.pc : "—"}</span>
-            <span>thread main</span>
+            {snapshot?.event.valid && <><span data-live-line={snapshot.event.line}>line {snapshot.event.line}</span><span>PC {snapshot.event.pc}</span></>}
+            {executionThread && <span className="machine-live-thread">{executionThread.isMain ? "thread main" : `thread @0x${executionThread.address.toString(16)}`}</span>}
             {inspectionAwayFromExecution && <>
               <span className="machine-v2-inspection-flag">{viewingOtherProto ? `Inspecting prototype ${activeProto?.name || "?"} · live ${liveProto?.name || "main chunk"} PC ${livePc}` : `Inspecting PC ${activePc} · live PC ${livePc}`}</span>
               <button type="button" className="machine-v2-button" onClick={returnToExecution}>Return to execution</button>
@@ -3405,7 +3566,7 @@ function App() {
             {liveSummaryChange && <span className="machine-v2-latest-change">
               {transition?.changesTruncated ? "Captured change" : "Latest change"} · {liveSummaryChange.label} · {formatChangeArrow(liveSummaryChange)}
             </span>}
-          </div>}
+          </div>{contextInspector}</>}
           editor={machineEditor}
           instructions={() => machineInstructions}
           callsAndRegisters={<MachineFramesPane
@@ -3426,12 +3587,17 @@ function App() {
             highlightedObjectAddress={highlightedObjectAddress}
             closureCaptures={machineVisualClosureCaptures}
             transitions={machineFrameTransitions}
+            registerEvidence={liveRegisterEvidence}
           />}
           operation={machineOperation}
           objectMemory={machineObject}
-          bottom={machineBottom}
+          bottom={<>{timeline}{machineBottom}</>}
         />
-      ) : workspaceMode === "reference" ? referencePane : workspaceMode === "map" ? (
+      ) : workspaceMode === "explore" ? <ExplorePane
+        views={exploreViews.map((view) => ({ ...view, open: () => switchView(view.mode) }))}
+        onMachine={() => switchView("machine")}
+        onLearn={() => switchView("guide")}
+      /> : workspaceMode === "reference" ? referencePane : workspaceMode === "map" ? (
         <MapPane
           chapters={chapters}
           completedChecks={Object.entries(checkResponses).filter(([, response]) => response.completed).map(([index]) => Number(index))}

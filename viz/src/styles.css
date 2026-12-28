@@ -544,7 +544,7 @@ button { cursor: pointer; }
 .map-header h1 { margin: 3px 0 5px; color: #1d1d19; font-size: 25px; font-weight: 650; letter-spacing: -.02em; }
 .map-header p { max-width: 700px; margin: 0; color: #5e5e57; line-height: 1.5; }
 .map-actions { display: flex; gap: 6px; flex: 0 0 auto; }
-.map-actions button, .map-all-chapters { height: 28px; padding: 0 9px; border: 1px solid var(--line); background: #fff; color: #363632; font-size: 11px; }
+.map-actions button { height: 28px; padding: 0 9px; border: 1px solid var(--line); background: #fff; color: #363632; font-size: 11px; }
 .map-file-button { display: inline-flex; align-items: center; height: 28px; padding: 0 9px; border: 1px solid var(--line); background: #fff; color: #363632; font-size: 11px; cursor: pointer; }
 .map-file-button input { display: none; }
 .map-actions .primary-button { border-color: #9fb2c9; background: #e6eef8; color: #203e61; font-weight: 600; }
@@ -592,7 +592,13 @@ button { cursor: pointer; }
 .map-chapter strong { display: block; color: #33332e; font-size: 11px; font-weight: 600; }
 .map-chapter small { color: #7d7d76; font: 8px var(--mono); }
 .map-chapter b { color: #2b7248; }
-.map-all-chapters { width: 100%; margin-top: 9px; border-color: #b8c9dc; background: #eaf1f8; color: #274a70; }
+.map-chapter-index { margin-top: 9px; padding: 8px; border: 1px solid #b8c9dc; background: #eaf1f8; color: #274a70; }
+.map-chapter-index summary { cursor: pointer; font-weight: 650; }
+.map-chapter-index summary small { display: block; margin: 3px 0 0 14px; font-weight: 400; }
+.map-chapter-index ol { margin: 7px 0 0; padding-left: 23px; }
+.map-chapter-index li button { padding: 4px; border: 0; background: transparent; color: inherit; text-align: left; }
+.map-chapter-index li button:hover { text-decoration: underline; }
+.map-chapter-index li small { margin-left: 5px; }
 .map-coverage { display: flex; flex-direction: column; gap: 3px; margin-top: 12px; padding: 8px; border: 1px solid #e0e0da; background: #f8f8f5; color: #66665f; font: 9px/1.45 var(--mono); }
 .map-coverage strong { color: #40403a; font-size: 8px; letter-spacing: .05em; text-transform: uppercase; }
 .map-coverage small { color: #85857e; font-size: 8px; }
