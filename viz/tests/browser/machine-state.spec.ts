@@ -305,6 +305,7 @@ test.describe("phone touch layout", () => {
     expect((await step.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     const barBox = (await bar.boundingBox())!;
     expect(barBox.y + barBox.height).toBeGreaterThan(830);
+    expect(barBox.height).toBeLessThanOrEqual(70);
     await expect(page.locator(".toolbar .execution-controls")).toHaveCount(0);
     await step.tap();
     await expect(page.locator(".timeline-current")).toContainText("Step 00001");

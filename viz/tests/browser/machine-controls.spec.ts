@@ -72,6 +72,7 @@ for (const viewport of VIEWPORTS) {
     test("execution speed select adjusts Run speed and remains accessible", async ({ page }) => {
       await page.goto("/");
       await waitForCompiledMachine(page);
+      await openPhoneOptions(page);
       const speed = page.getByLabel("Execution speed");
       await expect(speed).toBeVisible();
       await expect(speed).toHaveAccessibleName("Execution speed");
@@ -235,4 +236,9 @@ for (const viewport of VIEWPORTS) {
       expect(overflow).toBeLessThanOrEqual(1);
     });
   });
+}
+
+async function openPhoneOptions(page: Page) {
+  const toggle = page.getByRole("button", { name: "Options", exact: true });
+  if (await toggle.count() && (await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
 }

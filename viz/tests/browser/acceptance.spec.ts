@@ -661,6 +661,7 @@ test("reverse line and GC stepping restore earlier positions through replay", as
   await page.getByLabel("Lua source editor").fill("local a = 1\nlocal b = 2\nreturn a + b");
   await page.waitForTimeout(800);
   await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
+  await openPhoneOptions(page);
   const unit = page.getByLabel("Step unit");
   const stepNumber = async () => Number((await page.locator(".timeline-current").innerText()).match(/(\d+)/)?.[1] ?? -1);
   const lineOf = async () => Number((await page.locator(".machine-v2-position-strip").innerText()).match(/line (\d+)/)?.[1] ?? -1);
@@ -867,3 +868,8 @@ test("narrow 730x705 guided layout keeps lesson controls reachable without horiz
   await page.locator(".lesson-actions button", { hasText: "Next" }).click();
   await expect(page.locator(".lesson-progress")).toContainText("STEP 2 /");
 });
+
+async function openPhoneOptions(page: Page) {
+  const toggle = page.getByRole("button", { name: "Options", exact: true });
+  if (await toggle.count() && (await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+}

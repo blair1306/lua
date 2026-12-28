@@ -190,6 +190,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.locator(".workspace-select")).toHaveCount(0);
       await expect(page.locator(".guide-pane, .guide-lesson, .study-grid, .lesson-actions")).toHaveCount(0);
       await expect(page.locator(".reference-pane, .source-pane, .compiler-tab")).toHaveCount(0);
+      await openPhoneOptions(page);
       await expect(page.getByLabel("Step unit")).toHaveValue("instruction");
       await expect(page.getByLabel("Step unit").locator("option")).toHaveText([
         "Instruction", "Lua line", "Captured event", "GC step",
@@ -854,4 +855,9 @@ for (const viewport of VIEWPORTS) {
       await expect(page.locator(".machine-v2-opcode")).toHaveText("MOVE");
     });
   });
+}
+
+async function openPhoneOptions(page: Page) {
+  const toggle = page.getByRole("button", { name: "Options", exact: true });
+  if (await toggle.count() && (await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
 }

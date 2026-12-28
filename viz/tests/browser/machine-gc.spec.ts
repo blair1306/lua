@@ -211,6 +211,7 @@ for (const viewport of VIEWPORTS) {
       await expect(gcObject).toHaveCount(1);
 
       // Drive real incremental collection with the explicit GC-step control and watch the live list drop the object.
+      await openPhoneOptions(page);
       const unit = page.getByLabel("Step unit");
       await unit.selectOption("gc");
       await expect(page.locator(".step-unit-warning")).toHaveText("explicit GC action");
@@ -430,4 +431,9 @@ for (const viewport of VIEWPORTS) {
       expect(await stepNumber(page)).toBe(stepBefore);
     });
   });
+}
+
+async function openPhoneOptions(page: Page) {
+  const toggle = page.getByRole("button", { name: "Options", exact: true });
+  if (await toggle.count() && (await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
 }

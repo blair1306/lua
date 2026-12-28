@@ -396,27 +396,32 @@
     display: flex;
     flex: 0 0 auto;
     flex-direction: column;
-    gap: 6px;
-    padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+    gap: 4px;
+    padding: 4px 8px max(6px, env(safe-area-inset-bottom));
     border-top: 1px solid var(--line);
     background: var(--chrome);
   }
   .phone-transport-options {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    font-size: 11px;
   }
-  .phone-transport-options > * { min-height: 32px; }
+  .phone-transport-options > * { flex: 0 0 auto; min-height: 28px; }
   .phone-transport-primary {
     display: grid;
-    grid-template-columns: 64px minmax(0, 1fr) 96px;
-    gap: 8px;
+    grid-template-columns: 48px minmax(0, 1fr) 68px 68px;
+    gap: 6px;
   }
   .phone-transport-primary button {
-    min-height: 48px;
-    font-size: 15px;
+    min-height: 44px;
+    font-size: 14px;
   }
+  .phone-transport-toggle { font-size: 12px !important; }
+  .phone-transport-toggle[aria-expanded="true"] { border-color: var(--ink-link, #7aa2f7); }
   .phone-transport-primary button[aria-label="Step forward"] { font-weight: 700; }
 }
 

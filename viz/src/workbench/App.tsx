@@ -408,6 +408,7 @@ function App() {
   const [visualExperimentResetKey, setVisualExperimentResetKey] = useState(0);
   const [inspectorTab, setInspectorTab] = useState<ChangesTab>("changes");
   const [narrowWorkspaceTab, setNarrowWorkspaceTab] = useState<WorkspaceAreaKey>("editor");
+  const [phoneOptionsRequested, setPhoneOptionsOpen] = useState(false);
   const [phoneViewport, setPhoneViewport] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches);
   useEffect(() => {
     const query = window.matchMedia("(max-width: 820px)");
@@ -3461,6 +3462,7 @@ function App() {
     </select>
   </label>;
   const phoneTransport = phoneViewport && (workspaceMode === "machine" || workspaceMode === "guided" || workspaceMode === "workbench");
+  const phoneOptionsOpen = phoneOptionsRequested && phoneTransport;
 
   return (
     <main className={`app-shell${workspaceMode === "machine" ? " machine-shell" : ""}`}
@@ -4452,17 +4454,18 @@ function App() {
         <span className="status-right">{engineReady ? `${activeProto?.instructions.length ?? 0} instructions · ${blocks.length} live blocks` : "No VM"} · source bundle {Object.keys(sources).length} files</span>
       </footer>
       {phoneTransport && <nav className="phone-transport" aria-label="Execution controls">
-        <div className="phone-transport-options">
+        {phoneOptionsOpen && <div className="phone-transport-options" id="phone-transport-options">
           {restartButton}
           {stepUnitSelect}
           {stepWarning}
           {speedControl}
           {nextConceptButton}
-        </div>
+        </div>}
         <div className="phone-transport-primary">
           {backButton}
           {stepForwardButton}
           {runButton}
+          <button type="button" className="phone-transport-toggle" aria-expanded={phoneOptionsOpen} aria-controls="phone-transport-options" onClick={() => setPhoneOptionsOpen((open) => !open)}>Options</button>
         </div>
       </nav>}
     </main>
