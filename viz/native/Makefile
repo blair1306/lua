@@ -28,7 +28,7 @@ $(BUILD):
 
 $(OUT)/luaviz.js: overlay $(SOURCES) bridge.h | $(BUILD)
 	mkdir -p $(OUT)
-	$(EMCC) -Oz -std=gnu99 -DLUAVIZ=1 -I$(OVERLAY) -I. \
+	$(EMCC) -O3 -std=gnu99 -DLUAVIZ=1 -I$(OVERLAY) -I. \
 		$(SOURCES) -lm \
 		$(EMCC_RUNTIME_FLAGS) \
 		-s MODULARIZE=1 -s EXPORT_ES6=1 -s ENVIRONMENT=web,worker,node \

@@ -57,10 +57,10 @@ export function ExecutionTimeline({
   const end = Math.max(range.start, range.end);
   const position = clampTimelinePosition(cursor, start, end);
   const selected = tracks.find((track) => track.id === activeTrack) ?? tracks[0];
-  const grouped = useMemo(() => groupTimelineItems(tracks), [tracks]);
-  const ticks = (selected ? grouped.get(selected.id) ?? [] : [])
+  const ticks = useMemo(() => (selected?.items ?? [])
     .filter((item) => item.position >= start && item.position <= end)
-    .slice(0, MAX_TICKS);
+    .sort((a, b) => a.position - b.position)
+    .slice(0, MAX_TICKS), [selected, start, end]);
   const unavailableText = typeof unavailable === "string" ? unavailable : unavailable ? "Recorded data is unavailable." : null;
 
   return <section className={`execution-timeline ${className ?? ""}`} aria-label="Visual execution history">

@@ -44,11 +44,17 @@ export function VirtualDisassembly({
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(280);
   const rafRef = useRef(0);
+  const scrollPosition = useRef(0);
+  const indexByPc = useMemo(() => new Map(rows.map((row, index) => [row.pc, index])), [rows]);
 
   useEffect(() => {
     const element = scrollerRef.current;
     if (!element) return;
-    const measure = () => setViewportHeight(Math.max(ROW_HEIGHT, element.clientHeight || 280));
+    const measure = () => {
+      scrollPosition.current = element.scrollTop;
+      setScrollTop(scrollPosition.current);
+      setViewportHeight(Math.max(ROW_HEIGHT, element.clientHeight || 280));
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -58,26 +64,19 @@ export function VirtualDisassembly({
   useEffect(() => {
     const element = scrollerRef.current;
     if (!element) return;
-    const index = rows.findIndex((row) => row.pc === activePc);
-    if (index < 0) return;
+    const index = indexByPc.get(activePc);
+    if (index === undefined) return;
+    // Reading scrollTop/clientHeight after each React commit forces layout.
+    // Use the scroll event and ResizeObserver measurements for visible rows.
+    const current = scrollPosition.current;
     const top = index * ROW_HEIGHT;
     const bottom = top + ROW_HEIGHT;
-    if (top < element.scrollTop)
-      element.scrollTop = top;
-    else if (bottom > element.scrollTop + element.clientHeight)
-      element.scrollTop = bottom - element.clientHeight;
-    setScrollTop(element.scrollTop);
-  }, [activePc, protoAddress, rows]);
-
-  useEffect(() => {
-    const element = scrollerRef.current;
-    if (!element) return;
-    const maxScroll = Math.max(0, rows.length * ROW_HEIGHT - element.clientHeight);
-    if (element.scrollTop > maxScroll) {
-      element.scrollTop = maxScroll;
-      setScrollTop(element.scrollTop);
-    }
-  }, [rows.length]);
+    const next = Math.max(bottom - viewportHeight, Math.min(current, top));
+    if (next === current) return;
+    element.scrollTop = next;
+    scrollPosition.current = next;
+    setScrollTop(next);
+  }, [activePc, protoAddress, indexByPc, viewportHeight]);
 
   useEffect(() => () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -89,16 +88,16 @@ export function VirtualDisassembly({
     row,
     index: firstIndex + offset,
   })), [rows, firstIndex, lastIndex]);
-  const indexByPc = useMemo(() => new Map(rows.map((row, index) => [row.pc, index])), [rows]);
   const breakpointSet = useMemo(() => new Set(breakpoints), [breakpoints]);
 
   const onScroll = () => {
     const element = scrollerRef.current;
     if (!element) return;
+    scrollPosition.current = element.scrollTop;
     if (rafRef.current) return;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = 0;
-      setScrollTop(element.scrollTop);
+      setScrollTop(scrollPosition.current);
     });
   };
 

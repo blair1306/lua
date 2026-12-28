@@ -317,6 +317,21 @@
   text-transform: uppercase;
 }
 .machine-shell .machine-v2-bottom > .execution-timeline { padding-inline: 12px; }
+/* Isolate layout and paint changes in independently scrolling panes. */
+.machine-shell .machine-v2-area-body,
+.machine-shell .machine-v2-tabpanel {
+  contain: layout paint;
+}
+.machine-shell .machine-v2-change-group {
+  contain: layout paint;
+}
+@media (min-width: 821px) {
+  .machine-shell .machine-v2-area-body,
+  .machine-shell .machine-v2-tabpanel:not([hidden]),
+  .machine-shell .execution-timeline {
+    will-change: transform;
+  }
+}
 .machine-shell :is(.machine-v2-area-operation, .machine-v2-area-objects) .machine-v2-area-body { overflow: auto; }
 .machine-shell .machine-v2-operation-stack > .machine-v2-pane,
 .machine-shell .machine-v2-object-composite > .machine-v2-object-pane { flex: 0 0 auto; }

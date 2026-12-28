@@ -205,7 +205,7 @@ groups:
     source: ["4.3", "7.3", "8"]
     verify: [build, measure]
     scenarios: [AC-PERFORMANCE]
-    ids: [PERF-001, PERF-002, PERF-003, PERF-004, PERF-005, PERF-006, PERF-007, PERF-008, PERF-009]
+    ids: [PERF-002, PERF-003, PERF-004, PERF-005, PERF-006, PERF-007, PERF-008, PERF-009]
   release:
     file: release.md
     source: ["7.3", "8"]

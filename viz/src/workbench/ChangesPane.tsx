@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { LuaChange, LuaHistoryEntry, LuaTrace, LuaWatch } from "../worker/protocol";
 import {
   changeKindLabel,
@@ -24,6 +24,27 @@ import "../machine.css";
 export type { ChangeGroup, DataAvailability, WatchEntry } from "../engine/machineModel";
 
 export type ChangesTab = "changes" | "watches" | "events" | "console" | "raw";
+
+// Retained observations are immutable. Keep the selection and seek handlers
+// on the parent buttons so they always see the current runtime position.
+const ChangeDetails = memo(function ChangeDetails({ change }: { change: LuaChange }) {
+  return <>
+    <span className="machine-v2-badge machine-v2-change-kind">{changeKindLabel(change.kind)}</span>
+    <span className="machine-v2-change-main">
+      <span className="machine-v2-change-label">{change.label}</span>
+      <span className="machine-v2-change-subject">
+        <span>{formatSubject(change.subject)}</span>
+        {change.local ? <span className="machine-v2-muted">local {change.local}</span> : null}
+        {change.field !== undefined ? <span className="machine-v2-muted">field {change.field}</span> : null}
+        {change.objectId ? <span className="machine-v2-muted">object {change.objectId}</span> : null}
+      </span>
+      <span className="machine-v2-change-values">{formatChangeArrow(change)}</span>
+    </span>
+    {change.activation || change.frameAddress !== undefined ? <span className="machine-v2-change-scope">
+      {change.activation ?? ""}{change.frameAddress !== undefined ? ` · frame 0x${change.frameAddress.toString(16)}` : ""}
+    </span> : null}
+  </>;
+});
 
 export const CHANGES_TABS: Array<{ id: ChangesTab; label: string }> = [
   { id: "changes", label: "Changes" },
@@ -196,13 +217,13 @@ export function ChangesPane({
         ? [{ id: "changes", title: "Observed changes", order: 1, changes }]
         : [];
   const flatChanges = derivedGroups.flatMap((group) => group.changes);
-  const allowedChanges = new Set(filterChanges(flatChanges, query));
+  const allowedChanges = query ? new Set(filterChanges(flatChanges, query)) : null;
   const filteredGroups = derivedGroups
     .map((group) => ({
       group,
       rows: group.changes
         .map((change, index) => ({ change, index }))
-        .filter((row) => allowedChanges.has(row.change)),
+        .filter((row) => !allowedChanges || allowedChanges.has(row.change)),
     }))
     .filter((item) => item.rows.length > 0);
   const visibleChangeCount = filteredGroups.reduce((total, item) => total + item.rows.length, 0);
@@ -386,20 +407,7 @@ export function ChangesPane({
                       title={onSelectChange || onFocusSubject ? "Select this change and focus its subject" : "Change selection callback was not supplied"}
                     >
                       <span className="machine-v2-change-order" aria-hidden="true">{(group.transitionKind === "line" || group.transitionKind === "run") ? index + 1 : group.order}</span>
-                      <span className="machine-v2-badge machine-v2-change-kind">{changeKindLabel(change.kind)}</span>
-                      <span className="machine-v2-change-main">
-                        <span className="machine-v2-change-label">{change.label}</span>
-                        <span className="machine-v2-change-subject">
-                          <span>{formatSubject(change.subject)}</span>
-                          {change.local ? <span className="machine-v2-muted">local {change.local}</span> : null}
-                          {change.field !== undefined ? <span className="machine-v2-muted">field {change.field}</span> : null}
-                          {change.objectId ? <span className="machine-v2-muted">object {change.objectId}</span> : null}
-                        </span>
-                        <span className="machine-v2-change-values">{formatChangeArrow(change)}</span>
-                      </span>
-                      {change.activation || change.frameAddress !== undefined ? <span className="machine-v2-change-scope">
-                        {change.activation ?? ""}{change.frameAddress !== undefined ? ` · frame 0x${change.frameAddress.toString(16)}` : ""}
-                      </span> : null}
+                      <ChangeDetails change={change} />
                     </button>
                     <button
                       type="button"

@@ -318,10 +318,13 @@ function App() {
   const [selectedProtoAddress, setSelectedProtoAddress] = useState<number>();
   const [snapshot, setSnapshot] = useState<LuaSnapshot>();
   const [blocks, setBlocks] = useState<LuaBlock[]>([]);
-  const [traces, setTraces] = useState<LuaTrace[]>([]);
+  const [{ traces, traceCursor }, setTraceWindow] = useState<{ traces: LuaTrace[]; traceCursor: number }>({
+    traces: [], traceCursor: 0,
+  });
+  const setTraceCursor = (traceCursor: number) => setTraceWindow((current) =>
+    current.traceCursor === traceCursor ? current : { ...current, traceCursor });
   const [gc, setGc] = useState<LuaGcSnapshot>();
   const [gcListPage, setGcListPage] = useState<LuaGcListPage>();
-  const [traceCursor, setTraceCursor] = useState(0);
   const [traceEarliest, setTraceEarliest] = useState(0);
   const [microTarget, setMicroTarget] = useState(0);
   const [selectedPc, setSelectedPc] = useState<number>();
@@ -1456,15 +1459,14 @@ function App() {
         memoryPageRequestsRef.current.clear();
         setMemoryRevision((value) => value + 1);
         setMemoryPagesVersion((value) => value + 1);
-        setTraces((current) => {
-          const merged = mergeTraceWindow(
-            current,
-            response.traces,
-            response.traceEarliest ?? 0,
-            response.traceReset,
-          );
-          setTraceCursor((selected) => retainedTraceHook(selected, merged));
-          return merged;
+        // Clamp the cursor in the same update as the trace ring. Scheduling a
+        // second update from inside this updater re-rendered the whole App.
+        setTraceWindow((current) => {
+          const traces = mergeTraceWindow(current.traces, response.traces, response.traceEarliest ?? 0, response.traceReset);
+          const traceCursor = response.microTarget !== undefined && response.microHit
+            ? latestTraceHook(response.traceTotal ?? response.traces.length)
+            : retainedTraceHook(current.traceCursor, traces);
+          return { traces, traceCursor };
         });
         if (response.traceEarliest !== undefined) setTraceEarliest(response.traceEarliest);
         if (response.consoleReset) {
@@ -1486,14 +1488,6 @@ function App() {
             setSourceName("ldebug.c");
           }
         }
-        setTraceCursor((current) => {
-          const traceTotal = response.traceTotal ?? response.traces.length;
-          if (response.microTarget !== undefined && response.microHit)
-            return latestTraceHook(traceTotal);
-          if (response.traceReset && response.traces.length)
-            return retainedTraceHook(current, response.traces);
-          return current;
-        });
         microTargetRef.current = response.microTarget ?? response.microPosition ?? 0;
         setMicroTarget(microTargetRef.current);
         setStep(response.snapshot.step);
@@ -1729,10 +1723,9 @@ function App() {
       setTableInspector(undefined);
       setStringInspector(undefined);
       setSymbolicTrace(undefined);
-      setTraces([]);
+      setTraceWindow({ traces: [], traceCursor: 0 });
       setConsoleLines([]);
       setConsoleOpen(false);
-      setTraceCursor(0);
       setTableArrayOffset(0);
       setTableNodeOffset(0);
       setStringChainOffset(0);
@@ -2068,22 +2061,24 @@ function App() {
     }
     return result;
   }, [activeTrace]);
-  const recentTraceIndices = new Set([
-    ...traces.map((_, index) => index).slice(-8),
-    ...traces
-      .map((trace, index) => (trace.diffs?.length ?? 0) > 0 ? index : -1)
-      .filter((index) => index >= 0)
-      .slice(-4),
-    ...(traces.length ? [activeTraceIndex] : []),
-  ]);
-  const recentTraceEvents = Array.from(recentTraceIndices)
-    .sort((left, right) => left - right)
-    .map((index) => ({ trace: traces[index], index }));
-  const expdescTraces = useMemo(() => traces
+  const recentTraceEvents = useMemo(() => {
+    if (workspaceMode === "machine" || !traces.length) return [];
+    const indices = new Set([activeTraceIndex]);
+    let diffs = 0;
+    for (let index = traces.length - 1; index >= 0 && (index >= traces.length - 8 || diffs < 4); index--) {
+      if (index >= traces.length - 8) indices.add(index);
+      if (diffs < 4 && traces[index].diffs?.length) {
+        indices.add(index);
+        diffs++;
+      }
+    }
+    return [...indices].sort((a, b) => a - b).map((index) => ({ trace: traces[index], index }));
+  }, [workspaceMode, traces, activeTraceIndex]);
+  const expdescTraces = useMemo(() => workspaceMode === "machine" ? [] : traces
     .map((trace, index) => ({ trace, index }))
-    .filter(({ trace }) => trace.expdesc !== undefined), [traces]);
-  const compilerTokens = useMemo(() => traces.filter((trace) =>
-    trace.category === "compiler" && trace.name === "token"), [traces]);
+    .filter(({ trace }) => trace.expdesc !== undefined), [workspaceMode, traces]);
+  const compilerTokens = useMemo(() => workspaceMode === "machine" ? [] : traces.filter((trace) =>
+    trace.category === "compiler" && trace.name === "token"), [workspaceMode, traces]);
   const opcodeSourceLine = currentOpcodeName && sourceName === "lvm.c"
     ? (opcodeLocations as Record<string, number>)[currentOpcodeName] ?? -1
     : -1;
@@ -2155,20 +2150,19 @@ function App() {
       });
   }, [mergedChangeEntries, transitions]);
 
-  const localEventEntries = useMemo<LuaHistoryEntry[]>(() =>
-    traces.map((trace) => ({ step: trace.step, trace })), [traces]);
   const eventBaselineEntries = useMemo(() => {
     const workerEntries = eventBasePager.entries;
     const workerKeys = new Set(workerEntries.map((entry) => eventRowKey(entry)));
     const maxWorkerStep = workerEntries.length
       ? Math.max(...workerEntries.map((entry) => entry.step ?? 0))
       : -Infinity;
-    const localSource = eventBasePager.loaded ? localEventEntries : localEventEntries.slice(-HISTORY_PAGE);
-    const liveLocal = localSource.filter((entry) =>
-      !workerKeys.has(eventRowKey(entry)) && (entry.step ?? 0) > maxWorkerStep);
+    const localSource = eventBasePager.loaded ? traces : traces.slice(-HISTORY_PAGE);
+    const liveLocal = localSource.filter((trace) => trace.step > maxWorkerStep)
+      .map((trace) => ({ step: trace.step, trace }))
+      .filter((entry) => !workerKeys.has(eventRowKey(entry)));
     return [...workerEntries, ...liveLocal].sort((left, right) =>
       (left.trace?.step ?? 0) - (right.trace?.step ?? 0) || (left.trace?.hook ?? 0) - (right.trace?.hook ?? 0));
-  }, [eventBasePager.entries, eventBasePager.loaded, localEventEntries]);
+  }, [eventBasePager.entries, eventBasePager.loaded, traces]);
   const eventEntries = useMemo(() => {
     if (!hasEventFilters) return eventBaselineEntries;
     const baselineKeys = new Set(eventBaselineEntries.map((entry) => eventRowKey(entry)));

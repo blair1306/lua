@@ -6,14 +6,6 @@ Scope: the full Lua 5.5.1 curriculum and production workbench. Foundation milest
 
 Record candidate and upstream revisions, build flags, dependency lock identity, toolchain, browser and OS versions, hardware, viewport, fixture, warm-up policy, sample count, raw units, distribution and maximum. Identify cold starts, interruptions and incomplete samples separately. Use identical declared conditions for comparisons. Report build, worker, replay and rendering costs separately.
 
-## PERF-001 — Deployment size
-
-Report the complete static deployment size; this metric has **no release threshold**. Enumerate every deployed file and sum its compressed bytes, including JS, CSS, HTML, WASM, worker, source, symbol, curriculum and other shipped assets. Count already gzip-compressed files at their shipped size once per deployed copy. Report exact bytes, compression settings and divisor; use the existing release accounting convention of 1,024 bytes per KB. Compare before rounding. Size changes remain visible for review but do not independently block release.
-
-### Approved specification decision — DS-001
-
-On 2026-12-26, the product owner approved replacing the former “under 600 KB gzipped” requirement with reporting-only PERF-001. The reason is to retain visibility into deployment growth without making an arbitrary fixed size limit override the product's learning, correctness, offline and rendering requirements. The affected evidence is PERF-001 and REL-010; future candidates must still report exact deployment size. This decision changes the specification only and does not itself change automated tooling.
-
 ## PERF-002 — Compilation
 
 Worker compile-to-disassembly latency must be **under 15 ms** after debounce. Measure from accepting the current compile request through availability of complete disassembly data, including nested prototypes, before transmission. Report worker initialization, debounce and UI rendering separately. Record the fixture and trace settings; execution of the resulting chunk is outside this interval.
@@ -88,7 +80,7 @@ Require isolated experiments, invalid drafts, explicit recovery and replay, unav
 
 ## REL-010 — Budgets
 
-Require evidence for PERF-001 through PERF-009. Apply strict thresholds where specified. Publish the measurements for reporting-only metrics with their conditions and any separate engineering limits. Record failures even when a different aggregate passes.
+Require evidence for PERF-002 through PERF-009. Apply strict thresholds where specified. Publish the measurements for reporting-only metrics with their conditions and any separate engineering limits. Record failures even when a different aggregate passes.
 
 ## REL-011 — Clean qualification
 

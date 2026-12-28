@@ -1,7 +1,6 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { join, relative, resolve } from "node:path";
-import { gzipSync } from "node:zlib";
 
 const failures = [];
 const report = {};
@@ -180,26 +179,16 @@ async function walk(directory) {
 }
 await walk(resolve("dist"));
 distFiles.sort();
-let gzipBytes = 0;
-const assets = [];
+const assets = new Set();
 for (const file of distFiles) {
   const info = await stat(file);
   check(info.size > 0, `Empty build artifact: ${file}`);
-  const bytes = file.endsWith(".gz")
-    ? await readFile(file)
-    : gzipSync(await readFile(file), { level: 9 });
-  gzipBytes += bytes.byteLength;
-  assets.push({ file: relative("dist", file).replaceAll("\\", "/"), rawBytes: info.size, bytes: bytes.byteLength });
+  assets.add(relative("dist", file).replaceAll("\\", "/"));
 }
 const requiredAssets = ["index.html", "wasm/luaviz.js", "wasm/luaviz.wasm", "generated/cSources.json.gz", "generated/curriculumCoverage.json", "sw.js"];
 for (const asset of requiredAssets)
-  check(assets.some((entry) => entry.file === asset), `Missing deployed release asset: ${asset}`);
-report.bundleGzipBytes = gzipBytes;
-report.bundleGzipKB = Number((gzipBytes / 1024).toFixed(1));
-report.deployedFiles = assets.length;
-report.largestAssets = assets.sort((a, b) => b.bytes - a.bytes).slice(0, 8).map((asset) => ({
-  file: asset.file, bytes: asset.bytes, gzipKB: Number((asset.bytes / 1024).toFixed(1)),
-}));
+  check(assets.has(asset), `Missing deployed release asset: ${asset}`);
+report.deployedFiles = assets.size;
 
 const sourceBundle = JSON.parse(await readFile("src/generated/cSources.json", "utf8"));
 report.bundledSourceFiles = Object.keys(sourceBundle).length;

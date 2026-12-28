@@ -1401,9 +1401,9 @@ function traceSubjectIds(trace: LuaTrace, ledger: BlockLedger): string[] {
       let best: LuaBlock | undefined;
       let bestId = -1;
       for (const block of ledger.blocks) {
+        if (block.address !== address || block.freed === 0) continue;
         const numericId = Number(block.id?.replace(/^b/, "") ?? 0);
-        if (block.address === address && block.freed !== 0 &&
-            numericId > bestId) { best = block; bestId = numericId; }
+        if (numericId > bestId) { best = block; bestId = numericId; }
       }
       if (best) { ids.add(blockIdFor(best)); continue; }
     }
@@ -1434,9 +1434,14 @@ function appendEventHistory(traces: LuaTrace[], atStep: number, ledger: BlockLed
 }
 
 function historySummary(snapshotStep: number) {
-  const records = historyChanges.concat(historyEvents);
-  const earliestStep = records.length ? Math.min(...records.map((entry) => entry.atStep)) : snapshotStep;
-  const latestStep = records.length ? Math.max(...records.map((entry) => entry.atStep)) : snapshotStep;
+  let earliestStep = historyChanges[0]?.atStep ?? historyEvents[0]?.atStep ?? snapshotStep;
+  let latestStep = earliestStep;
+  for (const records of [historyChanges, historyEvents]) {
+    for (const { atStep } of records) {
+      if (atStep < earliestStep) earliestStep = atStep;
+      if (atStep > latestStep) latestStep = atStep;
+    }
+  }
   return {
     earliestStep,
     latestStep,
@@ -2067,7 +2072,8 @@ function load(code: string) {
   if (!pointer) throw new Error("Unable to allocate Lua source buffer");
   let compileMs: number | undefined;
   try {
-    moduleInstance.stringToUTF8(code, pointer, bytes.length + 1);
+    moduleInstance.HEAPU8.set(bytes, pointer);
+    moduleInstance.HEAPU8[pointer + bytes.length] = 0;
     const status = moduleInstance._viz_load(pointer, bytes.length);
     if (status !== 0) {
       const snapshot = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());

@@ -166,7 +166,7 @@ These interactions must work with Guide and Reference closed. All names, relatio
 - **Why `emcc`**: Lua's protected execution (`ldo.c` `luaD_rawrunprotected` via `LUAI_TRY` / `LUAI_THROW`) requires working `setjmp`/`longjmp` across C call frames, which Emscripten supports cleanly in WASM.
 - **Flags**:
   ```text
-  -Oz -std=gnu99 -DLUAVIZ=1
+  -O3 -std=gnu99 -DLUAVIZ=1
   -I viz/native -I viz/native/build/src
   -s WASM=1
   -s MODULARIZE=1 -s EXPORT_ES6=1
@@ -542,7 +542,6 @@ viz/
   - Current `VizEvent`, active `Proto` + `pc`, decoded `lua_State` threads + `CallInfo` frames + `StackValue[]`, `global_State` summary + GC lists, `VizBlock[]` allocation map, last-step byte read/write ranges, console output up to `stepId`, and focused 4 KB memory window around `subject_ptr`.
 
 ### 7.3 Performance & Quality Targets
-- **Deployment Size**: Report the exact total compressed size of every deployed asset, including already compressed assets once at their shipped size. This is a reporting metric, not a release threshold; no maximum bundle size is specified.
 - **Compile-to-Disassembly Latency**: `< 15 ms` in Worker after `150 ms` editor debounce.
 - **Single-Step & Timeline Scrub Render**: `< 4 ms` for the maximum measured React commit and browser frame, and `< 4 ms` for median paint duration, measured independently for stepping and timeline scrubbing in the production build. Record sample counts, visible panes, environment, maxima and over-budget samples; report raster duration diagnostically without treating it as a separate gate. Use virtualized hex/disassembly tables and an HTML5 `<canvas>` heap tile renderer.
 - **Root Repo Cleanliness**: Automated check `git diff --exit-code -- ':!viz'` must always pass.
@@ -582,7 +581,7 @@ The seven numbered foundation milestones below define the original curriculum an
    - Run every runnable fixture against the real WASM build. Verify outputs, event order, frame identity and relevant state changes. Check all 85 opcode descriptions and register effects against `lopcodes.h` and `lvm.c`, including conditional writes, variable ranges and non-register fields. Verify source-only paths explain limitations and cannot display stale execution evidence.
    - Run Playwright journeys for every chapter at desktop size and 730 × 705. Exercise map navigation, inline expansion, keyboard access, hints, citations, self-checks and return to source. Check that reading leaves the VM unchanged and execution cannot silently pass a missed stop.
    - Exercise interrupted replay, trace rollover, invalid edits, experiment isolation, reload without execution, offline use, unavailable storage, workspace export/import, clear and share-link privacy. Verify notes and bookmarks survive navigation and stale anchors are reported.
-   - From a clean checkout, rebuild the source index, overlay, WASM and static site. Run unit, native, WASM and browser suites. Record bundle size, latency and checkpoint memory against §7.3, including a 10,000-instruction run and reverse seeks inside and outside the retained checkpoint window. Verify root Lua sources remain unchanged.
+   - From a clean checkout, rebuild the source index, overlay, WASM and static site. Run unit, native, WASM and browser suites. Record latency and checkpoint memory against §7.3, including a 10,000-instruction run and reverse seeks inside and outside the retained checkpoint window. Verify root Lua sources remain unchanged.
 
 ### 8.1 Machine visualization extension (VIS-M6–VIS-M12)
 

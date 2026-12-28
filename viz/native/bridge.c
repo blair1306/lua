@@ -500,6 +500,12 @@ static void capture_object_diffs(VizTrace *trace, lua_State *L) {
       cache->initialized = 1;
       continue;
     }
+    /* Most allocations are unchanged between adjacent hooks. Keep the
+       observation timestamp current without rescanning or copying them. */
+    if (memcmp(cache->bytes, current, block->size) == 0) {
+      cache->last_hook = trace->hook;
+      continue;
+    }
     i = 0;
     while (i < block->size) {
       size_t start;
@@ -536,10 +542,9 @@ static void capture_trace_diffs(VizTrace *trace, const void *subject,
 
 static void reset_object_diff_cache(void) {
   size_t i;
-  for (i = 0; i < VIZ_MAX_BLOCKS; i++) {
+  for (i = 0; i < block_count; i++)
     free(object_diff_cache[i].bytes);
-    memset(&object_diff_cache[i], 0, sizeof(object_diff_cache[i]));
-  }
+  memset(object_diff_cache, 0, block_count * sizeof(object_diff_cache[0]));
 }
 
 static void clear_object_diff_cache(size_t index) {
@@ -3277,6 +3282,7 @@ void viz_reset(void) {
   runtime_error_pc = -1;
   runtime_error_reg = -1;
   compiling = 0;
+  reset_object_diff_cache();
   block_count = 0;
   next_block_id = 1;
   activation_sequence = 0;
@@ -3287,7 +3293,6 @@ void viz_reset(void) {
   transition_json[0] = '\0';
   trace_count = 0;
   reset_console();
-  reset_object_diff_cache();
   free(stack_diff_cache.bytes);
   memset(&stack_diff_cache, 0, sizeof(stack_diff_cache));
   micro_target = 0;
