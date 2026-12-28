@@ -104,6 +104,21 @@ This was a passing baseline before v1.0.0 versioning, license-asset, editor-timi
 
 ## Final review candidate
 
+### Clean qualification at `f5f7542f` (2026-12-28)
+
+- Clean checkout, `npm ci`, native and WASM tests, then `npm run release:check` on the Linux arm64 qualification board (Chrome 159, Debian Emscripten 3.1.69). Passed: 236 unit tests, native and WASM fixtures, 96 browser tests including compile-to-disassembly, zero audit vulnerabilities, and `verify:release`.
+- Compile (10 scalar samples): mean 2.210 ms, max 7.400 ms; limit 15 ms.
+- Single-step render (20 steps, 140 frames): median commit 9.000 ms, max commit 13.700 ms; median browser frame 10.709 ms, max 13.762 ms; median paint 11.419 ms. No frame reached 16.67 ms or 33.33 ms.
+- Timeline scrub (17 scrubs, 88 frames): median commit 8.700 ms, max commit 16.000 ms; median browser frame 13.050 ms, max 19.244 ms; median paint 9.935 ms. Five frames reached 16.67 ms; none reached 33.33 ms.
+- Local runtime hashes from this clean build, which uses the local toolchain rather than the pinned CI SDK, so they are not deployment evidence: `luaviz.js` `1e543311b392874ea1c783b17747b760cd63a1510c2c611b59d4b002e8d33204`, `luaviz.wasm` `a7c8cb24ec847b89829997fb8dbe317208f7db7233681d20afa062536c7a3abf`.
+- Maximum-frame samples vary between runs on this board. Earlier qualification runs reached 36.5 ms in a scrub sample; that is why repeated runs are required before production sign-off.
+
+### Review 9 deployment (`b4adf515`, 2026-12-28)
+
+[`lab-preview-v1.0.0-review9`](https://github.com/blair1306/lua/actions/runs/52308087734) deployed successfully. Live checks confirmed the preview badge, offline stepping after service-worker activation at 390×844 and 1440×900, and byte-for-byte notice files. Runtime hashes from the CI build: `wasm/luaviz.js` `d3e5a4aa2c9233753609c62ad86c9b255f3038b52110808aa1d87b240528f6bb`; `wasm/luaviz.wasm` `4a567a7a2d27878dd19508a0f62ca6e1b676bd2aa9a94deaa6175d07638fcb64`. Its render gate predates the 60 FPS target and does not qualify `f5f7542f`.
+
+Production approval remains open: candidate `f5f7542f` needs its own preview deployment, the owner acceptance checklist below, and an explicit approval change before `lab-v1.0.0` is tagged.
+
 ### Review 8 deployment checks (2026-12-28)
 
 [`6ff5a793` / review8](https://github.com/blair1306/lua/actions/runs/52287520031) deployed successfully as a preview. Initial live offline reloads intermittently returned `ERR_INTERNET_DISCONNECTED`. The original probe could finish before a controller existed. After explicitly waiting for `navigator.serviceWorker.ready` and an activated controller, six fresh sessions returned HTTP 200 via the service worker. Ten more fresh sessions (five 390×844 touch, five 1440×900 desktop, Chrome emulation) reloaded offline and advanced to step 1. The strengthened local offline chapter test passed three independent runs. This verifies installed offline behavior; disconnecting before installation finishes is unsupported.
