@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 export type VirtualDisassemblyRow = {
   pc: number;
@@ -14,6 +14,23 @@ export type VirtualDisassemblyRow = {
 
 const ROW_HEIGHT = 23;
 const OVERSCAN = 5;
+
+const InstructionCells = memo(function InstructionCells({ row }: { row: VirtualDisassemblyRow }) {
+  return <>
+    <span className="disasm-pc">{String(row.pc).padStart(3, "0")}</span>
+    <span className="disasm-line">{row.line || "—"}</span>
+    <span className="disasm-raw-hex">{row.word.toString(16).padStart(8, "0")}</span>
+    <span className="disasm-opcode">{row.decoded.name}</span>
+    <span className="disasm-operands">
+      {row.decoded.fields.filter((field) => field.name !== "Op").map((field) => field.signed ?? field.value).join(" ")}
+    </span>
+    <span className="disasm-annotation semantic-annotation">
+      {row.branchTarget !== undefined ? <em className="branch-target">→ PC {row.branchTarget}</em> : null}
+      {row.annotation ? <em className="instruction-annotation">{row.annotation.replace(/^;\s*/, "")}</em> : null}
+      {row.branchTarget === undefined && !row.annotation ? <em className="annotation-empty">—</em> : null}
+    </span>
+  </>;
+});
 
 /**
  * Windowing wrapper for the full workbench disassembly grid. Only rows near
@@ -135,18 +152,7 @@ export function VirtualDisassembly({
           <button className={`breakpoint-cell ${hasBreakpoint ? "breakpoint-on" : ""}`} title={`Toggle breakpoint at PC ${row.pc}`}
             onClick={(event) => { event.stopPropagation(); onToggleBreakpoint(row.pc); }}>{hasBreakpoint ? "●" : "·"}</button>
           <button className="disassembly-select" aria-current={row.pc === livePc ? "step" : undefined} onClick={() => onSelectRow(row.pc)}>
-            <span className="disasm-pc">{String(row.pc).padStart(3, "0")}</span>
-            <span className="disasm-line">{row.line || "—"}</span>
-            <span className="disasm-raw-hex">{row.word.toString(16).padStart(8, "0")}</span>
-            <span className="disasm-opcode">{row.decoded.name}</span>
-            <span className="disasm-operands">
-              {row.decoded.fields.filter((field) => field.name !== "Op").map((field) => field.signed ?? field.value).join(" ")}
-            </span>
-            <span className="disasm-annotation semantic-annotation">
-              {row.branchTarget !== undefined ? <em className="branch-target">→ PC {row.branchTarget}</em> : null}
-              {row.annotation ? <em className="instruction-annotation">{row.annotation.replace(/^;\s*/, "")}</em> : null}
-              {row.branchTarget === undefined && !row.annotation ? <em className="annotation-empty">—</em> : null}
-            </span>
+            <InstructionCells row={row} />
           </button>
         </div>;
       })}

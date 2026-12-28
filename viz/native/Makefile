@@ -45,7 +45,7 @@ clean:
 	rm -f $(BUILD)/*.o $(BUILD)/luaviz.js $(BUILD)/luaviz.wasm $(OUT)/luaviz.js $(OUT)/luaviz.wasm
 
 .PHONY: test-native
-test-native:
+test-native: | $(BUILD)
 	$(NATIVE_CC) -O1 -std=gnu99 -DLUA_DEBUG -I$(ROOT) -I. \
 		$(addprefix $(ROOT)/,$(addsuffix .c,$(CORE) $(LIBS))) bridge.c ../tests/native-smoke.c \
 		-lm -o $(BUILD)/native-smoke

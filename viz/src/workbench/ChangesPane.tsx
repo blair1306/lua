@@ -9,7 +9,6 @@ import {
   eventRowKey,
   eventSubjectLabel,
   filterChanges,
-  filterEvents,
   formatChangeArrow,
   formatSubject,
   groupChangesByTransition,
@@ -260,11 +259,11 @@ export function ChangesPane({
   }, [selectedChangeId, tab]);
 
   /* Events model */
-  const allEvents = (eventEntries ?? []).filter((entry) => Boolean(entry?.trace));
-  const kindOptions = eventKindOptions(eventEntries);
+  const eventCount = eventEntries?.reduce((count, entry) => count + (entry?.trace ? 1 : 0), 0) ?? 0;
+  const kindOptions = tab === "events" ? eventKindOptions(eventEntries) : [];
   const effectiveKindOptions = kindFilter && !kindOptions.includes(kindFilter) ? [...kindOptions, kindFilter] : kindOptions;
-  const filteredEvents = filterEvents(eventEntries ?? [], { kind: kindFilter, subject: subjectFilter });
-  const eventGroups = groupEventsByKind(eventEntries ?? [], { kind: kindFilter, subject: subjectFilter });
+  const eventGroups = tab === "events" ? groupEventsByKind(eventEntries, { kind: kindFilter, subject: subjectFilter }) : [];
+  const filteredCount = eventGroups.reduce((count, group) => count + group.entries.length, 0);
   const hasEventFilters = Boolean(kindFilter || subjectFilter.trim());
   const eventsUnavailable = describeAvailability(eventAvailability, "events").some((notice) => notice.tone === "unavailable");
 
@@ -286,7 +285,7 @@ export function ChangesPane({
   const tabCounts: Partial<Record<ChangesTab, number>> = {
     changes: flatChanges.length,
     watches: watchEntries.length,
-    events: allEvents.length,
+    events: eventCount,
   };
 
   return <section className={`machine-v2-pane machine-v2-changes ${className ?? ""}`} aria-label="Changes, watches and events">
@@ -455,6 +454,7 @@ export function ChangesPane({
       hidden={tab !== "events"}
       className="machine-v2-tabpanel"
     >
+      {tab === "events" && <>
       <AvailabilityNotices availability={eventAvailability} noun="events" />
       <div className="machine-v2-events-toolbar">
         <label className="machine-v2-field machine-v2-field-inline">
@@ -474,7 +474,7 @@ export function ChangesPane({
           />
         </label>
         {hasEventFilters && <button type="button" className="machine-v2-button" onClick={() => { setKindFilter(""); setSubjectFilter(""); }}>Clear filters</button>}
-        <span className="machine-v2-filter-count" role="status">{filteredEvents.length} of {Math.max(eventTotal ?? allEvents.length, filteredEvents.length)} events</span>
+        <span className="machine-v2-filter-count" role="status">{filteredCount} of {Math.max(eventTotal ?? eventCount, filteredCount)} events</span>
       </div>
       {onLoadOlderEvents ? <div className="machine-v2-history-bar" role="group" aria-label="Event history paging">
         <button
@@ -489,7 +489,7 @@ export function ChangesPane({
       <p className="machine-v2-footnote">
         Browsing an event leaves execution in place. <strong>Go to event</strong> explicitly seeks execution to that occurrence; available history may be partial or gapped.
       </p>
-      {allEvents.length === 0
+      {eventCount === 0
         ? <div className="machine-v2-empty" role="status">
           <strong>{eventsUnavailable ? "Events unavailable" : "No events"}</strong>
           <p>{eventsUnavailable
@@ -498,7 +498,7 @@ export function ChangesPane({
               ? "Event history was not supplied."
               : "No captured events are available in the retained history."}</p>
         </div>
-        : filteredEvents.length === 0
+        : filteredCount === 0
           ? <div className="machine-v2-empty" role="status">
             <strong>No matching events</strong>
             <p>No events match the current kind or subject filters.</p>
@@ -544,6 +544,7 @@ export function ChangesPane({
               </ul>
             </section>)}
           </div>}
+      </>}
     </div>
 
     <div
