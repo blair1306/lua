@@ -104,6 +104,19 @@ This was a passing baseline before v1.0.0 versioning, license-asset, editor-timi
 
 ## Final review candidate
 
+### Review 8 deployment checks (2026-12-28)
+
+[`6ff5a793` / review8](https://github.com/blair1306/lua/actions/runs/52287520031) deployed successfully as a preview. Initial live offline reloads intermittently returned `ERR_INTERNET_DISCONNECTED`. The original probe could finish before a controller existed. After explicitly waiting for `navigator.serviceWorker.ready` and an activated controller, six fresh sessions returned HTTP 200 via the service worker. Ten more fresh sessions (five 390×844 touch, five 1440×900 desktop, Chrome emulation) reloaded offline and advanced to step 1. The strengthened local offline chapter test passed three independent runs. This verifies installed offline behavior; disconnecting before installation finishes is unsupported.
+
+All three deployed notice files matched the checkout byte for byte. Live runtime SHA-256 values:
+
+- `wasm/luaviz.js`: `043033529e9cf5d0e74c815cfdf3f5db517ea4d3bdaa06e21902bc54778b5690`
+- `wasm/luaviz.wasm`: `9372c9979b34eaa1a00b1e1523b00028c0c6e0bef114727112481369bfe228bd`
+
+Compare against [deployment evidence](https://github.com/blair1306/lua/actions/runs/52287520031/artifacts/18048230952) before sign-off. The unauthenticated artifact download returned HTTP 401; the deployed binary-to-link-map comparison remains open.
+
+### Qualification and publication
+
 - Scope: freeze the Machine, Explore and Learn features for v1.0.0. The last UX pass adds a collapsible Machine history panel and groups phone sharing and appearance controls under **More**.
 - Qualification: use a clean checkout of the tagged candidate. Preserve the browser results for all 14 chapters at both standard viewports; the phone smoke covers stepping, history, the More menu, and reuse of the local workspace. Retain the pinned CI build and notice asset as distribution evidence. Earlier review results are historical.
 - Functional baseline (`eb5b275e`, 2026-12-28, Linux arm64, Chrome 159): clean install, TypeScript and Pages build, 236 unit tests, original and overlay native smoke, WASM fixtures and runtime transitions, and dependency audit passed. The functional browser run passed 95 tests, including all 14 chapters at both viewports, source-only behavior, replay, persistence, sharing, offline, and interruption recovery. The compile-latency test was excluded. Separate packaged Pages smoke passed across eight viewport sizes from 360×800 to 1920×1080, including offline stepping at 390×844 and 1440×900. This baseline predates only the companion license assets, their browser assertions, and the Pages evidence upload.

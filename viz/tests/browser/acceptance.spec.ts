@@ -634,7 +634,7 @@ test("installed offline service worker serves a fresh chapter and worker runtime
   await waitRuntimeReady(page);
   await expect(page.locator(".machine-v2-machine")).toBeVisible();
   await page.evaluate(() => navigator.serviceWorker.ready);
-  await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 15_000 });
+  await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated", undefined, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => caches.has("unrelated-application-cache"))).toBe(true);
   await expect.poll(() => page.evaluate(async () =>
     (await caches.keys()).some((key) => key.startsWith("lua-internals-lab:")))).toBe(true);
@@ -642,7 +642,9 @@ test("installed offline service worker serves a fresh chapter and worker runtime
     (await (await fetch(location.href)).text()).match(/<title>(.*?)<\/title>/)?.[1]);
   expect(cachedAppTitle).toBe("Lua Internals Lab");
   await context.setOffline(true);
-  await page.reload();
+  const offlinePage = await page.reload();
+  expect(offlinePage?.fromServiceWorker()).toBe(true);
+  expect(offlinePage?.status()).toBe(200);
   await expect(page.locator(".machine-v2-machine")).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".timeline-event")).toContainText(/runtime ready|local reading workspace restored|VM step 0/, { timeout: 30_000 });
   await openGuideChapter(page, 7);
