@@ -826,6 +826,13 @@ test("virtualized disassembly renders only windowed rows and scrolls to far opco
   await expect.poll(async () => Math.max(...await page.locator(".disassembly-row").evaluateAll((rows) =>
     rows.map((row) => Number(row.getAttribute("data-pc") ?? -1)))), { timeout: 10_000 }).toBeGreaterThan(total - 30);
   expect(await page.locator(".disassembly-row").count()).toBeLessThan(80);
+
+  // A new short chunk clamps the old scroll position, even when the PC
+  // stays at zero. Check the worker's UTF-8 input path at the same time.
+  await page.getByLabel("Lua source editor").fill('return "日本語 🌙"');
+  await expect(page.locator('.disassembly-row[data-row-index="0"]')).toBeInViewport();
+  await expect(page.locator(".disassembly-row").filter({ hasText: "LOADK" })).toContainText("日本語 🌙");
+  await expect.poll(() => flow.evaluate((element) => element.scrollTop)).toBe(0);
 });
 
 test("unified stack shows max(top, ci.top) and expands to reserved stack capacity", async ({ page }) => {

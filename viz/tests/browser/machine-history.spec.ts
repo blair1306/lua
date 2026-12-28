@@ -119,6 +119,15 @@ for (const viewport of VIEWPORTS) {
       expect(filteredAfterOlder.length).toBeGreaterThan(filteredInitialCount);
       expect(filteredAfterOlder.every((text) => text.includes("vm.fetch"))).toBe(true);
 
+      // The hidden event list is unmounted. Its filter and paged history
+      // must survive switching inspectors without moving the VM.
+      await changesPanel.getByRole("tab", { name: /^Changes/ }).click();
+      await expect(changesPanel.locator(".machine-v2-event-row")).toHaveCount(0);
+      await changesPanel.getByRole("tab", { name: /^Events/ }).click();
+      await expect(kindFilter).toHaveValue("vm.fetch");
+      await expect(eventRows).toHaveCount(filteredAfterOlder.length);
+      await expect(page.locator(".timeline-current")).toHaveText(stepBeforeBrowse);
+
       await eventPanel.getByRole("button", { name: "Clear filters" }).click();
       await expect(kindFilter).toHaveValue("");
       await expect.poll(() => eventRows.count(), { timeout: 15_000 }).toBeGreaterThan(0);
