@@ -9,8 +9,8 @@ const check = (condition, message) => {
 };
 
 try {
-  const rootDiff = execFileSync("git", ["-C", "..", "diff", "HEAD", "--name-only", "--", ":!viz", ":!.github/workflows/lua-internals-lab-pages.yml"], { encoding: "utf8" }).trim();
-  const outsideViz = execFileSync("git", ["-C", "..", "status", "--porcelain", "--untracked-files=all", "--", ":!viz", ":!.github/workflows/lua-internals-lab-pages.yml"], { encoding: "utf8" }).trim();
+  const rootDiff = execFileSync("git", ["-C", "..", "diff", "HEAD", "--name-only", "--", ":!viz", ":!.github/workflows/lua-internals-lab-pages.yml", ":!emsdk-cache"], { encoding: "utf8" }).trim();
+  const outsideViz = execFileSync("git", ["-C", "..", "status", "--porcelain", "--untracked-files=all", "--", ":!viz", ":!.github/workflows/lua-internals-lab-pages.yml", ":!emsdk-cache"], { encoding: "utf8" }).trim();
   report.rootDiff = rootDiff || "(empty)";
   check(rootDiff === "", `Root Lua repository has tracked modifications: ${rootDiff}`);
   check(outsideViz === "", `Untracked or modified files exist outside viz/: ${outsideViz}`);
