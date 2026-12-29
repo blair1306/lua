@@ -1,5 +1,14 @@
 # Lua Internals Lab — Release notes
 
+## 1.1.1
+
+- Narrow Machine tabs show non-layout-shifting indicators for register/frame changes, object changes, compile errors and runtime errors. The state is exposed as the tab description.
+- The Learn map, lesson, notes and sharing surfaces follow the theme, with improved light-theme text contrast.
+- Touch targets, status announcements, event-range evidence and scripted contrast checks are covered by browser tests.
+- Dark-mode Explore views (Compiler, Memory, GC, Reference) remain deferred by owner decision.
+
+See the [qualification record](RELEASE.md).
+
 ## 1.1.0
 
 - Step and reverse using the selected VM instruction, Lua line, runtime event, or GC unit. Use the timeline to enter absolute positions or signed offsets and monitor or cancel replay.

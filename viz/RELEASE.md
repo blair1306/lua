@@ -1,8 +1,12 @@
 # Lua Internals Lab — Release Checklist
 
-## Post-v1.1.0 qualification (unreleased, for v1.1.1)
+## v1.1.1 qualification
 
 Scope: the open v1.1.0 gaps for narrow-screen indicators, accessibility, touch and event-range evidence. Performance gates are excluded from this pass by owner decision.
+
+Owner instruction to push and publish was given on 2026-12-29.
+
+Approval status: approved for v1.1.1
 
 - Narrow tabs show non-layout-shifting indicators on inactive tabs for register/frame changes, object changes, compile errors and runtime errors. The state is exposed as the tab's accessible description; the tab name is unchanged.
 - The Learn map, lesson, notes and sharing surfaces follow the dark and light themes. Lighter greys in the map and lesson styles were darkened to meet 4.5:1 text contrast in light theme. GC reclamation text uses the theme's error ink.
