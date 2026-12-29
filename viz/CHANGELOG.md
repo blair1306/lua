@@ -1,0 +1,44 @@
+# Lua Internals Lab — Release notes
+
+## 1.1.1
+
+- Narrow Machine tabs show non-layout-shifting indicators for register/frame changes, object changes, compile errors and runtime errors. The state is exposed as the tab description.
+- The Learn map, lesson, notes and sharing surfaces follow the theme, with improved light-theme text contrast.
+- Touch targets, status announcements, event-range evidence and scripted contrast checks are covered by browser tests.
+- Dark-mode Explore views (Compiler, Memory, GC, Reference) remain deferred by owner decision.
+
+See the [qualification record](RELEASE.md).
+
+## 1.1.0
+
+- Step and reverse using the selected VM instruction, Lua line, runtime event, or GC unit. Use the timeline to enter absolute positions or signed offsets and monitor or cancel replay.
+- Browse recorded evidence without moving execution. Use inspection Back/Forward to revisit a selection or **Return live** to follow execution again.
+- Resize and temporarily maximize Machine panes, configure bytecode columns, manage source and instruction breakpoints, and navigate or copy raw memory ranges.
+- Use **F10** or **S** to step and **Shift+F10** to open the context menu. The Lua editor adds search, undo/redo, and multiline indentation.
+
+See the [ergonomics specification](specs/interface-ergonomics-v1.1.md) and the [qualification record](RELEASE.md).
+
+## 1.0.0 release candidate
+
+Proposed first stable release of the browser-based Lua 5.5.1 source-reading and execution workbench. This candidate is not yet published.
+
+### Highlights
+
+- Open an editable Lua program beside its compiled bytecode, then step through real VM instructions, registers, frames, objects, and observed changes.
+- Inspect historical evidence without silently moving live execution; reverse execution and compare source, bytecode, and runtime state.
+- Explore the original C implementation and a 14-chapter guided curriculum with runnable investigations.
+- Save work locally, export/import workspaces, and preview shared programs before explicitly compiling them.
+- Reopen the installed application offline after its first successful online visit in a secure context.
+- Use resizable desktop Machine panes or a phone layout with a compact bottom execution bar, short pane tabs, and collapsible history.
+
+### Scope and limitations
+
+- The sandbox opens the base, math, string, table, UTF-8, and coroutine libraries. Host I/O, operating-system access, dynamic loading, and the debug library are not available.
+- Some source-only paths are explained rather than executed because the browser runtime intentionally omits those capabilities.
+- Offline use requires HTTPS or localhost and a prior online visit that completes service-worker installation.
+- Runtime history and transition payloads are bounded; older or unavailable evidence is reported as such rather than reconstructed.
+- VM event stops are instrumented events, not arbitrary C-statement stepping.
+
+### Qualification
+
+Final qualification for this v1.0.0 candidate is in progress; the previous release-check baseline is not the final result. See [RELEASE.md](RELEASE.md) for current evidence, remaining gates, and the release decision.

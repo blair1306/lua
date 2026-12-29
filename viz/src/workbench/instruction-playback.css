@@ -1,0 +1,67 @@
+.instruction-playback {
+  border: 1px solid var(--border, #39424e);
+  border-radius: 8px;
+  padding: 1rem;
+  color: var(--text, inherit);
+}
+
+.instruction-playback__header,
+.instruction-playback__controls,
+.instruction-playback__panel li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.instruction-playback__header { flex-wrap: wrap; }
+.instruction-playback__header h3,
+.instruction-playback__header p { margin: 0.2rem 0; }
+.instruction-playback__header p,
+.instruction-playback__panel small { opacity: 0.75; }
+.instruction-playback__controls { flex-wrap: wrap; }
+.instruction-playback__controls label { display: flex; align-items: center; gap: 0.4rem; }
+
+.instruction-playback__steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+  padding: 0;
+  list-style-position: inside;
+  text-transform: capitalize;
+}
+
+.instruction-playback__steps li {
+  border-bottom: 2px solid var(--border, #39424e);
+  padding: 0.4rem;
+}
+
+.instruction-playback__steps .is-current { border-color: var(--accent, #62b6cb); font-weight: 700; }
+.instruction-playback__steps button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+  text-transform: capitalize;
+}
+.instruction-playback__steps button:focus-visible,
+.instruction-playback__phase-controls button:focus-visible {
+  outline: 2px solid var(--accent, #62b6cb);
+  outline-offset: 3px;
+}
+.instruction-playback__phase-controls { display: flex; justify-content: space-between; gap: 0.5rem; }
+.instruction-playback__panel { min-height: 8rem; }
+.instruction-playback__panel ul { padding-left: 1.25rem; }
+.instruction-playback__panel li { justify-content: flex-start; margin: 0.35rem 0; }
+.instruction-playback__panel li span { overflow-wrap: anywhere; }
+.instruction-playback__panel small { display: block; margin-top: 1rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  .instruction-playback *, .instruction-playback *::before, .instruction-playback *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

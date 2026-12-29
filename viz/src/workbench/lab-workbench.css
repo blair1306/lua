@@ -1,0 +1,68 @@
+.lab-workbench {
+  display: grid;
+  gap: 1rem;
+  color: var(--text, inherit);
+}
+
+.lab-workbench-header h2,
+.lab-workbench-module h3,
+.lab-workbench-evidence h3 {
+  margin: 0;
+}
+
+.lab-workbench-header > p,
+.lab-workbench-module > p,
+.lab-workbench-evidence > p {
+  margin: 0.4rem 0 0;
+}
+
+.lab-workbench-kicker {
+  color: var(--muted, #687386);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.lab-workbench-select {
+  display: grid;
+  gap: 0.4rem;
+  max-width: 28rem;
+  font-weight: 600;
+}
+
+.lab-workbench select {
+  min-height: 2.5rem;
+  padding: 0.4rem 0.6rem;
+  color: inherit;
+  background: var(--panel, #fff);
+  border: 1px solid var(--border, #aeb8c6);
+  border-radius: 0.35rem;
+  font: inherit;
+}
+
+.lab-workbench select:focus-visible {
+  outline: 3px solid var(--focus, #3878d8);
+  outline-offset: 2px;
+}
+
+.lab-workbench-module,
+.lab-workbench-evidence,
+.lab-workbench-empty {
+  padding: 1rem;
+  border: 1px solid var(--border, #d2d8e0);
+  border-radius: 0.5rem;
+  background: var(--panel, #fff);
+}
+
+.lab-workbench-empty {
+  margin: 0;
+}
+
+.lab-workbench-child {
+  margin-top: 1rem;
+}
+
+.lab-workbench-evidence ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.4rem;
+}

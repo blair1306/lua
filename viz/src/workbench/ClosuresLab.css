@@ -1,0 +1,32 @@
+.closures-lab {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.closures-lab h2,
+.closures-lab h3 {
+  margin: 0 0 0.5rem;
+}
+
+.closures-lab section {
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border, #8886);
+  border-radius: 0.5rem;
+}
+
+.closures-lab ul,
+.closures-lab ol {
+  margin: 0.35rem 0;
+  padding-left: 1.5rem;
+}
+
+.closures-lab li,
+.closures-lab p {
+  overflow-wrap: anywhere;
+}
+
+.closures-lab p:last-child {
+  margin-bottom: 0;
+}

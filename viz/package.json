@@ -1,0 +1,43 @@
+{
+  "name": "lua-internals-lab",
+  "private": true,
+  "version": "1.1.1",
+  "type": "module",
+  "scripts": {
+    "dev": "npm run build:wasm && vite --host 127.0.0.1",
+    "build": "npm run build:wasm && npm run sources && tsc -b && vite build",
+    "build:wasm": "make -C native",
+    "sources": "node scripts/bundle-c-sources.mjs && node scripts/build-coverage.mjs",
+    "review:locks": "node scripts/update-review-locks.mjs",
+    "test": "npm run sources && vitest run && make -C native test-overlay",
+    "test:wasm": "npm run build:wasm && node tests/wasm-smoke.mjs && node tests/runtime-transitions.mjs && node tests/chapter-examples.mjs && node tests/investigation-examples.mjs && node tests/check-examples.mjs",
+    "benchmark": "npm run build:wasm && node scripts/benchmark.mjs",
+    "benchmark:render": "node scripts/benchmark-render.mjs",
+    "test:browser": "npm run build && node scripts/run-browser-tests.mjs",
+    "verify:pages": "node scripts/verify-pages-build.mjs",
+    "verify:release": "node scripts/verify-release.mjs",
+    "release:check": "npm run test:wasm && npm test && npm run build && node scripts/benchmark.mjs && node scripts/benchmark-render.mjs && node scripts/run-browser-tests.mjs && npm audit && npm run verify:release && git -C .. diff --check",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "lightningcss": "^1.33.0",
+    "node-zopfli": "^2.1.4",
+    "terser": "^5.51.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vitest": "^5.1.2"
+  }
+}

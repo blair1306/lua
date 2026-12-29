@@ -1,0 +1,126 @@
+name: Publish Lua Internals Lab
+
+on:
+  push:
+    tags:
+      - "lab-preview-*"
+      - "lab-v*"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+jobs:
+  qualify-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release candidate
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.16.0
+          cache: npm
+          cache-dependency-path: viz/package-lock.json
+
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.5
+          actions-cache-folder: emsdk-cache
+
+      - name: Install locked dependencies
+        working-directory: viz
+        run: npm ci
+
+      - name: Install Chrome for browser tests
+        working-directory: viz
+        run: npx playwright install chrome
+
+      - name: Run full release qualification
+        if: startsWith(github.ref, 'refs/tags/lab-v')
+        working-directory: viz
+        run: npm run release:check
+
+      - name: Require explicit release approval
+        if: startsWith(github.ref, 'refs/tags/lab-v')
+        run: |
+          version=$(node -p 'require("./viz/package.json").version')
+          test "$GITHUB_REF_NAME" = "lab-v$version"
+          grep -Fxq "Approval status: approved for v$version" viz/RELEASE.md
+
+      - name: Run preview WASM and unit qualification
+        if: startsWith(github.ref, 'refs/tags/lab-preview-')
+        working-directory: viz
+        run: |
+          npm run test:wasm
+          npm test
+          make -C native test-native
+
+      - name: Build preview for browser acceptance
+        if: startsWith(github.ref, 'refs/tags/lab-preview-')
+        working-directory: viz
+        env:
+          VITE_LAB_STAGE: preview
+        run: npm run build
+
+      - name: Record preview compile-latency diagnostic (not a release pass)
+        if: startsWith(github.ref, 'refs/tags/lab-preview-')
+        continue-on-error: true
+        working-directory: viz
+        run: node scripts/run-browser-tests.mjs --grep "compile-to-disassembly"
+
+      - name: Run preview browser journeys (excluding release performance gate)
+        if: startsWith(github.ref, 'refs/tags/lab-preview-')
+        working-directory: viz
+        run: node scripts/run-browser-tests.mjs --grep-invert "compile-to-disassembly"
+
+      - name: Verify original-source native build
+        if: startsWith(github.ref, 'refs/tags/lab-v')
+        working-directory: viz
+        run: make -C native test-native
+
+      - name: Build Pages deployment
+        working-directory: viz
+        env:
+          PAGES_BASE_PATH: /lua/
+          VITE_LAB_STAGE: ${{ startsWith(github.ref, 'refs/tags/lab-preview-') && 'preview' || 'release' }}
+        run: |
+          evidence="$RUNNER_TEMP/lab-deployment-evidence"
+          mkdir -p "$evidence"
+          emcc --version > "$evidence/emcc-version.txt"
+          EMCC="emcc -Wl,-Map,$evidence/wasm-link-map.txt" npm run build
+          sha256sum dist/wasm/luaviz.js dist/wasm/luaviz.wasm > "$evidence/wasm-sha256.txt"
+          cp test-results/chapter-viewports-1440x900.json test-results/chapter-viewports-730x705.json "$evidence/"
+
+      - name: Verify Pages asset paths and offline cache
+        working-directory: viz
+        run: npm run verify:pages
+
+      - name: Retain candidate verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: lua-lab-deployment-evidence
+          path: ${{ runner.temp }}/lab-deployment-evidence
+          if-no-files-found: error
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: viz/dist
+
+      - name: Deploy Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@v4
