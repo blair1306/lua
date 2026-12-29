@@ -80,6 +80,19 @@ test("text contrast meets WCAG 2.2 AA across Machine panes at desktop size", asy
   }
 });
 
+test("animated execution flow meets WCAG 2.2 AA in both themes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ready(page);
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
+  await page.getByText("Animate captured instruction", { exact: true }).click();
+  for (const theme of ["dark", "light"] as const) {
+    const current = await page.locator("main").getAttribute("data-machine-theme");
+    if (current !== theme) await page.getByRole("button", { name: theme === "dark" ? "Dark theme" : "Light theme", exact: true }).click();
+    await audit(page, "Animated flow", theme);
+  }
+});
+
 test.describe("narrow Machine tabs", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test("text contrast meets WCAG 2.2 AA in every narrow Machine tab", async ({ page }) => {

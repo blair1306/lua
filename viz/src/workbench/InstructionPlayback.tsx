@@ -120,6 +120,44 @@ export function InstructionPlayback({
         <button type="button" aria-current={index === phaseIndex ? "step" : undefined} aria-label={`Show ${item} phase`} onClick={() => selectPhase(index)}>{item}</button>
       </li>)}
     </ol>
+    <div className={`instruction-playback__flow${playing && !reducedMotion ? " is-animating" : ""}`}
+      data-phase={phase} aria-label="Animated execution flow">
+      <button type="button" className="instruction-playback__node" data-stage="read"
+        aria-current={phase === "read" ? "step" : undefined}
+        onClick={() => selectPhase(0)}>
+        <span className="instruction-playback__node-title">Read</span>
+        <span className="instruction-playback__node-value">
+          {transition.operands.length
+            ? `${transition.operands[0].label}${transition.operands[0].register !== undefined ? ` · R${transition.operands[0].register}` : ""}: ${observedValue(transition.operands[0].value)}`
+            : "No operands captured"}
+        </span>
+        <small>{transition.operands.length} operand{transition.operands.length === 1 ? "" : "s"}</small>
+      </button>
+      <span className="instruction-playback__connector" data-connector="read-execute" aria-hidden="true">
+        <span className="instruction-playback__packet" />
+      </span>
+      <button type="button" className="instruction-playback__node" data-stage="execute"
+        aria-current={phase === "execute" ? "step" : undefined}
+        onClick={() => selectPhase(1)}>
+        <span className="instruction-playback__node-title">Execute</span>
+        <span className="instruction-playback__node-value">{transition.opcode ?? "Instruction"}</span>
+        <small>{transition.operation}</small>
+      </button>
+      <span className="instruction-playback__connector" data-connector="execute-write" aria-hidden="true">
+        <span className="instruction-playback__packet" />
+      </span>
+      <button type="button" className="instruction-playback__node" data-stage="write"
+        aria-current={phase === "write" ? "step" : undefined}
+        onClick={() => selectPhase(2)}>
+        <span className="instruction-playback__node-title">Write</span>
+        <span className="instruction-playback__node-value">
+          {transition.changes.length
+            ? `${transition.changes[0].label}${transition.changes[0].after ? `: ${observedValue(transition.changes[0].after)}` : ""}`
+            : "No changes captured"}
+        </span>
+        <small>{transition.changes.length} change{transition.changes.length === 1 ? "" : "s"}</small>
+      </button>
+    </div>
     <div className="instruction-playback__phase-controls" role="group" aria-label="Phase navigation">
       <button type="button" onClick={() => selectPhase(movePlaybackPhase(phaseIndex, -1))} disabled={phaseIndex === 0}>Previous phase</button>
       <button type="button" onClick={() => selectPhase(movePlaybackPhase(phaseIndex, 1))} disabled={phaseIndex === phases.length - 1}>Next phase</button>

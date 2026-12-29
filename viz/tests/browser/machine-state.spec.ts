@@ -251,6 +251,32 @@ test("reduced-motion preference disables automatic playback but keeps manual pha
   await expect(playback).toContainText("Execute · captured outcome");
 });
 
+test("animated execution flow highlights captured read, execute and write stages", async ({ page }) => {
+  await waitReady(page);
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await expect.poll(() => stepNumber(page), { timeout: 15_000 }).toBe(1);
+
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
+  await page.getByText("Animate captured instruction", { exact: true }).click();
+  const flow = page.locator(".instruction-playback__flow");
+  await expect(flow).toHaveAttribute("data-phase", "read");
+  await expect(flow.locator('[data-stage="read"]')).toHaveAttribute("aria-current", "step");
+  await expect(flow.locator('[data-stage="read"]')).toContainText(/operand/);
+  await expect(flow.locator('[data-stage="execute"]')).toContainText(/completed|called|returned|yielded|errored/);
+  await expect(flow.locator('[data-stage="write"]')).toContainText(/change/);
+
+  await flow.locator('[data-stage="write"]').click();
+  await expect(flow).toHaveAttribute("data-phase", "write");
+  await expect(flow.locator('[data-stage="write"]')).toHaveAttribute("aria-current", "step");
+  await expect(page.locator(".instruction-playback__panel")).toContainText("Write · captured changes");
+
+  await flow.locator('[data-stage="read"]').click();
+  await page.locator(".instruction-playback").getByRole("button", { name: "Play", exact: true }).click();
+  await expect(flow).toHaveClass(/is-animating/);
+  await flow.locator('[data-stage="write"]').click();
+  await expect(flow).not.toHaveClass(/is-animating/);
+});
+
 test("state comparison pins two explicit runtime snapshots", async ({ page }) => {
   await waitReady(page);
   const forward = page.getByRole("button", { name: "Step forward" });

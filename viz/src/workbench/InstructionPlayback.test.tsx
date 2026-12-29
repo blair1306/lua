@@ -68,4 +68,28 @@ describe("InstructionPlayback", () => {
     expect(html).not.toContain("No branch outcomes captured.");
     expect(html).not.toContain("R0 written");
   });
+
+  it("renders an animated execution flow with only captured operands and effects", () => {
+    const html = renderToStaticMarkup(<InstructionPlayback transition={transition} />);
+    expect(html).toContain('aria-label="Animated execution flow"');
+    expect(html).toContain('data-phase="read"');
+    expect(html).toContain('class="instruction-playback__node" data-stage="read" aria-current="step"');
+    expect(html).toContain('data-stage="execute"');
+    expect(html).toContain('data-stage="write"');
+    expect(html).toContain("left · R1: integer: 6");
+    expect(html).toContain("R0 written: integer: 8");
+    expect(html).toContain('data-connector="read-execute"');
+    expect(html).toContain('data-connector="execute-write"');
+    expect(html).not.toContain("is-animating");
+  });
+
+  it("labels missing flow evidence without inventing values", () => {
+    const html = renderToStaticMarkup(<InstructionPlayback transition={{
+      ...transition, operands: [], changes: [],
+    }} />);
+    expect(html).toContain("No operands captured");
+    expect(html).toContain("No changes captured");
+    expect(html).toContain("0 operands");
+    expect(html).toContain("0 changes");
+  });
 });

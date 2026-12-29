@@ -1,5 +1,15 @@
 # Lua Internals Lab — Release Checklist
 
+## v1.2.0 qualification
+
+Scope: animated execution flow for captured instructions, built from existing runtime evidence.
+
+Approval status: approved for v1.2.0
+
+- Animated flow shows captured operands, operation and effects; users can jump to a phase by clicking its stage, with reduced-motion support.
+- Contrast audit covers the open animated flow in both themes. Production browser suite: 125 passed, 0 skipped. Unit suite: 243 passed. Type check and `npm run verify:release` pass.
+- This is a hobby project maintained in spare time and shared as-is; the checks here are scripted and practical, not a formal audit.
+
 ## v1.1.2 qualification
 
 Scope: dark-mode Explore views (Compiler, Memory, GC, Reference) left open in v1.1.1.

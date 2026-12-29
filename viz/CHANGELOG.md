@@ -1,5 +1,13 @@
 # Lua Internals Lab — Release notes
 
+## 1.2.0
+
+- Captured instruction playback now shows an animated execution flow: Read, Execute and Write stages with real operand and effect values from the selected transition.
+- Click any flow stage to jump to that phase, or play/pause the animation at the selected speed. Reduced-motion preference keeps manual phase navigation without automatic motion.
+- The flow is contrast-checked in both themes, and the production browser suite has no skipped tests.
+
+See the [qualification record](RELEASE.md).
+
 ## 1.1.2
 
 - Dark-mode Explore views (Compiler, Memory, GC, Reference) use theme variables for their panels, traces, heap, RAM and GC surfaces. Light-theme greys in these views were darkened to meet 4.5:1 text contrast.
