@@ -49,6 +49,8 @@ export type ObjectPaneProps = {
   onOpenCImplementation?: () => void;
   onReturnToExecution?: () => void;
   defaultStorage?: "logical" | "physical";
+  storage?: "logical" | "physical";
+  onStorageChange?: (storage: "logical" | "physical") => void;
   defaultDirection?: "neighborhood" | "outgoing" | "incoming";
   className?: string;
 };
@@ -244,10 +246,14 @@ export function ObjectPane({
   onOpenCImplementation,
   onReturnToExecution,
   defaultStorage = "logical",
+  storage,
+  onStorageChange,
   defaultDirection = "neighborhood",
   className,
 }: ObjectPaneProps) {
-  const [storageView, setStorageView] = useState<"logical" | "physical">(defaultStorage);
+  const [localStorageView, setLocalStorageView] = useState<"logical" | "physical">(defaultStorage);
+  const storageView = storage ?? localStorageView;
+  const setStorageView = onStorageChange ?? setLocalStorageView;
   const [direction, setDirection] = useState<"neighborhood" | "outgoing" | "incoming">(defaultDirection);
   const [entryLimit, setEntryLimit] = useState(ENTRY_INITIAL);
   const [outgoingLimit, setOutgoingLimit] = useState(EDGE_INITIAL);

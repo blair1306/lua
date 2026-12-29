@@ -91,7 +91,7 @@ try {
       return value !== previous && value >= 0;
     }, before, { timeout: 10_000 });
   }
-  const visiblePanes = await page.locator(".pane").evaluateAll((elements) => elements.flatMap((element) => {
+  const visiblePanes = await page.locator("[data-machine-area], .execution-timeline, .machine-v2-changes").evaluateAll((elements) => elements.flatMap((element) => {
     const bounds = element.getBoundingClientRect();
     const style = getComputedStyle(element);
     if (style.display === "none" || style.visibility === "hidden" || bounds.width === 0 || bounds.height === 0)

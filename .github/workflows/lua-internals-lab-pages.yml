@@ -56,7 +56,10 @@ jobs:
 
       - name: Require explicit release approval
         if: startsWith(github.ref, 'refs/tags/lab-v')
-        run: 'grep -qx "Approval status: approved" viz/RELEASE.md'
+        run: |
+          version=$(node -p 'require("./viz/package.json").version')
+          test "$GITHUB_REF_NAME" = "lab-v$version"
+          grep -Fxq "Approval status: approved for v$version" viz/RELEASE.md
 
       - name: Run preview WASM and unit qualification
         if: startsWith(github.ref, 'refs/tags/lab-preview-')

@@ -30,12 +30,39 @@ test("Machine theme and pane sizes persist, and narrow layouts hide desktop spli
   await page.mouse.up();
   const position = await separator.getAttribute("aria-valuenow");
   expect(Number(position)).toBeGreaterThan(36);
+  const inspectorResize = page.getByRole("separator", { name: "Resize history and inspector area" });
+  await inspectorResize.press("ArrowUp");
+  const inspectorHeight = await inspectorResize.getAttribute("aria-valuenow");
+  expect(Number(inspectorHeight)).toBeGreaterThan(178);
   await page.reload();
   await expect(shell).toHaveAttribute("data-machine-theme", "light");
   await expect(separator).toHaveAttribute("aria-valuenow", position!);
+  await expect(inspectorResize).toHaveAttribute("aria-valuenow", inspectorHeight!);
+  const explore = page.getByRole("navigation", { name: "Workspace view" });
+  await explore.locator("summary").click();
+  await explore.getByRole("button", { name: /^Reference/ }).click();
+  await expect(page.locator(".app-shell")).toHaveAttribute("data-machine-theme", "light");
+  await expect(page.locator(".app-shell")).toHaveCSS("color-scheme", "light");
+  await page.getByRole("button", { name: "Machine", exact: true }).click();
+  await expect(page.locator(".app-shell")).toHaveAttribute("data-machine-theme", "light");
   await page.setViewportSize({ width: 730, height: 705 });
   await expect(separator).toBeHidden();
   await expect(page.getByRole("tablist", { name: "Workspace panes" })).toBeVisible();
+});
+
+test("execution unit, speed and active inspector persist across reload", async ({ page }) => {
+  await waitReady(page);
+  await page.getByLabel("Step unit").selectOption("line");
+  await page.getByLabel("Execution speed").selectOption("25");
+  await page.getByRole("button", { name: "Physical details" }).click();
+  await page.getByRole("tab", { name: "Watches", exact: true }).click();
+  await page.reload();
+  await expect(page.locator(".timeline-event")).toHaveText("Lua 5.5.1 runtime ready", { timeout: 30_000 });
+  await page.waitForFunction(() => document.querySelectorAll(".disassembly-row").length > 0, undefined, { timeout: 15_000 });
+  await expect(page.getByLabel("Step unit")).toHaveValue("line");
+  await expect(page.getByLabel("Execution speed")).toHaveValue("25");
+  await expect(page.getByRole("button", { name: "Hide physical details" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Watches", exact: true })).toHaveAttribute("aria-selected", "true");
 });
 
 test("captured event stepping stays relative and invalid programs ignore run shortcuts", async ({ page }) => {

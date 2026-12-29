@@ -4537,13 +4537,27 @@ static const char *build_snapshot_json(lua_State *L, char *buffer,
       appendf(buffer, capacity, &used,
               "%s{\"address\":%u,\"funcSlot\":%d,\"baseSlot\":%d,"
               "\"topSlot\":%d,\"callstatus\":%u,\"isLua\":%s,\"current\":%s,"
-              "\"proto\":%u,\"pc\":%d}",
+              "\"proto\":%u,\"pc\":%d",
               index == chain_count - 1 ? "" : ",",
               ptr32(ci), (int)func_slot, (int)(func_slot + 1), (int)top_slot,
               (unsigned int)ci->callstatus,
               isLua(ci) ? "true" : "false",
               ci == L->ci ? "true" : "false",
               frame_proto != NULL ? ptr32(frame_proto) : 0U, frame_pc);
+      /* Carry the same activation identity used by recorded transitions. */
+      if (active && frame_proto != NULL) {
+        for (int i = 0; i < live_state.frameCount; ++i) {
+          const VizSavedFrame *saved = &live_state.frames[i];
+          if (saved->ci_native == (uintptr_t)ci &&
+              saved->proto_native == (uintptr_t)frame_proto &&
+              saved->funcSlot == func_slot && saved->activationId != 0) {
+            appendf(buffer, capacity, &used, ",\"activation\":\"act%u\"",
+                    saved->activationId);
+            break;
+          }
+        }
+      }
+      appendf(buffer, capacity, &used, "}");
     }
   }
   appendf(buffer, capacity, &used, "]");

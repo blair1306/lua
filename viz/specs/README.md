@@ -10,6 +10,10 @@ The release outcome is independent source reading. Given a fresh example and an 
 4. [Curriculum](curriculum/README.md) defines the chapter contract and links to the fourteen chapter specifications. [Coverage](curriculum/coverage.md) defines what counts as teaching a symbol.
 5. [Acceptance](acceptance.md) defines cross-feature scenarios. [Release](release.md) defines evidence, measurements and the release decision.
 
+## v1.1.0 ergonomics revision
+
+[Professional Interface Ergonomics](interface-ergonomics-v1.1.md) is the implementation baseline for the v1.1.0 interface revision. It refines interactions and workspace behavior without replacing v1.0.0 runtime, evidence, curriculum or compatibility contracts. Where an interaction default is explicitly revised by v1.1.0, use the newer behavior; all unchanged v1.0.0 requirements remain binding.
+
 ## Feature index
 
 | Area | Contracts |

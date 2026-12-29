@@ -1,19 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-  ExecutionTimeline, clampTimelinePosition, groupTimelineItems,
-  timelineSeekForKey,
+  ExecutionTimeline, aggregateTimelineItems, clampTimelinePosition, groupTimelineItems,
+  parseTimelinePosition, sampleTimelineItems, timelineSeekForKey,
   type ExecutionTimelineItem, type ExecutionTimelineTrack,
 } from "./ExecutionTimeline";
 import type { LuaTrace, LuaTransition } from "../worker/protocol";
 
-function fixture(): ExecutionTimelineTrack[] {
+function fixture() {
   const transition = { id: "t1", step: 4, fromStep: 3, toStep: 4, kind: "instruction", status: 0, thread: null, frameAddress: null, activation: null, proto: null, pc: null, word: null, opcode: null, line: null, operation: "completed", operands: [], branches: [], changes: [], eventHooks: [], description: "recorded transition" } as LuaTransition;
   const event = { hook: 6, step: 6, category: "call", name: "call", file: "f.lua", line: 1, subject: 0, aux: 0, arg0: 0, arg1: 0 } as LuaTrace;
   return [
     { id: "execution", label: "Execution", items: [{ kind: "transition", position: 4, transition }, { kind: "event", position: 6, event }] },
     { id: "empty", label: "Watch matches", items: [] },
-  ];
+  ] satisfies ExecutionTimelineTrack[];
 }
 
 describe("ExecutionTimeline", () => {
@@ -27,6 +27,14 @@ describe("ExecutionTimeline", () => {
     expect(clampTimelinePosition(-3, 1, 8)).toBe(1);
     expect(clampTimelinePosition(20, 1, 8)).toBe(8);
     expect(clampTimelinePosition(Number.NaN, 1, 8)).toBe(1);
+  });
+
+  it("parses absolute steps and signed relative offsets", () => {
+    expect(parseTimelinePosition("326", 42)).toBe(326);
+    expect(parseTimelinePosition("+25", 42)).toBe(67);
+    expect(parseTimelinePosition("-50", 42)).toBe(0);
+    expect(parseTimelinePosition("not a step", 42)).toBeNull();
+    expect(parseTimelinePosition("9007199254740992", 42)).toBeNull();
   });
 
   it("maps keyboard navigation to bounded explicit seek requests", () => {
@@ -78,5 +86,28 @@ describe("ExecutionTimeline", () => {
     expect(html).toContain('max="499"');
     expect(html).toContain('value="10"');
     expect((html.match(/class="execution-timeline-tick"/g) ?? []).length).toBeLessThanOrEqual(200);
+  });
+
+  it("samples markers across the complete range and retains the latest event", () => {
+    const base = fixture()[0].items[0] as Extract<ExecutionTimelineItem, { kind: "transition" }>;
+    const items = Array.from({ length: 10_000 }, (_, position) => ({ ...base, position }));
+    const sampled = sampleTimelineItems(items, 200, 8_888);
+    expect(sampled).toHaveLength(200);
+    expect(sampled[0]?.position).toBe(0);
+    expect(sampled.at(-1)?.position).toBe(9_999);
+    expect(sampled.some((item) => item.position === 8_888)).toBe(true);
+    expect(sampled[1]!.position).toBeLessThan(101);
+    expect(sampled.at(-2)!.position).toBeGreaterThan(9_900);
+  });
+
+  it("aggregates dense markers without dropping access to individual event positions", () => {
+    const base = fixture()[0].items[0] as Extract<ExecutionTimelineItem, { kind: "transition" }>;
+    const items = Array.from({ length: 10_000 }, (_, position) => ({ ...base, position }));
+    const groups = aggregateTimelineItems(items, 0, 9_999, 200);
+    expect(groups.length).toBeLessThanOrEqual(200);
+    expect(groups.flatMap((group) => group.items)).toHaveLength(10_000);
+    expect(groups[0]?.items[0]?.position).toBe(0);
+    expect(groups.at(-1)?.items.at(-1)?.position).toBe(9_999);
+    expect(groups.flatMap((group) => group.items).some((item) => item.position === 8_888)).toBe(true);
   });
 });

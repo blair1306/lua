@@ -60,6 +60,7 @@ export function VirtualDisassembly({
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(280);
+  const viewportHeightRef = useRef(280);
   const rafRef = useRef(0);
   const scrollPosition = useRef(0);
   const indexByPc = useMemo(() => new Map(rows.map((row, index) => [row.pc, index])), [rows]);
@@ -70,7 +71,8 @@ export function VirtualDisassembly({
     const measure = () => {
       scrollPosition.current = element.scrollTop;
       setScrollTop(scrollPosition.current);
-      setViewportHeight(Math.max(ROW_HEIGHT, element.clientHeight || 280));
+      viewportHeightRef.current = Math.max(ROW_HEIGHT, element.clientHeight || 280);
+      setViewportHeight(viewportHeightRef.current);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -88,12 +90,12 @@ export function VirtualDisassembly({
     const current = scrollPosition.current;
     const top = index * ROW_HEIGHT;
     const bottom = top + ROW_HEIGHT;
-    const next = Math.max(bottom - viewportHeight, Math.min(current, top));
+    const next = Math.max(bottom - viewportHeightRef.current, Math.min(current, top));
     if (next === current) return;
     element.scrollTop = next;
     scrollPosition.current = next;
     setScrollTop(next);
-  }, [activePc, protoAddress, indexByPc, viewportHeight]);
+  }, [activePc, protoAddress, indexByPc]);
 
   useEffect(() => () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -118,7 +120,19 @@ export function VirtualDisassembly({
     });
   };
 
-  return <div className="disassembly-flow" ref={scrollerRef} onScroll={onScroll} aria-label="Virtualized disassembly grid">
+  return <div className="disassembly-flow" ref={scrollerRef} onScroll={onScroll} aria-label="Virtualized disassembly grid"
+    onKeyDown={(event) => {
+      const pc = Number((event.target as HTMLElement).closest<HTMLElement>("[data-pc]")?.dataset.pc);
+      const index = indexByPc.get(pc);
+      if (index === undefined) return;
+      if (event.key === "F9") { event.preventDefault(); onToggleBreakpoint(pc); return; }
+      const target = event.key === "ArrowUp" ? index - 1 : event.key === "ArrowDown" ? index + 1 :
+        event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : undefined;
+      if (target === undefined || !rows[target]) return;
+      event.preventDefault();
+      onSelectRow(rows[target].pc);
+      requestAnimationFrame(() => scrollerRef.current?.querySelector<HTMLElement>(`[data-row-index="${target}"] .disassembly-select`)?.focus());
+    }}>
     <div className="disassembly-spacer" style={{ height: rows.length * ROW_HEIGHT }}>
       <svg className="jump-arcs" aria-label="Control-flow jump arcs"
         viewBox={`0 0 28 ${Math.max(1, rows.length * ROW_HEIGHT)}`} preserveAspectRatio="none">
@@ -150,8 +164,12 @@ export function VirtualDisassembly({
           data-row-index={index}
           style={{ transform: `translateY(${index * ROW_HEIGHT}px)` }}>
           <button className={`breakpoint-cell ${hasBreakpoint ? "breakpoint-on" : ""}`} title={`Toggle breakpoint at PC ${row.pc}`}
+            aria-label={`Toggle breakpoint at PC ${row.pc}`} aria-pressed={hasBreakpoint} tabIndex={-1}
             onClick={(event) => { event.stopPropagation(); onToggleBreakpoint(row.pc); }}>{hasBreakpoint ? "●" : "·"}</button>
-          <button className="disassembly-select" aria-current={row.pc === livePc ? "step" : undefined} onClick={() => onSelectRow(row.pc)}>
+          <button className="disassembly-select" aria-current={row.pc === livePc ? "step" : undefined}
+            tabIndex={index === Math.max(firstIndex, Math.min(lastIndex, indexByPc.get(activePc) ?? firstIndex)) ? 0 : -1}
+            title={`PC ${row.pc} · ${row.decoded.name} · ${row.annotation} · F9 breakpoint`}
+            onClick={(event) => onSelectRow((event.target as HTMLElement).closest(".branch-target") ? row.branchTarget ?? row.pc : row.pc)}>
             <InstructionCells row={row} />
           </button>
         </div>;

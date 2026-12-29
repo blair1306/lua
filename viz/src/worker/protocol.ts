@@ -30,7 +30,7 @@ type WorkerRequestBase =
   | { type: "LOAD"; code: string }
   | { type: "STEP"; direction: 1 | -1 }
   | { type: "MICRO_SEEK"; target: number }
-  | { type: "SEEK"; step: number }
+  | { type: "SEEK"; step: number; progress?: boolean }
   | { type: "RUN_CHUNK"; count: number; breakpoints?: string[] }
   | { type: "NEXT_LINE"; direction?: 1 | -1 }
   | { type: "GC_STEP"; direction?: 1 | -1 }
@@ -71,12 +71,14 @@ type WorkerRequestBase =
       limit: number;
     }
   | { type: "RUN_UNTIL_CHANGED"; requestId: number; watch: LuaWatch; breakpoints?: string[]; maxSteps?: number }
-  | { type: "CANCEL_STOP"; requestId: number };
+  | { type: "CANCEL_STOP"; requestId: number }
+  | { type: "CANCEL_SEEK" };
 
 export type WorkerRequest = WorkerRequestBase & ResponseMeta;
 
 export type LuaCallInfo = {
   address: number;
+  activation?: string;
   funcSlot: number;
   baseSlot: number;
   topSlot: number;
@@ -116,6 +118,7 @@ type StateResponse = {
   proto?: LuaProto[];
   blocks: LuaBlock[];
   traces: LuaTrace[];
+  timelineEvents?: LuaTimelineEvent[];
   transition?: LuaTransition;
   history?: { earliestStep: number; latestStep: number; changes: number; events: number };
   object?: LuaObjectInspection | null;
@@ -152,6 +155,8 @@ type StateResponse = {
 type WorkerResponseBase =
   | { type: "READY"; abi: AbiLayout }
   | StateResponse
+  | { type: "REPLAY_PROGRESS"; requestedStep: number; currentStep: number; checkpointStep: number }
+  | { type: "REPLAY_CANCELLED"; currentStep: number }
   /** `snapshotStep` is the verified execution step at answer time; discard stale pages. */
   | { type: "MEMORY"; bytes: number[]; address: number; length: number; snapshotStep: number; memorySize: number }
   | { type: "INSPECT"; tableInspector?: LuaTableInspection; stringInspector?: LuaStringInspection }
@@ -321,6 +326,14 @@ export type LuaSymbolicTrace = {
   shown: number;
   truncated: boolean;
   error?: string;
+};
+
+export type LuaTimelineEvent = {
+  runtimeHook: number;
+  step: number;
+  name: string;
+  file: string;
+  line: number;
 };
 
 export type LuaTrace = {

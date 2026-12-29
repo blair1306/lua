@@ -1,4 +1,6 @@
 .machine-shell {
+  min-width: 0;
+  scrollbar-color: var(--border-strong) var(--bg-chrome);
   --bg-chrome: #edf1f6;
   --bg-surface: #fff;
   --bg-subtle: #f5f7fb;
@@ -38,6 +40,63 @@
   --machine-v2-panel: var(--surface);
   --machine-v2-border: var(--line);
   color: var(--ink);
+}
+.machine-shell .machine-v2-register-heading { position: sticky; top: 0; z-index: 1; background: var(--chrome); }
+.machine-shell :is(.machine-v2-register-row, .disassembly-row, .hex-view, .machine-v2-object-pane) { font-size: 12px; }
+.machine-shell .editor-codemirror .cm-content { font-size: 14px; }
+.machine-shell .toolbar :is(button, select, summary) { font-size: 13px; }
+.machine-shell .machine-v2-position-strip, .machine-shell .disassembly-heading { font-size: 11px; }
+.machine-shell .machine-v2-banner { max-height: 18dvh; overflow: auto; }
+.machine-shell .machine-v2-area-body { scrollbar-gutter: stable; }
+.machine-shell .machine-v2-bytecode-head { overflow: auto; white-space: nowrap; }
+.machine-shell .machine-v2-bytecode-head > * { flex: none; }
+.machine-shell .execution-timeline-tracks button[aria-pressed=true] { background: var(--bg-selected); }
+.machine-shell .execution-timeline-tick[aria-current=step] { outline-color: var(--ink); }
+.machine-shell .execution-timeline-tick:focus-visible { z-index: 3; outline: 2px solid var(--ink-link); }
+.machine-shell .execution-timeline-tick-event { background: #83511a; }
+.machine-shell .execution-timeline-tick-watch-match { background: #80385e; }
+.machine-shell .machine-menu { max-height: 80dvh; overflow: auto; }
+.machine-shell .machine-menu button { min-height: 28px; }
+.machine-shell :is(.cm-panels, .cm-panel, .hex-view, .hex-heading, .hex-row, .source-pane, .source-code, .explore-view, .study-grid > .pane, .reference-pane) {
+  color: var(--ink);
+  background-color: var(--surface);
+  border-color: var(--line);
+}
+.machine-shell .cm-panel :is(button, input) { background: var(--chrome); color: var(--ink); }
+@media (min-width:821px) {
+  .machine-shell > .toolbar {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    padding-block: 4px;
+  }
+  .machine-shell > .toolbar :is(.main-view-tabs, .execution-controls) { flex: 0 0 auto; }
+  .machine-shell .execution-controls .primary-button { min-width: 68px; }
+}
+@media (min-width:821px) and (max-width:1320px) {
+  .machine-shell .toolbar { gap: 4px; padding: 0 4px; }
+  .machine-shell .toolbar :is(button, select, summary) { font-size: 11px; padding-inline: 5px; }
+  .machine-shell .toolbar .brand { display: none; }
+  .machine-shell .toolbar [aria-label^="Inspection "] { font-size: 0; }
+  .machine-shell .toolbar [aria-label="Inspection back"]::before { content: "←"; font-size: 14px; }
+  .machine-shell .toolbar [aria-label="Inspection forward"]::before { content: "→"; font-size: 14px; }
+}
+@media (max-width:820px) {
+  .machine-shell .toolbar :is(button, select, summary) { font-size: 11px; }
+  .machine-shell .execution-timeline-heading { flex-wrap: nowrap; overflow-x: auto; min-height: 32px; }
+  .machine-shell .execution-timeline-heading > * { flex-shrink: 0; }
+  .machine-shell .execution-timeline-heading .timeline-event { flex-basis: 10rem; }
+  .machine-shell .inspector-controls button { font-size: 10px; padding-inline: 4px; }
+}
+@media (max-height:640px) {
+  .machine-shell #machine-history:not([data-maximized=true]) .machine-v2-changes { height: 20dvh; }
+  .machine-shell .machine-v2-grid { min-height: 160px; }
+  .machine-shell .machine-v2-machine { overflow-y: auto; }
+  .machine-shell .machine-v2-area-editor .console-body { max-height: 45px; }
+  .machine-shell .machine-v2-area-editor .editor-codemirror { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .machine-shell *, .machine-shell *::before, .machine-shell *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
 .machine-shell[data-machine-theme="dark"] {
   color-scheme: dark;

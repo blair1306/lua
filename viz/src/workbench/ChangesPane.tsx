@@ -70,8 +70,8 @@ export type ChangesPaneProps = {
   onSelectChange?: (change: LuaChange) => void;
   /** Optional explicit subject focus invoked when a change row is selected. */
   onFocusSubject?: (subject: string | number, change: LuaChange) => void;
-  onPreviousChange?: () => void;
-  onNextChange?: () => void;
+  onPreviousChange?: (target?: LuaChange) => void;
+  onNextChange?: (target?: LuaChange) => void;
   canPreviousChange?: boolean;
   canNextChange?: boolean;
   changeFilter?: string;
@@ -226,30 +226,27 @@ export function ChangesPane({
     }))
     .filter((item) => item.rows.length > 0);
   const visibleChangeCount = filteredGroups.reduce((total, item) => total + item.rows.length, 0);
+  const visibleChanges = filteredGroups.flatMap(({ rows }) => rows.map(({ change }) => change));
   const selectedChangeIndex = selectedChangeId
-    ? flatChanges.findIndex((change) => change.id === selectedChangeId)
+    ? visibleChanges.findIndex((change) => change.id === selectedChangeId)
     : -1;
   const hasChangeNavigation = Boolean(onSelectChange || onPreviousChange || onNextChange);
-  const previousDisabled = flatChanges.length === 0
+  useEffect(() => {
+    if (query && selectedChangeIndex < 0 && visibleChanges.length && tab === "changes") onSelectChange?.(visibleChanges[0]);
+  }, [query]);
+  const previousDisabled = visibleChanges.length === 0
     || (!onPreviousChange && !onSelectChange)
-    || (onPreviousChange && canPreviousChange !== undefined
-      ? !canPreviousChange
-      : !onPreviousChange && selectedChangeIndex <= 0);
-  const nextDisabled = flatChanges.length === 0
+    || selectedChangeIndex === 0;
+  const nextDisabled = visibleChanges.length === 0
     || (!onNextChange && !onSelectChange)
-    || (onNextChange && canNextChange !== undefined
-      ? !canNextChange
-      : !onNextChange && selectedChangeIndex >= flatChanges.length - 1);
+    || selectedChangeIndex === visibleChanges.length - 1;
   const goRelativeChange = (delta: number) => {
     const callback = delta < 0 ? onPreviousChange : onNextChange;
-    if (callback) {
-      callback();
-      return;
-    }
-    if (!onSelectChange || flatChanges.length === 0) return;
-    const start = selectedChangeIndex >= 0 ? selectedChangeIndex : delta > 0 ? -1 : flatChanges.length;
-    const target = flatChanges[Math.max(0, Math.min(flatChanges.length - 1, start + delta))];
-    if (target) onSelectChange(target);
+    if (visibleChanges.length === 0) return;
+    const start = selectedChangeIndex >= 0 ? selectedChangeIndex : delta > 0 ? -1 : visibleChanges.length;
+    const target = visibleChanges[Math.max(0, Math.min(visibleChanges.length - 1, start + delta))];
+    if (target && callback) callback(target);
+    else if (target) onSelectChange?.(target);
   };
   const hasAnyChanges = flatChanges.length > 0;
   const changesUnavailable = describeAvailability(changeAvailability, "changes").some((notice) => notice.tone === "unavailable");
@@ -350,7 +347,7 @@ export function ChangesPane({
             disabled={previousDisabled || !hasChangeNavigation}
             title="Previous change"
           >← Previous</button>
-          <span className="machine-v2-nav-position">{selectedChangeIndex >= 0 ? `${selectedChangeIndex + 1} / ${flatChanges.length}` : "—"}</span>
+          <span className="machine-v2-nav-position">{selectedChangeIndex >= 0 ? `${selectedChangeIndex + 1} / ${visibleChanges.length}` : `— / ${visibleChanges.length}`}</span>
           <button
             type="button"
             className="machine-v2-button"
@@ -397,17 +394,19 @@ export function ChangesPane({
                       type="button"
                       ref={selected ? selectedChangeRef : undefined}
                       className={`machine-v2-change-row machine-v2-change-row-button machine-v2-change-${change.kind} ${selected ? "machine-v2-change-row-selected" : ""}`}
-                      onClick={() => {
-                        onSelectChange?.(change);
-                        onFocusSubject?.(change.subject, change);
-                      }}
-                      disabled={!onSelectChange && !onFocusSubject}
+                      onClick={() => onSelectChange?.(change)}
+                      disabled={!onSelectChange}
                       aria-pressed={selected}
-                      title={onSelectChange || onFocusSubject ? "Select this change and focus its subject" : "Change selection callback was not supplied"}
+                      title="Select this recorded change without moving execution"
                     >
                       <span className="machine-v2-change-order" aria-hidden="true">{(group.transitionKind === "line" || group.transitionKind === "run") ? index + 1 : group.order}</span>
                       <ChangeDetails change={change} />
                     </button>
+                    {selected && onFocusSubject && (change.objectId || change.register !== undefined || typeof change.subject === "number") && <button
+                      type="button"
+                      className="machine-v2-button machine-v2-go-change"
+                      onClick={() => onFocusSubject(change.subject, change)}
+                    >Inspect subject</button>}
                     <button
                       type="button"
                       className="machine-v2-button machine-v2-go-change"

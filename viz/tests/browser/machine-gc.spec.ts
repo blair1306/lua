@@ -242,6 +242,7 @@ for (const viewport of VIEWPORTS) {
 
       // Changes must report weak-entry clearing and object reclamation as separate typed records, in GC order.
       const changesPanel = page.locator(".machine-v2-changes");
+      if (await changesPanel.isHidden()) await page.getByRole("button", { name: /Show history and inspectors/ }).click();
       await changesPanel.locator(".machine-v2-changes-tabs").getByRole("tab", { name: /^Changes/ }).click();
       const weakChange = changesPanel.locator(".machine-v2-change-object").filter({ hasText: "weak value cleared" }).first();
       await expect(weakChange).toBeVisible({ timeout: 15_000 });
@@ -335,6 +336,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.locator(".machine-v2-machine")).toBeVisible();
 
       const changesPanel = page.locator(".machine-v2-changes");
+      if (await changesPanel.isHidden()) await page.getByRole("button", { name: /Show history and inspectors/ }).click();
       await changesPanel.locator(".machine-v2-changes-tabs").getByRole("tab", { name: /^Changes/ }).click();
       const weakChange = changesPanel.locator(".machine-v2-change-object").filter({ hasText: "weak-clear-value" }).first();
       await expect(weakChange).toBeVisible({ timeout: 15_000 });

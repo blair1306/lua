@@ -32,6 +32,13 @@ test("workspace commands search and switch views from the keyboard", async ({ pa
   await expect(palette).toBeHidden();
   await expect(page.locator('.main-view-tabs [aria-current="page"]')).toHaveText("Explore · Reference");
   await expect(page.locator(".timeline-current")).toHaveText("Step 00000");
+
+  await page.getByRole("navigation", { name: "Workspace view" }).getByRole("button", { name: "Machine", exact: true }).click();
+  await page.keyboard.press("Control+k");
+  await search.fill("step forward");
+  await search.press("Enter");
+  await expect(palette).toBeHidden();
+  await expect(page.locator(".timeline-current")).toHaveText("Step 00001");
 });
 
 test("Explore and Learn offer focused tools and a direct chapter index", async ({ page }) => {
@@ -444,7 +451,7 @@ test("Chapter 01 investigations load the math, reverse-buffer and capture fixtur
   await expect(page.locator(".editor-codemirror")).toContainText("^(%a+):%d+$");
 });
 
-test("F10 steps one VM opcode while Shift+F10 steps to the next Lua source line", async ({ page }) => {
+test("F10 steps the selected unit while Shift+F10 opens an accessible context menu", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
   await waitRuntimeReady(page);
@@ -454,20 +461,20 @@ test("F10 steps one VM opcode while Shift+F10 steps to the next Lua source line"
   );
   await page.waitForTimeout(800);
   await expect(page.locator(".disassembly-row").first()).toBeVisible({ timeout: 15_000 });
-  await page.locator(".machine-v2-position-strip").click();
+  const instructionPane = page.locator('[data-machine-area="instructions"]');
+  await instructionPane.focus();
   const stepNumber = async () => Number((await page.locator(".timeline-current").innerText()).match(/(\d+)/)?.[1] ?? -1);
-  const lineOf = async () => Number((await page.locator(".machine-v2-next-instruction").innerText()).match(/line (\d+)/)?.[1] ?? -1);
   await expect.poll(stepNumber).toBe(0);
+  await page.keyboard.press("Shift+F10");
+  const contextMenu = page.getByRole("menu");
+  await expect(contextMenu).toBeVisible();
+  await expect(contextMenu.getByRole("menuitem")).toHaveText(["Step forward", "Step back", "Return live"]);
+  await page.keyboard.press("Escape");
+  await expect(contextMenu).toHaveCount(0);
   await page.keyboard.press("F10");
   await expect.poll(stepNumber).toBe(1);
-  const afterF10 = await stepNumber();
-  const lineAfterF10 = await lineOf();
-  await page.keyboard.press("Shift+F10");
-  await expect.poll(stepNumber).toBeGreaterThan(afterF10 + 1);
-  expect(await lineOf()).not.toBe(lineAfterF10);
-  const afterLineStep = await stepNumber();
-  await page.keyboard.press("F10");
-  await expect.poll(stepNumber).toBe(afterLineStep + 1);
+  await page.keyboard.press("s");
+  await expect.poll(stepNumber).toBe(2);
 });
 
 test("direct share link previews code without running it or overwriting the local workspace", async ({ page, context }) => {
@@ -485,7 +492,7 @@ test("direct share link previews code without running it or overwriting the loca
   const sharedCode = "return 12345";
   const hash = `#lua=b${Buffer.from(sharedCode).toString("base64url")}&ch=10&step=0`;
   const shared = await context.newPage();
-  await shared.goto(`http://127.0.0.1:5190/${hash}`);
+  await shared.goto(`/${hash}`);
   await expect(shared.locator(".shared-link-banner")).toContainText("Nothing has run");
   await expect(shared.locator(".editor-codemirror")).toHaveAttribute("data-code", sharedCode);
   await expect(shared.locator(".timeline-current")).toContainText("Step 00000");

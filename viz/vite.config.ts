@@ -5,11 +5,12 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 function offlineServiceWorker(): Plugin {
+  let dist: string;
   return {
     name: "offline-service-worker",
     apply: "build",
+    configResolved(config) { dist = resolve(config.root, config.build.outDir); },
     closeBundle() {
-      const dist = resolve(process.cwd(), "dist");
       const files: string[] = [];
       const walk = (directory: string) => {
         for (const entry of readdirSync(directory)) {

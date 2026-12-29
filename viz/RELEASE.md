@@ -1,5 +1,40 @@
 # Lua Internals Lab — Release Checklist
 
+## v1.1.0 ergonomics candidate
+
+Specification: [Professional Interface Ergonomics](specs/interface-ergonomics-v1.1.md). The product owner approved the qualified v1.1.0 candidate on 2026-12-29.
+
+Approval status: approved for v1.1.0
+
+Qualification on the Debian arm64 board with Chrome 159:
+
+- The unit and native overlay suites passed (241 tests across 42 files), as did WASM smoke, runtime transitions, and the chapter, investigation, and independent-check fixtures.
+- All 12 ergonomics tests passed against the production build. They include 100 consecutive instruction steps; Chrome page zoom at 100%, 125%, and 150% in both themes at all 11 specified viewport sizes; caller activation selection; bytecode-to-C inspection and Back; workspace scroll restoration; a 10,000-step timeline; keyboard and touch operation; and a v1.0.0 workspace upgrade.
+- The full production browser run passed 114 tests, including offline lesson loading and all 14 chapters at both 1440×900 and 730×705. Worker compile-to-disassembly took a mean of 2.510 ms and a maximum of 8.500 ms over 10 samples, below the 15 ms gate. A separate concurrent run exceeded that threshold (22.700 ms). `npm run verify:release` passed with the final browser and render evidence.
+- The latest isolated ARM board render run passed the 16.67 ms median and 33.33 ms maximum gates. An earlier run measured a 44.132 ms single-step frame and a 17.161 ms scrub frame median.
+
+  | Action | Samples / frames | React median / max | Frame median / max | Paint median | Frames ≥16.67 / ≥33.33 ms |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Single instruction | 20 / 142 | 11.2 / 13.2 ms | 11.962 / 21.576 ms | 13.663 ms | 1 / 0 |
+  | Timeline scrub | 17 / 97 | 10.7 / 14.0 ms | 16.266 / 25.035 ms | 12.990 ms | 7 / 0 |
+
+- The `/lua/` Pages build passed asset and service-worker precache verification and offline stepping at 390×844 and 1440×900. `npm audit` found no vulnerabilities. Changes are confined to `viz/`; the original Lua sources, headers, and makefiles are unchanged.
+- A keyboard smoke check confirmed visible focus after stepping and at least 4.5:1 text contrast on six sampled execution labels in each theme. This is a representative check, not a full WCAG conformance audit.
+
+Browser acceptance evidence by scenario:
+
+| Scenario | Test coverage |
+| --- | --- |
+| AC-UI-001–003 | `ergonomics.spec.ts`: repeated steps, caller activation, and bytecode-to-C inspection with Back |
+| AC-UI-004–005 | `machine-history.spec.ts` and `machine-controls.spec.ts`: browse versus seek, filtered change navigation, replay cancellation |
+| AC-UI-006–008 | `ergonomics.spec.ts`: long timeline, workspace scroll restoration, and keyboard execution; `machine.spec.ts`: Guide and Reference round trips |
+| AC-UI-009–011 | `ergonomics.spec.ts`, `machine-state.spec.ts`, and `machine-controls.spec.ts`: persisted settings, resize and maximize, touch, theme and zoom |
+| AC-UI-012 | Production browser suite, unit/native/WASM tests, compile and render measurements, and Pages/offline verification |
+
+The prior v1.0.0 evidence below is retained as the compatibility baseline.
+
+## v1.0.0 qualification record
+
 Candidate: **v1.0.0**. The production release has not been deployed, tagged, or approved. A separate visibly marked preview may be deployed for owner review.
 Approval status: approved
 

@@ -13,6 +13,11 @@ export type HexViewerProps = {
   focusAddress: number;
   selectedAddress?: number;
   onSelectAddress: (address: number) => void;
+  rangeAnchor?: number;
+  onRangeAnchor?: (anchor?: number) => void;
+  onContainingAllocation?: () => void;
+  onPrevious?: () => void;
+  onNext?: () => void;
   scrollPositionRef: MutableRefObject<number>;
   pagesVersion: number;
   getPage: (pageStart: number) => Uint8Array | undefined;
@@ -31,6 +36,20 @@ type Cell = {
 
 type Row = { index: number; address: number; cells: Cell[] };
 
+export function parseMemoryAddress(input: string, memorySize: number, currentAddress = 0): number | null {
+  const value = input.trim();
+  const relative = /^[+-](?:0x[0-9a-f]+|\d+)$/i.test(value);
+  const offset = relative
+    ? (value[0] === "-" ? -1 : 1) * (/^[+-]0x/i.test(value) ? Number.parseInt(value.slice(3), 16) : Number(value.slice(1)))
+    : 0;
+  const address = relative
+    ? currentAddress + offset
+    : /^0x[0-9a-f]+$/i.test(value)
+    ? Number.parseInt(value.slice(2), 16)
+    : /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  return Number.isSafeInteger(address) && address >= 0 && address < memorySize ? address : null;
+}
+
 /**
  * Virtualized full-window hex viewer. Only rows intersecting the viewport
  * (plus overscan) are mounted. Bytes are fetched in 4 KiB pages through the
@@ -43,6 +62,7 @@ export function HexViewer({
   focusAddress,
   selectedAddress,
   onSelectAddress,
+  rangeAnchor, onRangeAnchor, onContainingAllocation, onPrevious, onNext,
   scrollPositionRef,
   pagesVersion,
   getPage,
@@ -55,6 +75,39 @@ export function HexViewer({
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [viewportHeight, setViewportHeight] = useState(280);
   const [scrollTop, setScrollTop] = useState(0);
+  const [addressInput, setAddressInput] = useState("");
+  const [addressError, setAddressError] = useState(false);
+  const [localAnchor, setLocalAnchor] = useState<number>();
+  const anchor = onRangeAnchor ? rangeAnchor : localAnchor;
+  const setAnchor = onRangeAnchor ?? setLocalAnchor;
+  const [notice, setNotice] = useState("");
+  const current = selectedAddress ?? focusAddress;
+  const low = Math.min(anchor ?? current, current);
+  const high = Math.max(anchor ?? current, current);
+  const select = (address: number, extend = false) => {
+    setNotice("");
+    setAnchor(extend ? anchor ?? current : undefined);
+    onSelectAddress(address);
+  };
+  const copy = async (addressOnly: boolean) => {
+    const bytes: string[] = [];
+    if (!addressOnly) {
+      if (high - low >= 65536) return setNotice("Copy up to 65,536 bytes at once.");
+      for (let address = low; address <= high; address++) {
+        const page = address - address % HEX_PAGE_SIZE;
+        const byte = getPage(page)?.[address - page];
+        if (byte === undefined) {
+          requestPage(page);
+          return setNotice("Loading missing bytes; retry copy when loaded.");
+        }
+        bytes.push(byte.toString(16).padStart(2, "0"));
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(addressOnly ? `0x${current.toString(16)}` : bytes.join(" "));
+      setNotice(addressOnly ? "Address copied" : `${bytes.length} bytes copied`);
+    } catch { setNotice("Clipboard access unavailable"); }
+  };
   const rafRef = useRef(0);
   const missingPagesRef = useRef<Set<number>>(new Set());
 
@@ -81,6 +134,20 @@ export function HexViewer({
     setScrollTop(element.scrollTop);
     scrollPositionRef.current = element.scrollTop;
   }, [focusAddress, memorySize, scrollPositionRef]);
+  const revealAddress = (address: number) => {
+    const element = scrollerRef.current;
+    if (!element) return;
+    const rowTop = Math.floor(address / ROW_BYTES) * ROW_HEIGHT;
+    if (rowTop < element.scrollTop || rowTop + ROW_HEIGHT > element.scrollTop + element.clientHeight) {
+      element.scrollTop = Math.max(0, rowTop - Math.floor(element.clientHeight / 2));
+      scrollPositionRef.current = element.scrollTop;
+      setScrollTop(element.scrollTop);
+    }
+  };
+  useEffect(() => {
+    if (selectedAddress === undefined || selectedAddress < 0 || selectedAddress >= memorySize) return;
+    revealAddress(selectedAddress);
+  }, [selectedAddress, memorySize]);
 
   useEffect(() => () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -136,8 +203,45 @@ export function HexViewer({
       setScrollTop(element.scrollTop);
     });
   };
+  const moveSelection = (delta: number, extend: boolean) => {
+    if (memorySize <= 0) return;
+    const current = selectedAddress ?? focusAddress;
+    const next = Math.max(0, Math.min(memorySize - 1, current + delta));
+    select(next, extend);
+  };
+  const goToAddress = () => {
+    const parsed = parseMemoryAddress(addressInput, memorySize, selectedAddress ?? focusAddress);
+    if (parsed === null) {
+      setAddressError(true);
+      return;
+    }
+    setAddressError(false);
+    select(parsed);
+    revealAddress(parsed);
+    scrollerRef.current?.focus();
+  };
 
   return <div className="hex-view full">
+    <form className="hex-address-navigation" onSubmit={(event) => { event.preventDefault(); goToAddress(); }}>
+      <label htmlFor="hex-address-input">Go to address</label>
+      <input
+        id="hex-address-input"
+        aria-label="Go to memory address"
+        aria-invalid={addressError || undefined}
+        value={addressInput}
+        placeholder="0x…, decimal or ±offset"
+        onChange={(event) => { setAddressInput(event.currentTarget.value); setAddressError(false); }}
+      />
+      <button type="submit">Go</button>
+      <button type="button" disabled={!onPrevious} onClick={onPrevious}>Previous target</button>
+      <button type="button" disabled={!onNext} onClick={onNext}>Next target</button>
+      {onContainingAllocation && <button type="button" onClick={onContainingAllocation}>Containing allocation</button>}
+      <button type="button" disabled={!memorySize} onClick={() => void copy(true)}>Copy address</button>
+      <button type="button" disabled={!memorySize} onClick={() => void copy(false)}>Copy {high - low + 1} bytes</button>
+      {memoryTarget && <button type="button" onClick={() => select(memoryTarget.address)}>Target start</button>}
+      {notice && <span role="status">{notice}</span>}
+      {addressError && <span role="alert">Address must be within WASM memory bounds.</span>}
+    </form>
     <div className="hex-meta">
       {memoryTarget?.label ?? "WASM linear memory"}
       {memoryTarget ? ` · focus @0x${memoryTarget.address.toString(16).padStart(8, "0")}` : ""}
@@ -153,7 +257,31 @@ export function HexViewer({
     </div>
     {memorySize <= 0
       ? <div className="inspector-truncated">WASM linear memory is unavailable until the runtime initializes.</div>
-      : <div className="hex-virtual-scroll" ref={scrollerRef} tabIndex={0} aria-label="Virtualized WASM memory hex viewer" onScroll={onScroll}>
+      : <div className="hex-virtual-scroll" ref={scrollerRef} tabIndex={0} aria-label="Virtualized WASM memory hex viewer" onScroll={onScroll}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
+            event.preventDefault();
+            void copy(false);
+            return;
+          }
+          const delta = event.key === "ArrowLeft" ? -1
+            : event.key === "ArrowRight" ? 1
+            : event.key === "ArrowUp" ? -ROW_BYTES
+            : event.key === "ArrowDown" ? ROW_BYTES
+            : event.key === "PageUp" ? -ROW_BYTES * Math.max(1, Math.floor(viewportHeight / ROW_HEIGHT))
+            : event.key === "PageDown" ? ROW_BYTES * Math.max(1, Math.floor(viewportHeight / ROW_HEIGHT))
+            : 0;
+          if (delta) {
+            event.preventDefault();
+            moveSelection(delta, event.shiftKey);
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            moveSelection(-(current % ROW_BYTES), event.shiftKey);
+          } else if (event.key === "End") {
+            event.preventDefault();
+            moveSelection(ROW_BYTES - 1 - (current % ROW_BYTES), event.shiftKey);
+          }
+        }}>
         <div className="hex-virtual-spacer" style={{ height: totalRows * ROW_HEIGHT }}>
           {rows.map((row) => {
             const fieldByte = (address: number) => Boolean(fieldRange &&
@@ -174,16 +302,20 @@ export function HexViewer({
                   if (cell.state === "pending")
                     return <b key={column} className="hex-pending" title="Reading WASM memory page…">··</b>;
                   return <b key={column}
-                    className={`${diff ? "hex-diff-byte" : ""} ${inField ? "hex-field-byte" : ""} ${address === selectedAddress ? "hex-selected-byte" : ""}`}
+                    className={`${diff ? "hex-diff-byte" : ""} ${inField ? "hex-field-byte" : ""} ${address >= low && address <= high ? "hex-selected-byte" : ""}`}
                     role="button"
                     tabIndex={-1}
-                    onClick={() => onSelectAddress(address)}
+                    onClick={(event) => { select(address, event.shiftKey); scrollerRef.current?.focus(); }}
                     title={inField ? `${fieldRange!.label} · 0x${cell.byte!.toString(16).padStart(2, "0")}` : diff ? `changed since hook ${diff.sinceHook}: 0x${diff.old.toString(16).padStart(2, "0")} → 0x${cell.byte!.toString(16).padStart(2, "0")}` : `@0x${address.toString(16).padStart(8, "0")} · 0x${cell.byte!.toString(16).padStart(2, "0")}`}>
                     {cell.byte!.toString(16).padStart(2, "0")}
                   </b>;
                 })}
               </code>
-              <span className={`hex-ascii ${row.cells.some((cell) => cell.state === "pending") ? "hex-ascii-pending" : ""}`}>{loadedAscii}</span>
+              <span className={`hex-ascii ${row.cells.some((cell) => cell.state === "pending") ? "hex-ascii-pending" : ""}`}>
+                {row.cells.map(({ address, state }, i) => <span key={address}
+                  className={address >= low && address <= high ? "hex-selected-byte" : ""}
+                  onClick={(event) => { if (state === "loaded") select(address, event.shiftKey); }}>{loadedAscii[i]}</span>)}
+              </span>
             </div>;
           })}
         </div>

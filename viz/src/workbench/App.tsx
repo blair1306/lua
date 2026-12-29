@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 declare global {
   interface Window {
@@ -17,12 +17,13 @@ import { describeInstruction } from "../engine/opcodeGuide";
 import { buildMacroExpansion, buildSymbolIndex, buildSymbolPreview, type MacroExpansion, type SymbolPreview } from "../engine/cSource";
 import { decodeSourceBundle } from "../engine/sourceBundle";
 import { decodeWorkbenchHash, encodeWorkbenchHash } from "../engine/urlState";
-import type { AbiLayout, LuaBlock, LuaChange, LuaConsoleLine, LuaGcListPage, LuaGcObject, LuaGcSnapshot, LuaHistoryEntry, LuaHistoryPage, LuaObjectInspection, LuaProto, LuaSnapshot, LuaStringInspection, LuaSymbolicTrace, LuaTableInspection, LuaThreadInfo, LuaTrace, LuaTransition, LuaValueEntry, LuaWatch, WorkerResponse } from "../worker/protocol";
+import type { AbiLayout, LuaBlock, LuaChange, LuaConsoleLine, LuaGcListPage, LuaGcObject, LuaGcSnapshot, LuaHistoryEntry, LuaHistoryPage, LuaObjectInspection, LuaProto, LuaSnapshot, LuaStringInspection, LuaSymbolicTrace, LuaTableInspection, LuaThreadInfo, LuaTimelineEvent, LuaTrace, LuaTransition, LuaValueEntry, LuaWatch, WorkerResponse } from "../worker/protocol";
 import { PaneHeader, TValueReadout, InspectorValue, TableInspector, StringInspector, TableReadout, NodeReadout, formatBytes, GcObjectLink, AllocationStructReadout } from "./Inspectors";
 import { allocationKind } from "./kinds";
 import { HeapCanvas } from "./HeapCanvas";
 import { HexViewer, HEX_PAGE_SIZE } from "./HexViewer";
 import { VirtualDisassembly } from "./VirtualDisassembly";
+import { InstructionTools, defaultColumns, validColumns, type BreakpointRow } from "./InstructionTools";
 import { SourcePane } from "./SourcePane";
 import { latestTraceHook, mergeTraceWindow, retainedTraceHook } from "./traceWindow";
 import { liveLocalName } from "./locals";
@@ -155,6 +156,38 @@ type ComparativePendingAction = { action: ComparativeAction; mode: "step" | "run
 type ComparativeCapture = { actionId: string; variantId: string; mode: "step" | "run"; transitions: Array<{ actionId: string; transition: LuaTransition }> };
 
 type WorkspaceMode = "machine" | "explore" | "compiler" | "memory" | "gc" | "reference" | "guide" | "map" | "guided" | "workbench";
+type MemoryTarget = { address: number; label: string; size: number; allocation?: string };
+type SourceLocation = { file: string; line: number; scrollTop?: number; expanded: string[] };
+const allocationIdentity = (block: LuaBlock) => block.id ?? `blk-${block.address}-${block.born}`;
+
+type InspectionHistoryEntry = {
+  workspaceMode: WorkspaceMode;
+  inspectorTab: ChangesTab;
+  narrowWorkspaceTab: WorkspaceAreaKey;
+  sourceName: string;
+  jumpTarget?: { file: string; line: number };
+  selectedProtoAddress?: number;
+  selectedPc?: number;
+  selectedRegister?: number;
+  objectTarget?: { address?: number; objectId?: string };
+  objectStorage: "logical" | "physical";
+  hexSelectedAddress?: number;
+  hexAnchor?: number;
+  selectedTransitionId?: string;
+  selectedChangeId?: string;
+  selectedEventKey?: string;
+  scroll: Record<string, [number, number]>;
+  historyOpen: boolean;
+  frame?: LuaSnapshot["callInfos"][number];
+  thread?: number;
+  memoryTarget?: MemoryTarget;
+  follow: boolean;
+  layoutPreset: string;
+  ramView: "map" | "hex" | "struct";
+};
+const scrollSelectors = [".cm-scroller", ".disassembly-flow", ".source-code", ".machine-v2-register-table",
+  ".machine-v2-frames-body", ".machine-v2-frame-list", ".hex-virtual-scroll", ".machine-v2-tabpanel:not([hidden])",
+  ".machine-v2-operation", ".machine-v2-object", ".console-body"];
 
 type HistoryPager = {
   entries: LuaHistoryEntry[];
@@ -299,8 +332,44 @@ function getBranchTarget(decoded: DecodedInstruction, pc: number): number | unde
   return undefined;
 }
 
+function useStoredPreference<T>(
+  key: string,
+  fallback: T,
+  valid: (value: unknown) => value is T,
+): [T, React.Dispatch<React.SetStateAction<T>>] {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const stored: unknown = JSON.parse(window.localStorage.getItem(key) ?? "null");
+      return valid(stored) ? stored : fallback;
+    } catch {
+      return fallback;
+    }
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* Preferences are optional. */ }
+  }, [key, value]);
+  return [value, setValue];
+}
+
+const isSpeedPreference = (value: unknown): value is number =>
+  typeof value === "number" && [1, 5, 10, 25, 50].includes(value);
+const isStepUnitPreference = (value: unknown): value is "instruction" | "line" | "micro" | "gc" =>
+  value === "instruction" || value === "line" || value === "micro" || value === "gc";
+const isLayoutPresetPreference = (value: unknown): value is string =>
+  value === "default" || value === "compiler" || value === "table" || value === "guided" || value === "gc" || value === "custom";
+const isColumnWeightsPreference = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.length === 3
+  && value.every((item) => typeof item === "number" && Number.isFinite(item) && item >= 0.2 && item <= 4);
+const isRowWeightsPreference = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.length === 2
+  && value.every((item) => typeof item === "number" && Number.isFinite(item) && item >= 0.2 && item <= 4);
+const isInspectorPreference = (value: unknown): value is ChangesTab =>
+  value === "changes" || value === "watches" || value === "events" || value === "console" || value === "raw";
+
 function App() {
   const [machineTheme, setMachineTheme] = useState(loadMachineTheme);
+  const [machineLayoutResetVersion, setMachineLayoutResetVersion] = useState(0);
+  const [maximizedMachineArea, setMaximizedMachineArea] = useState<WorkspaceAreaKey>();
   const [code, setCode] = useState(demo);
   const [machineDraft, setMachineDraft] = useState(demo);
   const [machineBreakpoints, setMachineBreakpoints] = useState<number[]>([]);
@@ -309,9 +378,14 @@ function App() {
   const [chapterIndex, setChapterIndex] = useState(-1);
   const [sourceName, setSourceName] = useState("lvm.c");
   const [running, setRunning] = useState(false);
-  const [speed, setSpeed] = useState(10);
-  const [machineMenu, setMachineMenu] = useState<{ area: "operation" | "object"; x: number; y: number; trigger?: HTMLElement | null }>();
+  const [speed, setSpeed] = useStoredPreference("lua-lab-execution-speed", 10, isSpeedPreference);
+  const [machineMenu, setMachineMenu] = useState<{ area: "operation" | "object" | "workspace"; x: number; y: number; trigger?: HTMLElement | null }>();
   const [step, setStep] = useState(0);
+  const [requestedTimelinePosition, setRequestedTimelinePosition] = useState<number>();
+  const [replayProgress, setReplayProgress] = useState<{ requestedStep: number; currentStep: number; checkpointStep: number }>();
+  const pendingTimelineSeekRef = useRef<number>();
+  const seekId = useRef(0);
+  const timelineSeekFrameRef = useRef(0);
   const [message, setMessage] = useState("Initializing Lua 5.5.1 WebAssembly runtime");
   const [engineReady, setEngineReady] = useState(false);
   const [proto, setProto] = useState<LuaProto[]>([]);
@@ -328,7 +402,13 @@ function App() {
   const [traceEarliest, setTraceEarliest] = useState(0);
   const [microTarget, setMicroTarget] = useState(0);
   const [selectedPc, setSelectedPc] = useState<number>();
+  const selectedInstructionRef = useRef(false);
+  selectedInstructionRef.current = selectedPc !== undefined;
   const [breakpoints, setBreakpoints] = useState<string[]>([]);
+  const [disabledPoints, setDisabledPoints] = useState<string[]>([]);
+  const [columns, setColumns] = useStoredPreference("lua-lab-bytecode-columns", defaultColumns, validColumns);
+  const toolsDialog = useRef<HTMLDialogElement>(null);
+  const importFile = useRef<HTMLInputElement>(null);
   const [sourceBreakpoints, setSourceBreakpoints] = useState<number[]>([]);
   const [linkReady, setLinkReady] = useState(false);
   const [hexBytes, setHexBytes] = useState<number[]>([]);
@@ -336,6 +416,7 @@ function App() {
   const [memoryRevision, setMemoryRevision] = useState(0);
   const [memoryPagesVersion, setMemoryPagesVersion] = useState(0);
   const [hexSelectedAddress, setHexSelectedAddress] = useState<number>();
+  const [hexAnchor, setHexAnchor] = useState<number>();
   const memoryPagesRef = useRef<Map<number, Uint8Array>>(new Map());
   const memoryPendingPagesRef = useRef<Set<number>>(new Set());
   const memoryPageRequestsRef = useRef<Map<number, number>>(new Map());
@@ -351,7 +432,7 @@ function App() {
     ? Number(compileDiagnostic.match(/:(\d+):/)?.[1] ?? 0) || null
     : null;
   const [selectedBlock, setSelectedBlock] = useState<LuaBlock>();
-  const [memoryTarget, setMemoryTarget] = useState<{ address: number; label: string; size: number }>();
+  const [memoryTarget, setMemoryTarget] = useState<MemoryTarget>();
   const [tableInspector, setTableInspector] = useState<LuaTableInspection>();
   const [stringInspector, setStringInspector] = useState<LuaStringInspection>();
   const [symbolicTrace, setSymbolicTrace] = useState<LuaSymbolicTrace>();
@@ -363,9 +444,9 @@ function App() {
   const [pinned, setPinned] = useState<string[]>(["lobject.h", "lstate.h"]);
   const [ramView, setRamView] = useState<"map" | "hex" | "struct">("map");
   const [heapPalette, setHeapPalette] = useState<"type" | "gc">("type");
-  const [colWeights, setColWeights] = useState<number[]>([1, 1.28, 1.17]);
-  const [rowWeights, setRowWeights] = useState<number[]>([1, 1]);
-  const [layoutPreset, setLayoutPreset] = useState("default");
+  const [colWeights, setColWeights] = useStoredPreference("lua-lab-workbench-columns", [1, 1.28, 1.17], isColumnWeightsPreference);
+  const [rowWeights, setRowWeights] = useStoredPreference("lua-lab-workbench-rows", [1, 1], isRowWeightsPreference);
+  const [layoutPreset, setLayoutPreset] = useStoredPreference("lua-lab-workbench-layout", "default", isLayoutPresetPreference);
   const gridRef = useRef<HTMLElement | null>(null);
   const [stackTab, setStackTab] = useState<"stack" | "capi">("stack");
   const [showReservedStack, setShowReservedStack] = useState(false);
@@ -376,8 +457,14 @@ function App() {
   const [followExecution, setFollowExecution] = useState(true);
   const [chapterExpanded, setChapterExpanded] = useState(false);
   const [consoleLines, setConsoleLines] = useState<LuaConsoleLine[]>([]);
-  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleOpen, setConsoleOpen] = useStoredPreference("lua-lab-console", true, (value): value is boolean => typeof value === "boolean");
+  const [lastRead, setLastRead] = useState(-1);
+  const consoleFollow = useRef(true);
+  const [maxInspector, setMaxInspector] = useState(false);
   const [maxStep, setMaxStep] = useState(0);
+  const [breakpointHits, setBreakpointHits] = useState<ExecutionTimelineItem[]>([]);
+  const timelineEventsRef = useRef(new Map<number, LuaTimelineEvent>());
+  const timelineHookRef = useRef(0);
   const [transition, setTransition] = useState<LuaTransition>();
   const [transitions, setTransitions] = useState<LuaTransition[]>([]);
   const [historyRange, setHistoryRange] = useState<{ earliestStep: number; latestStep: number; changes: number; events: number }>();
@@ -385,14 +472,16 @@ function App() {
   const [eventBasePager, setEventBasePager] = useState<HistoryPager>(emptyHistoryPager);
   const [eventFilterPager, setEventFilterPager] = useState<HistoryPager>(emptyHistoryPager);
   const [eventKindFilter, setEventKindFilter] = useState("");
+  const [changeFilter, setChangeFilter] = useState("");
   const [eventSubjectFilter, setEventSubjectFilter] = useState("");
   const [changeSeekStatus, setChangeSeekStatus] = useState<string>();
   const [historyTicket, setHistoryTicket] = useState(0);
   const [objectTarget, setObjectTarget] = useState<{ address?: number; objectId?: string }>();
+  const [objectStorage, setObjectStorage] = useState<"logical" | "physical">("logical");
   const [explicitObjectInspection, setExplicitObjectInspection] = useState(false);
   const [selectedObject, setSelectedObject] = useState<LuaObjectInspection>();
   const [objectError, setObjectError] = useState<string>();
-  const [stepUnit, setStepUnit] = useState<"instruction" | "line" | "micro" | "gc">("instruction");
+  const [stepUnit, setStepUnit] = useStoredPreference("lua-lab-step-unit", "instruction", isStepUnitPreference);
   const [selectedTransitionId, setSelectedTransitionId] = useState<string>();
   const [selectedChangeId, setSelectedChangeId] = useState<string>();
   const [selectedEventKey, setSelectedEventKey] = useState<string>();
@@ -409,10 +498,32 @@ function App() {
   const comparativeEvidenceRef = useRef<Record<string, ComparativeEvidence | undefined>>({});
   const [programReloadToken, setProgramReloadToken] = useState(0);
   const [visualExperimentResetKey, setVisualExperimentResetKey] = useState(0);
-  const [inspectorTab, setInspectorTab] = useState<ChangesTab>("changes");
+  const [hasInspectorPreference] = useState(() => {
+    try { return isInspectorPreference(JSON.parse(localStorage.getItem("lua-lab-inspector-tab") ?? "null")); }
+    catch { return false; }
+  });
+  const [inspectorTab, setInspectorTab] = useStoredPreference("lua-lab-inspector-tab", "changes", isInspectorPreference);
   const [narrowWorkspaceTab, setNarrowWorkspaceTab] = useState<WorkspaceAreaKey>("editor");
   const [phoneOptionsRequested, setPhoneOptionsOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(() => !window.matchMedia("(max-width: 600px)").matches);
+  const [historyOpen, setHistoryOpen] = useState(() => {
+    try {
+      const stored = window.localStorage.getItem("lua-lab-history-open");
+      return stored === "true" || (stored !== "false" && !window.matchMedia("(max-width: 820px)").matches);
+    } catch { return !window.matchMedia("(max-width: 820px)").matches; }
+  });
+  const [historyHeight, setHistoryHeight] = useState(() => {
+    try {
+      const stored = Number(window.localStorage.getItem("lua-lab-inspector-height"));
+      return Number.isFinite(stored) && stored >= 120 && stored <= 520 ? stored : 178;
+    } catch { return 178; }
+  });
+  const historyResizeRef = useRef<{ pointerId: number; startY: number; height: number }>();
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("lua-lab-history-open", String(historyOpen));
+      window.localStorage.setItem("lua-lab-inspector-height", String(historyHeight));
+    } catch { /* Preferences are optional. */ }
+  }, [historyOpen, historyHeight]);
   const [phoneViewport, setPhoneViewport] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches);
   useEffect(() => {
     const query = window.matchMedia("(max-width: 820px)");
@@ -467,10 +578,120 @@ function App() {
   const [symbolPreview, setSymbolPreview] = useState<SymbolPreview>();
   const [macroTrail, setMacroTrail] = useState<MacroExpansion[]>([]);
   const [sharePreview, setSharePreview] = useState<{ url: string; code: string; chapter: number; step: number }>();
-  const [sourceHistory, setSourceHistory] = useState<Array<{ file: string; line: number; scrollTop?: number; expanded?: string[] }>>([]);
-  const [memoryHistory, setMemoryHistory] = useState<Array<{ address: number; label: string; size: number }>>([]);
+  const [sourceHistory, setSourceHistory] = useState<SourceLocation[]>([]);
+  const [sourceForward, setSourceForward] = useState<SourceLocation[]>([]);
+  const [memoryHistory, setMemoryHistory] = useState<MemoryTarget[]>([]);
   const [inspectedThread, setInspectedThread] = useState<{ address: number; snapshot: LuaSnapshot }>();
+  const [inspectedThreadAddress, setInspectedThreadAddress] = useState<number>();
+  const [frame, setFrame] = useState<LuaSnapshot["callInfos"][number]>();
+  const threadRef = useRef<number>();
+  const inspectThread = (address?: number) => {
+    threadRef.current = address;
+    setInspectedThreadAddress(address);
+    setInspectedThread(undefined);
+    if (address) workerRef.current?.postMessage({ type: "INSPECT_THREAD", address });
+  };
+  const inspectionHistoryRef = useRef<InspectionHistoryEntry[]>([]);
+  const inspectionHistoryIndexRef = useRef(-1);
+  const restoringInspectionHistoryRef = useRef(false);
+  const paneScrollRef = useRef(new Map<string, [number, number]>());
+  const paneScrollKey = (selector: string) => {
+    if (selector === ".machine-v2-tabpanel:not([hidden])") return `${workspaceMode}:${inspectorTab}:${selector}`;
+    if (selector === ".source-code") return `${workspaceMode}:${sourceName}:${selector}`;
+    return `${workspaceMode}:${selector}`;
+  };
+  const [inspectionHistoryVersion, setInspectionHistoryVersion] = useState(0);
   const followExecutionRef = useRef(true);
+  const currentInspectionHistoryEntry: InspectionHistoryEntry = {
+    workspaceMode, inspectorTab, narrowWorkspaceTab, sourceName, jumpTarget,
+    selectedProtoAddress: selectedPc === undefined ? undefined : selectedProtoAddress,
+    selectedPc, selectedRegister, objectTarget: explicitObjectInspection ? objectTarget : undefined, objectStorage,
+    hexSelectedAddress, hexAnchor, selectedTransitionId, selectedChangeId: followLatestChange ? undefined : selectedChangeId, selectedEventKey,
+    scroll: {}, historyOpen, frame, thread: inspectedThreadAddress, memoryTarget, follow: followLatestChange, layoutPreset, ramView,
+  };
+  useLayoutEffect(() => {
+    inspectionHistoryRef.current = [];
+    inspectionHistoryIndexRef.current = -1;
+    restoringInspectionHistoryRef.current = false;
+    paneScrollRef.current.clear();
+    setFrame(undefined);
+    inspectThread();
+    setHexAnchor(undefined);
+    setHexSelectedAddress(undefined);
+    setChangeFollowing(true);
+    setBreakpoints([]);
+    setDisabledPoints([]);
+  }, [code]);
+  useLayoutEffect(() => {
+    if (restoringInspectionHistoryRef.current) return;
+    const restore = requestAnimationFrame(() => {
+      for (const selector of scrollSelectors) {
+        const position = paneScrollRef.current.get(paneScrollKey(selector));
+        if (!position) continue;
+        const element = document.querySelector<HTMLElement>(selector);
+        if (element?.getClientRects().length) element.scrollTo(...position);
+      }
+    });
+    return () => cancelAnimationFrame(restore);
+  }, [workspaceMode, narrowWorkspaceTab, inspectorTab, historyOpen]);
+  useEffect(() => {
+    if (restoringInspectionHistoryRef.current) {
+      restoringInspectionHistoryRef.current = false;
+      return;
+    }
+    const entries = inspectionHistoryRef.current;
+    const previous = entries[inspectionHistoryIndexRef.current];
+    if (previous && JSON.stringify({ ...previous, scroll: {} }) === JSON.stringify(currentInspectionHistoryEntry)) return;
+    const next = entries.slice(0, inspectionHistoryIndexRef.current + 1);
+    const scroll = workspaceMode === previous?.workspaceMode ? { ...previous.scroll } : {};
+    for (const selector of scrollSelectors) {
+      const element = document.querySelector<HTMLElement>(selector);
+      if (element?.getClientRects().length) scroll[selector] = [element.scrollLeft, element.scrollTop];
+    }
+    next.push({ ...currentInspectionHistoryEntry, scroll });
+    inspectionHistoryRef.current = next.slice(-100);
+    inspectionHistoryIndexRef.current = inspectionHistoryRef.current.length - 1;
+    setInspectionHistoryVersion((version) => version + 1);
+  }, [code, workspaceMode, inspectorTab, narrowWorkspaceTab, sourceName, jumpTarget, frame, inspectedThreadAddress,
+    selectedPc === undefined ? undefined : selectedProtoAddress, selectedPc, selectedRegister,
+    explicitObjectInspection ? objectTarget?.objectId ?? objectTarget?.address : undefined, objectStorage,
+    hexSelectedAddress, hexAnchor, selectedTransitionId, followLatestChange ? undefined : selectedChangeId, selectedEventKey, ramView]);
+  const moveInspectionHistory = (direction: -1 | 1, targetIndex = inspectionHistoryIndexRef.current + direction) => {
+    const entry = inspectionHistoryRef.current[targetIndex];
+    if (!entry) return;
+    inspectionHistoryIndexRef.current = targetIndex;
+    restoringInspectionHistoryRef.current = true;
+    setWorkspaceMode(entry.workspaceMode);
+    setInspectorTab(entry.inspectorTab);
+    setNarrowWorkspaceTab(entry.narrowWorkspaceTab);
+    setSourceName(entry.sourceName);
+    setJumpTarget(entry.jumpTarget);
+    setSelectedProtoAddress(entry.selectedProtoAddress ?? snapshot?.event.proto);
+    setSelectedPc(entry.selectedPc);
+    setSelectedRegister(entry.selectedRegister);
+    setObjectTarget(entry.objectTarget);
+    setObjectStorage(entry.objectStorage);
+    setHexSelectedAddress(entry.hexSelectedAddress);
+    setHexAnchor(entry.hexAnchor);
+    setSelectedTransitionId(entry.selectedTransitionId);
+    setSelectedChangeId(entry.selectedChangeId);
+    setSelectedEventKey(entry.selectedEventKey);
+    setExplicitObjectInspection(Boolean(entry.objectTarget));
+    if (entry.objectTarget?.objectId !== objectTarget?.objectId ||
+        entry.objectTarget?.address !== objectTarget?.address) setSelectedObject(undefined);
+    setHistoryOpen(entry.historyOpen);
+    setLayoutPreset(entry.layoutPreset);
+    setRamView(entry.ramView);
+    setMemoryTarget(entry.memoryTarget);
+    setChangeFollowing(entry.follow);
+    setFrame(entry.frame);
+    if (threadRef.current !== entry.thread) inspectThread(entry.thread);
+    setInspectionHistoryVersion((version) => version + 1);
+    setMessage(`Inspection ${direction < 0 ? "back" : "forward"} · ${entry.workspaceMode} · execution unchanged`);
+    requestAnimationFrame(() => {
+      for (const [selector, [left, top]] of Object.entries(entry.scroll)) document.querySelector(selector)?.scrollTo(left, top);
+    });
+  };
   useEffect(() => {
     followExecutionRef.current = followExecution;
   }, [followExecution]);
@@ -735,9 +956,10 @@ function App() {
     new Map(allProtos.map((item) => [item.address, item])), [allProtos]);
   const breakpointTargets = useMemo(() => allProtos
     .flatMap((item) => item.instructions
-      .filter((instruction) => sourceBreakpoints.includes(instruction.line))
+      .filter((instruction) => sourceBreakpoints.includes(instruction.line) && !disabledPoints.includes(`line:${instruction.line}`))
       .map((instruction) => `${item.address}:${instruction.pc}`)),
-  [allProtos, sourceBreakpoints]);
+  [allProtos, sourceBreakpoints, disabledPoints]);
+  const enabledPoints = useMemo(() => breakpoints.filter((key) => !disabledPoints.includes(key)), [breakpoints, disabledPoints]);
 
   const applyLayoutPreset = (preset: string) => {
     setLayoutPreset(preset);
@@ -768,10 +990,6 @@ function App() {
       setCode(machineDraft);
       setSourceBreakpoints(machineBreakpoints);
       setWorkspaceMode("machine");
-      setSelectedTransitionId(undefined);
-      setSelectedChangeId(undefined);
-      setSelectedPc(undefined);
-      setNarrowWorkspaceTab("editor");
       return;
     }
     if (next === "compiler" || next === "memory" || next === "gc") {
@@ -792,6 +1010,32 @@ function App() {
       : [...current, line];
     setSourceBreakpoints(update);
     if (workspaceMode === "machine") setMachineBreakpoints(update);
+  };
+  const splitter = (kind: "col1" | "col2" | "row1", gridArea: string) => {
+    const row = kind === "row1";
+    const weights = row ? rowWeights : colWeights;
+    const index = kind === "col2" ? 1 : 0;
+    const pair = weights[index] + weights[index + 1];
+    const update = (ratio: number) => {
+      const next = [...weights];
+      next[index] = Math.min(pair - 0.25, Math.max(0.25, ratio * pair));
+      next[index + 1] = pair - next[index];
+      (row ? setRowWeights : setColWeights)(next);
+      setLayoutPreset("custom");
+    };
+    return <div className={`grid-splitter ${row ? "horizontal" : "vertical"}`} style={{ gridArea }}
+      role="separator" aria-label={row ? "Resize workbench rows" : `Resize workbench columns ${index + 1} and ${index + 2}`}
+      aria-orientation={row ? "horizontal" : "vertical"} tabIndex={0}
+      aria-valuenow={Math.round(weights[index] / pair * 100)}
+      onDoubleClick={() => update(0.5)}
+      onKeyDown={(event) => {
+        const delta = event.key === (row ? "ArrowDown" : "ArrowRight") ? 1 :
+          event.key === (row ? "ArrowUp" : "ArrowLeft") ? -1 : 0;
+        if (!delta && event.key !== "Enter") return;
+        event.preventDefault();
+        update(delta ? weights[index] / pair + delta * (event.shiftKey ? 0.01 : 0.04) : 0.5);
+      }}
+      onPointerDown={(event) => startResize(event, kind)} />;
   };
   const startResize = (event: React.PointerEvent<HTMLDivElement>, kind: "col1" | "col2" | "row1") => {
     event.preventDefault();
@@ -831,22 +1075,29 @@ function App() {
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", stop);
   };
-  const navigateMemory = (target: { address: number; label: string; size: number }, record = true) => {
+  const navigateMemory = (target: MemoryTarget, record = true) => {
+    const owner = blocks.find((block) => target.address >= block.address && target.address < block.address + block.size);
+    const next = { ...target, allocation: target.allocation ?? (owner && allocationIdentity(owner)) };
     if (record && memoryTarget &&
-        (memoryTarget.address !== target.address || memoryTarget.label !== target.label))
+        (memoryTarget.address !== next.address || memoryTarget.label !== next.label || memoryTarget.allocation !== next.allocation))
       setMemoryHistory((current) => [...current.slice(-19), memoryTarget]);
-    setMemoryTarget(target);
+    setMemoryTarget(next);
+    setHexAnchor(undefined);
     setHexSelectedAddress(target.address);
     hexScrollPositionRef.current = -1;
   };
+  const currentSourceLocation = (): SourceLocation => ({
+    file: sourceName,
+    line: jumpTarget?.file === sourceName ? jumpTarget.line : Math.max(1, sourceLine),
+    scrollTop: sourcePaneRef.current?.scrollTop,
+    expanded: expandedAnnotations,
+  });
   const navigateToSource = (file: string, line: number) => {
-    if (file !== sourceName || line !== jumpTarget?.line)
-      setSourceHistory((current) => [...current.slice(-19), {
-        file: sourceName,
-        line: sourceLine > 0 ? sourceLine : 1,
-        scrollTop: sourcePaneRef.current?.scrollTop,
-        expanded: [...expandedAnnotations],
-      }]);
+    if (file !== sourceName || line !== jumpTarget?.line) {
+      const origin = currentSourceLocation();
+      setSourceHistory((current) => [...current.slice(-19), origin]);
+      setSourceForward([]);
+    }
     setSourceName(file);
     setJumpTarget({ file, line });
   };
@@ -875,19 +1126,24 @@ function App() {
     if (!next) return;
     setMacroTrail((current) => [...current, next]);
   };
-  const goBackInSource = () => {
-    const previous = sourceHistory.at(-1);
-    if (!previous) return;
-    setSourceHistory((current) => current.slice(0, -1));
-    if (previous.expanded) setExpandedAnnotations(previous.expanded);
-    if (previous.scrollTop !== undefined && sourcePaneRef.current) {
-      const targetTop = previous.scrollTop;
+  const moveInSource = (direction: -1 | 1) => {
+    const destination = (direction < 0 ? sourceHistory : sourceForward).at(-1);
+    if (!destination) return;
+    const origin = currentSourceLocation();
+    const pop = direction < 0 ? setSourceHistory : setSourceForward;
+    const push = direction < 0 ? setSourceForward : setSourceHistory;
+    pop((current) => current.slice(0, -1));
+    push((current) => [...current.slice(-19), origin]);
+    setExpandedAnnotations(destination.expanded);
+    setFollowExecution(false);
+    if (destination.scrollTop !== undefined) {
+      const targetTop = destination.scrollTop;
       window.requestAnimationFrame(() => {
         if (sourcePaneRef.current) sourcePaneRef.current.scrollTop = targetTop;
       });
     }
-    setSourceName(previous.file);
-    setJumpTarget({ file: previous.file, line: previous.line });
+    setSourceName(destination.file);
+    setJumpTarget({ file: destination.file, line: destination.line });
   };
   const setExperimentForChapter = (chapter: number, value: string | undefined) => {
     if (chapter < 0) return;
@@ -1085,7 +1341,20 @@ function App() {
     setWorkspaceMode("guided");
     setMessage("Returned to the lesson fixture · earlier verified evidence keeps its capture step; use Replay to verify again");
   };
+  const cancelPendingTimelineSeek = () => {
+    const wasActive = pendingTimelineSeekRef.current !== undefined && !timelineSeekFrameRef.current;
+    if (timelineSeekFrameRef.current) cancelAnimationFrame(timelineSeekFrameRef.current);
+    timelineSeekFrameRef.current = 0;
+    pendingTimelineSeekRef.current = undefined;
+    setRequestedTimelinePosition(undefined);
+    setReplayProgress(undefined);
+    if (wasActive) {
+      invalidateHistory();
+      workerRef.current?.postMessage({ type: "CANCEL_SEEK", requestId: seekId.current });
+    }
+  };
   const restartChunk = () => {
+    cancelPendingTimelineSeek();
     setLessonError(undefined);
     const chapterIds = new Set(lessonStops.map((stop) => stop.id));
     setStopEvidence((current) => Object.fromEntries(
@@ -1097,11 +1366,13 @@ function App() {
     setPinned((current) => current.includes(name) ? current.filter((entry) => entry !== name) : [...current, name]);
   };
   const stepForward = (direction: 1 | -1 = 1) => {
+    cancelPendingTimelineSeek();
     if (compileDiagnostic) return;
     if (direction < 0) invalidateHistory();
     workerRef.current?.postMessage({ type: "STEP", direction });
   };
   const stepMicro = (delta: 1 | -1 = 1) => {
+    cancelPendingTimelineSeek();
     if (compileDiagnostic) return;
     const target = microTargetRef.current + delta;
     if (target < 0) return;
@@ -1110,24 +1381,47 @@ function App() {
     setMicroTarget(target);
     workerRef.current?.postMessage({ type: "MICRO_SEEK", target });
   };
-  const performStep = (direction: 1 | -1) => {
-    if (compileDiagnostic || sharedLinkPreview || !engineReady) return;
-    if (direction > 0 && snapshot?.status !== 1) return;
-    if (direction < 0 && step === 0 && stepUnit !== "gc") return;
-    if (direction < 0 && stepUnit !== "instruction" && stepUnit !== "micro") invalidateHistory();
-    if (stepUnit === "instruction") stepForward(direction);
-    else if (stepUnit === "line") workerRef.current?.postMessage({ type: "NEXT_LINE", direction });
-    else if (stepUnit === "gc") workerRef.current?.postMessage({ type: "GC_STEP", direction });
+  const blocked = !engineReady || programLoadPending || !!compileDiagnostic || !!sharedLinkPreview || !!busyWatchId || lessonPending;
+  const stepDisabled = (direction: 1 | -1, unit = stepUnit) => blocked || running || !snapshot
+    || (direction > 0 ? snapshot.status !== 1 : unit === "micro" ? microTarget <= 0 : step === 0 && unit !== "gc");
+  const performStep = (direction: 1 | -1, unit = stepUnit) => {
+    if (stepDisabled(direction, unit)) return;
+    cancelPendingTimelineSeek();
+    if (direction < 0 && unit !== "instruction" && unit !== "micro") invalidateHistory();
+    if (unit === "instruction") stepForward(direction);
+    else if (unit === "line") workerRef.current?.postMessage({ type: "NEXT_LINE", direction });
+    else if (unit === "gc") workerRef.current?.postMessage({ type: "GC_STEP", direction });
     else stepMicro(direction);
   };
-  const stepDisabled = (direction: 1 | -1) => !engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)
-    || (direction > 0 ? snapshot?.status !== 1 : step === 0 && stepUnit !== "gc")
-    || (direction < 0 && stepUnit === "micro" && microTarget <= 0);
+  const executionCommand = (label: string, keys: string[], direction: 1 | -1, unit = stepUnit) => ({
+    label, keys, disabled: stepDisabled(direction, unit), run: () => performStep(direction, unit),
+  });
+  const commands = {
+    forward: executionCommand("Step forward", ["F10", "S"], 1),
+    back: executionCommand("Step back", ["Shift+S"], -1),
+    instruction: executionCommand("Step VM instruction", [], 1, "instruction"),
+    reverse: executionCommand("Reverse VM instruction", ["Shift+B"], -1, "instruction"),
+    line: executionCommand("Step Lua line", ["L"], 1, "line"),
+    event: executionCommand("Step captured event", ["F11", "M"], 1, "micro"),
+    reverseEvent: executionCommand("Reverse captured event", ["B"], -1, "micro"),
+    gc: executionCommand("Collect garbage", ["G"], 1, "gc"),
+    run: { label: "Run or pause", keys: ["Space", "Ctrl/Cmd+Enter"], disabled: !running && (blocked || snapshot?.status !== 1),
+      run: () => {
+        if (!running && (blocked || snapshot?.status !== 1)) return;
+        cancelPendingTimelineSeek();
+        setRunning(!running);
+      } },
+    restart: { label: "Restart chunk", keys: [], disabled: !engineReady || !!sharedLinkPreview, run: restartChunk },
+  };
   const resolveIndex = (index: number) => {
     setIndexInput(String(index));
     workerRef.current?.postMessage({ type: "RESOLVE_INDEX", index });
   };
   const handleCodeChange = (value: string) => {
+    setRunning(false);
+    cancelPendingTimelineSeek();
+    if (breakpoints.length) setWorkspaceNotice("Instruction breakpoints removed because program bytecode changed. Source breakpoints will be resolved again.");
+    setBreakpoints([]);
     setProgramLoadPending(true);
     const inReferenceLesson = workspaceMode === "guided" && chapterIndex >= 0 && activeChapterFixture !== undefined;
     if (inReferenceLesson) {
@@ -1136,7 +1430,7 @@ function App() {
       setExperimentForChapter(chapterIndex, value);
     }
     setCode(value);
-    if (workspaceMode === "machine") {
+    if (workspaceMode === "machine" || (workspaceMode === "workbench" && chapterIndex < 0)) {
       setMachineDraft(value);
     }
     setStep(0);
@@ -1159,7 +1453,7 @@ function App() {
     setSelectedRegister(undefined);
     invalidateHistory();
   };
-  const applyWorkspaceData = (data: WorkspaceData) => {
+  const applyWorkspaceData = (data: WorkspaceData, restoring = false) => {
     const restoredView: WorkspaceMode = data.view === "workbench"
       ? (data.layout.preset === "compiler" ? "compiler" : data.layout.preset === "table" ? "memory" : data.layout.preset === "gc" ? "gc" : "workbench")
       : data.view;
@@ -1200,7 +1494,8 @@ function App() {
     const replayTarget = resolveReplayTarget(data);
     setSavedReplayTarget(replayTarget && replayTarget.step > 0 ? replayTarget : undefined);
     setPendingReplayStep(undefined);
-    if (data.machineView?.inspectorTab) setInspectorTab(data.machineView.inspectorTab as ChangesTab);
+    if ((!restoring || !hasInspectorPreference) && isInspectorPreference(data.machineView?.inspectorTab))
+      setInspectorTab(data.machineView.inspectorTab);
     if (data.machineView?.narrowWorkspaceTab) setNarrowWorkspaceTab(data.machineView.narrowWorkspaceTab as WorkspaceAreaKey);
     setWatches([]);
     watchIntentRef.current.clear();
@@ -1213,7 +1508,7 @@ function App() {
   useEffect(() => {
     const loaded = loadWorkspace();
     if (loaded.restored) {
-      applyWorkspaceDataRef.current(loaded.data);
+      applyWorkspaceDataRef.current(loaded.data, true);
       setMessage("Lua 5.5.1 runtime ready · local reading workspace restored");
     }
     if (loaded.error) setWorkspaceNotice(loaded.error);
@@ -1295,7 +1590,22 @@ function App() {
         setMessage(sharedLinkActiveRef.current
           ? "Shared example loaded in preview mode · run it explicitly; your saved workspace is untouched"
           : "Lua 5.5.1 runtime ready");
+      } else if (response.type === "REPLAY_PROGRESS") {
+        if (response.requestId !== seekId.current || pendingTimelineSeekRef.current !== response.requestedStep) return;
+        setReplayProgress({
+          requestedStep: response.requestedStep,
+          currentStep: response.currentStep,
+          checkpointStep: response.checkpointStep,
+        });
+        setMessage(`Replaying to step ${response.requestedStep} · at ${response.currentStep} · checkpoint ${response.checkpointStep} · ${Math.abs(response.requestedStep - response.currentStep)} steps remaining`);
+      } else if (response.type === "REPLAY_CANCELLED") {
+        if (response.requestId !== seekId.current) return;
+        setReplayProgress(undefined);
+        setRequestedTimelinePosition(undefined);
+        pendingTimelineSeekRef.current = undefined;
+        setMessage(`Replay cancelled at step ${response.currentStep}`);
       } else if (response.type === "STATE") {
+        if (response.requestId !== undefined && response.requestId < 0 && response.requestId !== seekId.current) return;
         setCompileDiagnostic(undefined);
         setProgramLoadPending(false);
         const comparativePending = comparativePendingRef.current;
@@ -1326,7 +1636,7 @@ function App() {
           return;
         }
         setSnapshot(response.snapshot);
-        setInspectedThread(undefined);
+        if (threadRef.current) worker.postMessage({ type: "INSPECT_THREAD", address: threadRef.current });
         const pendingChangeSeek = pendingChangeSeekRef.current;
         if (response.transition) {
           const nextTransition = response.transition;
@@ -1421,7 +1731,7 @@ function App() {
             }
           } else {
             setChangeSeekStatus(undefined);
-            setSelectedTransitionId(undefined);
+            if (followLatestChangeRef.current) setSelectedTransitionId(undefined);
             const latestChange = [...nextTransition.changes].reverse().find((change) => change.before || change.after);
             if (followLatestChangeRef.current)
               setSelectedChangeId((current) => latestChange?.id ?? current);
@@ -1444,9 +1754,12 @@ function App() {
         }
         if (response.history) setHistoryRange(response.history);
         if (response.object !== undefined) setSelectedObject(response.object ?? undefined);
-        if (followExecutionRef.current && response.snapshot.event.proto)
+        if (followExecutionRef.current && response.snapshot.event.proto && !selectedInstructionRef.current)
           setSelectedProtoAddress(response.snapshot.event.proto);
         if (response.proto) {
+          setBreakpointHits([]);
+          timelineEventsRef.current.clear();
+          timelineHookRef.current = 0;
           setProto(response.proto);
           protoRef.current = response.proto;
         }
@@ -1459,6 +1772,15 @@ function App() {
         memoryPageRequestsRef.current.clear();
         setMemoryRevision((value) => value + 1);
         setMemoryPagesVersion((value) => value + 1);
+        const timelineEvents = timelineEventsRef.current;
+        if (response.gcResult !== undefined && response.gcReverse === undefined) {
+          for (const hook of timelineEvents.keys()) if (hook > timelineHookRef.current) timelineEvents.delete(hook);
+        }
+        for (const event of response.timelineEvents ?? []) timelineEvents.set(event.runtimeHook, event);
+        for (const { runtimeHook, step, name, file, line } of response.traces) {
+          if (runtimeHook) timelineEvents.set(runtimeHook, { runtimeHook, step, name, file, line });
+        }
+        timelineHookRef.current = response.microPosition ?? 0;
         // Clamp the cursor in the same update as the trace ring. Scheduling a
         // second update from inside this updater re-rendered the whole App.
         setTraceWindow((current) => {
@@ -1474,7 +1796,6 @@ function App() {
         } else if (response.consoleLines?.length) {
           setConsoleLines((current) => [...current, ...(response.consoleLines ?? [])].slice(-400));
         }
-        if (response.consoleLines?.length) setConsoleOpen(true);
         setGc(response.gc);
         setGcListPage(response.gcList ?? undefined);
         setTableInspector(response.tableInspector);
@@ -1491,6 +1812,13 @@ function App() {
         microTargetRef.current = response.microTarget ?? response.microPosition ?? 0;
         setMicroTarget(microTargetRef.current);
         setStep(response.snapshot.step);
+        const requested = response.requestId === seekId.current ? pendingTimelineSeekRef.current : undefined;
+        if (requested !== undefined) {
+          invalidateHistory();
+          pendingTimelineSeekRef.current = undefined;
+          setRequestedTimelinePosition(undefined);
+          setReplayProgress(undefined);
+        }
         setMaxStep((current) => Math.max(current, response.snapshot.step));
         if (response.bytes) setHexBytes(response.bytes);
         if (response.microTarget !== undefined) {
@@ -1522,6 +1850,10 @@ function App() {
         } else if (response.status === 1) {
           if (response.breakpoint) {
             setRunning(false);
+            const position = response.snapshot.step;
+            const label = `Breakpoint · prototype ${response.snapshot.event.proto} PC ${response.snapshot.event.pc}`;
+            setBreakpointHits((items) => [...items.filter((item) => item.position !== position),
+              { kind: "breakpoint" as const, position, label }]);
             setMessage(`Breakpoint at PC ${response.snapshot.event.pc}`);
           } else {
             setMessage(response.snapshot.event.valid
@@ -1533,6 +1865,12 @@ function App() {
           setMessage(response.status === 2
             ? `Lua runtime error · automatic symbolic trace at PC ${response.symbolic?.lastPc ?? "—"}, R${response.symbolic?.reg ?? "—"}`
             : `Lua runtime returned status ${response.status}`);
+        }
+        if (requested !== undefined) {
+          const arrived = response.snapshot.step;
+          const result = arrived === requested ? `Replay completed exactly at step ${arrived}`
+            : `${response.status === 1 ? "Replay diverged" : "Execution terminated"} at step ${arrived} · requested ${requested}`;
+          setMessage((previous) => `${result} · ${previous}`);
         }
       } else if (response.type === "STOP_RESULT") {
         const pending = pendingStopRef.current;
@@ -1573,7 +1911,6 @@ function App() {
         settleRejectedWorkerQuery(response.requestId, response.message, response.code);
         setRunning(false);
         setMessage(`Lua error: ${response.message}`);
-        setConsoleOpen(true);
         setConsoleLines((current) => [...current, { seq: -1, step, stream: "error", text: response.message }].slice(-400));
       } else if (response.type === "MEMORY") {
         if (response.snapshotStep !== memoryStepRef.current) return;
@@ -1606,10 +1943,12 @@ function App() {
       } else if (response.type === "THREADS") {
         setThreads(response.threads);
       } else if (response.type === "THREAD_SNAPSHOT") {
+        if (threadRef.current !== response.address) return;
         if (response.snapshot) {
           setInspectedThread({ address: response.address, snapshot: response.snapshot });
           setStackTab("stack");
         } else if (response.error) {
+          inspectThread();
           setMessage(`Thread inspection failed: ${response.error}`);
         }
       } else if (response.type === "COMPILE_ERROR") {
@@ -1637,7 +1976,13 @@ function App() {
         if (response.requestId !== undefined && response.requestId !== objectRequestRef.current) return;
         setSelectedObject(response.object ?? undefined);
         setObjectError(response.error);
-        if (response.object) setObjectTarget({ objectId: response.object.objectId });
+        if (response.object) {
+          const { objectId, address } = response.object;
+          const entry = inspectionHistoryRef.current[inspectionHistoryIndexRef.current];
+          if (entry?.objectTarget?.address === address && !entry.objectTarget.objectId)
+            entry.objectTarget = { objectId, address };
+          setObjectTarget((target) => target?.address === address && !target.objectId ? { objectId, address } : target);
+        }
       } else if (response.type === "HISTORY") {
         const waiter = historyWaitersRef.current.get(response.requestId);
         if (!waiter) return;
@@ -1725,7 +2070,7 @@ function App() {
       setSymbolicTrace(undefined);
       setTraceWindow({ traces: [], traceCursor: 0 });
       setConsoleLines([]);
-      setConsoleOpen(false);
+      setLastRead(-1);
       setTableArrayOffset(0);
       setTableNodeOffset(0);
       setStringChainOffset(0);
@@ -1776,9 +2121,9 @@ function App() {
       setRunning(false);
       return;
     }
-    const timer = window.setInterval(() => workerRef.current?.postMessage({ type: "RUN_CHUNK", count: 100, breakpoints: [...breakpoints, ...breakpointTargets] }), 1000 / speed);
+    const timer = window.setInterval(() => workerRef.current?.postMessage({ type: "RUN_CHUNK", count: 100, breakpoints: [...enabledPoints, ...breakpointTargets] }), 1000 / speed);
     return () => window.clearInterval(timer);
-  }, [running, speed, engineReady, compileDiagnostic, sharedLinkPreview, breakpoints, breakpointTargets]);
+  }, [running, speed, engineReady, compileDiagnostic, sharedLinkPreview, enabledPoints, breakpointTargets]);
 
   useEffect(() => {
     if (!objectTarget || !engineReady || compileDiagnostic || sharedLinkPreview) return;
@@ -1833,22 +2178,40 @@ function App() {
     if (workspaceMode !== "machine") return;
     document.querySelectorAll<HTMLElement>(".machine-v2-operation,.machine-v2-object-pane").forEach((pane) => { pane.tabIndex = 0; });
     const paneOf = (target: EventTarget | null) => (target as Element | null)?.closest?.<HTMLElement>(".machine-v2-operation,.machine-v2-object-pane");
-    const open = (pane: HTMLElement, x: number, y: number) => setMachineMenu({
-      area: pane.classList.contains("machine-v2-operation") ? "operation" : "object", x, y, trigger: pane,
+    const open = (pane: HTMLElement, trigger: HTMLElement, x: number, y: number) => setMachineMenu({
+      area: pane.classList.contains("machine-v2-operation") ? "operation" : "object", x, y, trigger,
     });
     const onContext = (event: MouseEvent) => {
       const pane = paneOf(event.target);
-      if (!pane) return;
+      const target = event.target as HTMLElement;
+      if (target.closest("input, textarea, [contenteditable=true], dialog, [role=dialog]") || !window.getSelection()?.isCollapsed) return;
+      if (!pane && !target.closest(".machine-v2-machine")) return;
       event.preventDefault();
-      open(pane, event.clientX, event.clientY);
+      if (pane) open(pane, target.closest<HTMLElement>("button,[tabindex]") ?? pane, event.clientX, event.clientY);
+      else setMachineMenu({ area: "workspace", x: event.clientX, y: event.clientY, trigger: target.closest<HTMLElement>("button,[tabindex]") });
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-      const pane = paneOf(document.activeElement) ?? paneOf(event.target);
-      if (!pane) return;
+      if (document.querySelector("dialog[open],[role=dialog],[role=menu]")) return;
+      const target = document.activeElement instanceof HTMLElement ? document.activeElement : event.target as HTMLElement | null;
+      if (target?.closest("input,textarea,[contenteditable=true]")) return;
+      const pane = paneOf(target);
+      if (pane) {
+        event.preventDefault();
+        const rect = (target ?? pane).getBoundingClientRect();
+        open(pane, target ?? pane, rect.left + 8, rect.top + 8);
+        return;
+      }
+      const workspace = target?.closest<HTMLElement>(".machine-v2-machine");
+      if (!workspace) return;
       event.preventDefault();
-      const rect = pane.getBoundingClientRect();
-      open(pane, rect.left + 8, rect.top + 8);
+      const rect = target?.getBoundingClientRect() ?? workspace.getBoundingClientRect();
+      setMachineMenu({
+        area: "workspace",
+        x: rect.left + 8,
+        y: rect.bottom + 4,
+        trigger: target,
+      });
     };
     document.addEventListener("contextmenu", onContext);
     window.addEventListener("keydown", onKey, true);
@@ -2004,9 +2367,11 @@ function App() {
           })(),
         }
     : undefined;
+  const consoleVisible = (consoleOpen && (!phoneViewport || narrowWorkspaceTab === "editor")) || (historyOpen && inspectorTab === "console");
+  const unread = consoleVisible ? 0 : consoleLines.filter((line) => line.seq > lastRead).length;
   useEffect(() => {
-    if (completion) setConsoleOpen(true);
-  }, [completion?.kind, completion?.text]);
+    if (consoleVisible) setLastRead(consoleLines.at(-1)?.seq ?? -1);
+  }, [consoleVisible, consoleLines]);
   const currentOpcodeName = selectedDecoded?.name;
   const activeTraceIndex = Math.max(0, traces.findIndex((trace) => trace.hook === traceCursor));
   const activeTrace = traces[activeTraceIndex];
@@ -2231,9 +2596,9 @@ function App() {
       position: item.step,
       transition: item,
     }));
-    const eventItems: ExecutionTimelineItem[] = eventEntries.flatMap((entry) => entry.trace
-      ? [{ kind: "event" as const, position: entry.trace.step, event: entry.trace }]
-      : []);
+    const eventItems = (): ExecutionTimelineItem[] => Array.from(timelineEventsRef.current.values(), (event) => ({
+      kind: "event", position: event.step, event,
+    }));
     const watchItems: ExecutionTimelineItem[] = [];
     for (const watch of watches) {
       for (const entry of mergedChangeEntries) {
@@ -2250,9 +2615,10 @@ function App() {
       { id: "execution", label: "Execution", items: executionItems },
       { id: "events", label: "Events", items: eventItems },
       { id: "watches", label: "Watches", items: watchItems },
+      { id: "breakpoints", label: "Breakpoints", items: breakpointHits },
     ];
-  }, [transitions, eventEntries, watches, mergedChangeEntries]);
-  const timelineEnd = Math.max(maxStep, step, 100);
+  }, [transitions, traces, watches, mergedChangeEntries, breakpointHits]);
+  const timelineEnd = Math.max(maxStep, step);
   const timelineStart = 0;
   const timelineEarliest = historyRange?.earliestStep ?? transitions[0]?.fromStep ?? 0;
   const timelineLatest = historyRange?.latestStep ?? transitions.at(-1)?.toStep ?? step;
@@ -2271,8 +2637,10 @@ function App() {
   }, [workspaceMode, snapshot?.step, snapshot?.status, selectedObject?.objectId, machineWatches]);
   const selectObjectTarget = (target: { objectId?: string; address?: number }) => {
     setObjectError(undefined);
-    const nextTarget = target.objectId
-      ? { objectId: target.objectId }
+    const allocation = target.address === undefined ? undefined : blocks.find((block) => block.address === target.address);
+    const objectId = target.objectId ?? (allocation && allocationIdentity(allocation));
+    const nextTarget = objectId
+      ? { objectId }
       : target.address !== undefined ? { address: target.address } : undefined;
     setExplicitObjectInspection(!!nextTarget);
     if (nextTarget?.objectId === objectTarget?.objectId && nextTarget?.address === objectTarget?.address) return;
@@ -2290,6 +2658,12 @@ function App() {
     } else {
       navigateMemory({ address, label: "memory address", size: 16 });
     }
+    setHexSelectedAddress(address);
+    if (workspaceMode === "machine") {
+      setHistoryOpen(true);
+      setInspectorTab("raw");
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(".machine-v2-raw-memory .hex-virtual-scroll")?.focus({ preventScroll: true }));
+    }
   };
   const inspectSlot = (slotNumber: number) => {
     const slot = snapshot?.stack.find((entry) => entry.slot === slotNumber);
@@ -2297,8 +2671,8 @@ function App() {
     const pointer = typeof slot.value === "string" && slot.value.startsWith("@0x")
       ? Number.parseInt(slot.value.slice(3), 16)
       : undefined;
-    const frame = snapshot?.callInfos.find((entry) => entry.current && slotNumber >= entry.baseSlot && slotNumber < entry.topSlot);
-    if (frame) setSelectedRegister(slotNumber - frame.baseSlot);
+    const owner = snapshot?.callInfos.find((entry) => (frame ? entry.address === frame.address : entry.current) && slotNumber >= entry.baseSlot && slotNumber < entry.topSlot);
+    if (owner) { setFrame(owner); setSelectedRegister(slotNumber - owner.baseSlot); }
     if (pointer !== undefined) {
       const block = blocks.find((item) => item.address === pointer);
       if (block) setSelectedBlock(block);
@@ -2313,6 +2687,7 @@ function App() {
       selectedObject: objectTarget, blocks, label: watch.label,
     });
     if (persisted.ok) {
+      setMessage(`Pinned watch · ${watch.label || watch.local || watch.kind}`);
       localWatchIntentsRef.current.add(persisted.watch.id);
       watchIntentRef.current.set(id, persisted.watch.id);
       setMachineWatches((current) => current.some((entry) => entry.id === persisted.watch.id)
@@ -2370,7 +2745,7 @@ function App() {
       requestId,
       loadGeneration: workerLoadGenerationRef.current,
       watch,
-      breakpoints: [...breakpoints, ...breakpointTargets],
+      breakpoints: [...enabledPoints, ...breakpointTargets],
       maxSteps: 20_000,
     });
   };
@@ -2389,8 +2764,10 @@ function App() {
     if (restore) machineMenu?.trigger?.focus();
     setMachineMenu(undefined);
   };
-  const moreMenuButton = (area: "operation" | "object") => <button type="button" className="machine-v2-button" onClick={(event) =>
-    setMachineMenu({ area, x: event.clientX, y: event.clientY, trigger: event.currentTarget })}>More implementation actions</button>;
+  const moreMenuButton = (area: "operation" | "object") => <button type="button" className="machine-v2-button" aria-haspopup="menu" onClick={(event) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    setMachineMenu({ area, x: rect.left, y: rect.bottom, trigger: event.currentTarget });
+  }}>More implementation actions</button>;
   const openTransitionImplementation = () => {
     const name = displayedDecoded?.name ?? displayedTransition?.opcode ?? selectedDecoded?.name;
     const line = name ? (opcodeLocations as Record<string, number>)[name] : undefined;
@@ -2429,6 +2806,20 @@ function App() {
     setObjectTarget(undefined);
     setSelectedObject(undefined);
     setObjectError(undefined);
+  };
+  const returnLive = () => {
+    returnToExecution();
+    returnToObjectExecution();
+    setSelectedEventKey(undefined);
+    setSelectedChangeId(undefined);
+    inspectThread();
+    setFrame(undefined);
+    setMemoryTarget(undefined);
+    setHexSelectedAddress(undefined);
+    setHexAnchor(undefined);
+    setFollowExecution(true);
+    setChangeFollowing(true);
+    setTraceCursor(0);
   };
   const storedView: WorkspaceData["view"] = workspaceMode === "explore" ? "machine"
     : workspaceMode === "machine" || workspaceMode === "reference" || workspaceMode === "map" || workspaceMode === "guided"
@@ -2624,6 +3015,9 @@ function App() {
   useEffect(() => {
     if (step > 0 && savedReplayTarget) setSavedReplayTarget(undefined);
   }, [step, savedReplayTarget]);
+  useEffect(() => () => {
+    if (timelineSeekFrameRef.current) cancelAnimationFrame(timelineSeekFrameRef.current);
+  }, []);
   useEffect(() => {
     if (pendingReplayStep === undefined || !engineReady || compileDiagnostic || sharedLinkPreview) return;
     if (snapshot?.status !== 1) return;
@@ -2640,8 +3034,15 @@ function App() {
   useEffect(() => {
     if (!consoleOpen) return;
     const body = consoleRef.current;
-    if (body) body.scrollTop = body.scrollHeight;
+    if (body && consoleFollow.current) body.scrollTop = body.scrollHeight;
   }, [consoleLines, consoleOpen]);
+  useEffect(() => {
+    const body = consoleRef.current;
+    if (!body) return;
+    const follow = () => { consoleFollow.current = body.scrollHeight - body.scrollTop - body.clientHeight < 3; };
+    body.addEventListener("scroll", follow);
+    return () => body.removeEventListener("scroll", follow);
+  }, [consoleOpen, workspaceMode]);
 
   useEffect(() => {
     const pane = sourcePaneRef.current;
@@ -2650,40 +3051,26 @@ function App() {
       if (pane) pane.scrollTop = sourceScrollOffsets.current.get(sourceName) ?? 0;
       return;
     }
-    const line = pane?.querySelector(".source-jump-line") ?? pane?.querySelector(".source-active-line");
+    const line = pane?.querySelector(".source-jump-line") ?? (followExecution ? pane?.querySelector(".source-active-line") : undefined);
     if (!pane || !line) return;
     const offset = line.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientHeight / 2;
     pane.scrollTop += offset;
-  }, [sourceName, sourceLine, jumpLine]);
+  }, [sourceName, followExecution ? sourceLine : undefined, jumpLine]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target?.closest("textarea, input, select, [contenteditable=true], [role=dialog], [role=menu]")) return;
-      if (workspaceMode !== "machine" && workspaceMode !== "guided" && workspaceMode !== "workbench") return;
+      if (target?.closest("textarea, input, select, [contenteditable=true], dialog, [role=dialog], [role=menu]") ||
+          document.querySelector("dialog[open], [role=dialog], [role=menu]") || historyResizeRef.current ||
+          !window.getSelection()?.isCollapsed) return;
       if (!engineReady || compileDiagnostic || sharedLinkPreview) return;
-      if (event.code === "Space") {
-        if (target?.closest("button, a, [role=button], [role=tab]")) return;
+      if (event.code === "Space" && target?.closest("button, a, [role=button], [role=tab]")) return;
+      const chord = `${event.shiftKey ? "Shift+" : ""}${event.code === "Space" ? "Space" : event.key.toUpperCase()}`;
+      const command = Object.values(commands).find((entry) => entry.keys.some((key) => key === chord));
+      if (command) {
         event.preventDefault();
-        setRunning((value) => !value);
-      } else if (event.code === "F10" || event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        if (event.shiftKey) workerRef.current?.postMessage({ type: "NEXT_LINE" });
-        else stepForward();
-      } else if (event.code === "F11" || event.key.toLowerCase() === "m") {
-        event.preventDefault();
-        stepMicro(1);
-      } else if (event.key.toLowerCase() === "b") {
-        event.preventDefault();
-        if (event.shiftKey) stepForward(-1);
-        else stepMicro(-1);
-      } else if (event.key.toLowerCase() === "l") {
-        event.preventDefault();
-        workerRef.current?.postMessage({ type: "NEXT_LINE" });
-      } else if (event.key.toLowerCase() === "g") {
-        event.preventDefault();
-        workerRef.current?.postMessage({ type: "GC_STEP" });
+        if (!command.disabled) command.run();
       } else if (event.key === "[") {
         togglePin("lobject.h");
       } else if (event.key === "]") {
@@ -2692,7 +3079,7 @@ function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [microTarget, workspaceMode, engineReady, compileDiagnostic, sharedLinkPreview]);
+  }, [microTarget, stepUnit, step, snapshot?.status, workspaceMode, engineReady, compileDiagnostic, sharedLinkPreview, running, blocked, code]);
 
   useLayoutEffect(() => {
     const start = renderStartRef.current;
@@ -2715,7 +3102,13 @@ function App() {
     errorLine={compileErrorLine}
     compileDiagnostic={compileDiagnostic}
     onHoverLine={setHoveredSourceLine}
-    onRunShortcut={() => setRunning((value) => !value)}
+    onRevealLine={(line) => {
+      const owner = [activeProto, ...allProtos].find((item) => item?.instructions.some((op) => op.line === line));
+      const instruction = owner?.instructions.find((op) => op.line === line);
+      if (owner && instruction) selectPc(instruction.pc, owner.address);
+      else setMessage(`No instruction recorded for line ${line}`);
+    }}
+    onRunShortcut={commands.run.run}
     lines={consoleLines}
     consoleOpen={consoleOpen}
     onToggleConsole={() => setConsoleOpen((value) => !value)}
@@ -2724,9 +3117,38 @@ function App() {
     completion={completion}
   />;
   const viewedProtoHasLivePc = activeProto?.address === snapshot?.event.proto;
-  const machineInstructions = <section className="pane machine-v2-bytecode-host" aria-label="Instructions">
+  const togglePc = (pc: number) => {
+    if (!activeProto || compileDiagnostic) return;
+    const key = `${activeProto.address}:${pc}`;
+    setDisabledPoints((list) => list.filter((item) => item !== key));
+    setBreakpoints((list) => list.includes(key) ? list.filter((item) => item !== key) : [...list, key]);
+  };
+  const selectPc = (pc: number, address = activeProto?.address) => {
+    setSelectedProtoAddress(address);
+    setSelectedPc(pc);
+    setSelectedRegister(undefined);
+    setNarrowWorkspaceTab("instructions");
+    if (maximizedMachineArea && maximizedMachineArea !== "instructions") setMaximizedMachineArea(undefined);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`.disassembly-row[data-pc="${pc}"] .disassembly-select`)?.focus());
+  };
+  const points: BreakpointRow[] = [...sourceBreakpoints.map((line) => `line:${line}`), ...breakpoints].map((key) => {
+    const [scope, number] = key.split(":");
+    const source = scope === "line";
+    const proto = source ? allProtos.find((item) => item.instructions.some((op) => op.line === Number(number))) : protoByAddress.get(Number(scope));
+    const instruction = proto?.instructions.find((op) => (source ? op.line : op.pc) === Number(number));
+    return {
+      key, enabled: !disabledPoints.includes(key),
+      label: `${source ? `Source line ${number}` : `Instruction ${key}`} · ${proto?.name ?? "—"} · PC ${instruction?.pc ?? "—"}`,
+      reveal: instruction && proto ? () => { switchView("machine"); selectPc(instruction.pc, proto.address); } : undefined,
+      toggle: () => setDisabledPoints((list) => list.includes(key) ? list.filter((item) => item !== key) : [...list, key]),
+      remove: () => source ? toggleBreakpointLine(Number(number)) : setBreakpoints((list) => list.filter((item) => item !== key)),
+    };
+  });
+  const machineInstructions = <section className="pane machine-v2-bytecode-host" aria-label="Instructions"
+    style={{ "--instruction-columns": columns.map((width, i) => i === 5 && width === 120 ? "minmax(0, 1fr)" : `${width}px`).join(" ") } as CSSProperties}>
     <header className="machine-v2-bytecode-head">
       <strong>{activeProto?.name || "main chunk"}</strong>
+      <button type="button" onClick={() => toolsDialog.current?.showModal()}>Tools</button>
       <span>{activeProto?.instructions.length ?? 0} instructions · {activeProto?.maxStack ?? 0} registers</span>
       {allProtos.length > 1 && <select aria-label="Viewed prototype" value={activeProto?.address ?? ""} onChange={(event) => setSelectedProtoAddress(Number(event.target.value))}>
         {allProtos.map((item, index) => <option value={item.address} key={item.address}>{`${"· ".repeat(item.depth)}${item.name || `Proto ${index}`}`}</option>)}
@@ -2747,15 +3169,10 @@ function App() {
       activePc={activePc}
       livePc={viewedProtoHasLivePc ? livePc : undefined}
       protoAddress={activeProto?.address}
-      breakpoints={breakpoints}
+      breakpoints={enabledPoints}
       hoveredLine={hoveredSourceLine}
       onSelectRow={(pc) => { setSelectedPc(pc); setSelectedRegister(undefined); }}
-      onToggleBreakpoint={(pc) => {
-        const bpKey = `${activeProto?.address}:${pc}`;
-        setBreakpoints((current) => current.includes(bpKey)
-          ? current.filter((key) => key !== bpKey)
-          : [...current, bpKey]);
-      }}
+      onToggleBreakpoint={togglePc}
       />
     </> : <div className="machine-v2-empty" role="status"><strong>Instructions unavailable</strong><p>{compileDiagnostic ? "Fix the compile error to rebuild bytecode." : "Wait for the Lua compiler."}</p></div>}
   </section>;
@@ -2763,7 +3180,7 @@ function App() {
     ?? [...(displayedTransition?.changes ?? [])].reverse().find((change) => change.register !== undefined)?.register;
   const machineCausality = useMemo<OperationCausality | undefined>(() => {
     if (causalityRegister === undefined) return undefined;
-    const frame = snapshot?.callInfos.find((item) => item.current && item.isLua)
+    const owner = frame ?? snapshot?.callInfos.find((item) => item.current && item.isLua)
       ?? [...(snapshot?.callInfos ?? [])].reverse().find((item) => item.isLua);
     const historyThrough = selectedHistoricalTransition
       ? displayedTransition?.toStep ?? snapshot?.step ?? Number.POSITIVE_INFINITY
@@ -2779,8 +3196,8 @@ function App() {
       selection: {
         kind: "register",
         register: causalityRegister,
-        ...(frame ? { frameAddress: frame.address } : {}),
-        ...(displayedTransition?.activation ? { activation: displayedTransition.activation } : {}),
+        ...(owner ? { frameAddress: owner.address } : {}),
+        ...(owner?.activation ? { activation: owner.activation } : displayedTransition?.activation ? { activation: displayedTransition.activation } : {}),
         ...(displayedTransition?.thread !== null && displayedTransition?.thread !== undefined
           ? { thread: displayedTransition.thread }
           : {}),
@@ -2831,17 +3248,17 @@ function App() {
       ...(recentWrites.length ? { recentWrites } : {}),
       ...(historyStatus ? { historyStatus } : {}),
     };
-  }, [snapshot, allProtos, displayedTransition, selectedHistoricalTransition, causalityRegister, transitions, selectedObject]);
+  }, [snapshot, allProtos, displayedTransition, selectedHistoricalTransition, causalityRegister, transitions, selectedObject, frame]);
   const selectedRegisterPointerAddress = useMemo(() => {
     if (selectedRegister === undefined) return undefined;
-    const frame = snapshot?.callInfos.find((item) => item.current && item.isLua)
+    const owner = frame ?? snapshot?.callInfos.find((item) => item.current && item.isLua)
       ?? [...(snapshot?.callInfos ?? [])].reverse().find((item) => item.isLua);
-    const slot = frame && snapshot
-      ? snapshot.stack.find((item) => item.slot === frame.baseSlot + selectedRegister)
+    const slot = owner && snapshot
+      ? snapshot.stack.find((item) => item.slot === owner.baseSlot + selectedRegister)
       : undefined;
     const match = typeof slot?.value === "string" ? slot.value.match(/^@0x([0-9a-f]+)$/i) : null;
     return match ? Number.parseInt(match[1], 16) : undefined;
-  }, [snapshot, selectedRegister]);
+  }, [snapshot, selectedRegister, frame]);
   const highlightedTarget = selectedRegister !== undefined
     ? (selectedRegisterPointerAddress === undefined ? undefined : { address: selectedRegisterPointerAddress })
     : selectedObject
@@ -2854,6 +3271,8 @@ function App() {
     returnToObjectExecution();
   };
   const focusMachineArea = (area: WorkspaceAreaKey) => {
+    setMaxInspector(false);
+    if (maximizedMachineArea && maximizedMachineArea !== area) setMaximizedMachineArea(undefined);
     setNarrowWorkspaceTab(area);
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-machine-area="${area}"]`)?.focus());
   };
@@ -2871,6 +3290,14 @@ function App() {
     onClear={clearContextInspection}
   >
     {machineCausality?.available && machineCausality.currentValueText && <code>Live: {machineCausality.currentValueText}</code>}
+    {machineCausality?.currentValueText && <button type="button" className="machine-v2-button" onClick={async () => {
+      try {
+        await navigator.clipboard.writeText(machineCausality.currentValueText!);
+        setMessage(`Copied register R${selectedRegister}`);
+      } catch {
+        setMessage("Clipboard unavailable. Select the displayed value to copy it.");
+      }
+    }}>Copy register value</button>}
     {selectedRegisterPointerAddress !== undefined && <button type="button" className="machine-v2-button" onClick={() => {
       selectObjectTarget({ address: selectedRegisterPointerAddress });
       setSelectedRegister(undefined);
@@ -2886,6 +3313,12 @@ function App() {
   >
     {selectedDecoded && selectedOpcodeLine !== undefined && <button type="button" className="machine-v2-button"
       onClick={() => inspectSelectedOpcodeSource(selectedDecoded.name, selectedOpcodeLine)}>Open opcode in C</button>}
+    <button type="button" className="machine-v2-button" onClick={() => focusMachineArea("editor")}>Show source</button>
+    {selectedDecoded && viewedProtoHasLivePc && [...new Set([...selectedRegisterAccess.reads, ...selectedRegisterAccess.writes])].slice(0, 8).map((register) =>
+      <button key={register} type="button" className="machine-v2-button" onClick={() => {
+        setFrame(executionFrame); setSelectedRegister(register); focusMachineArea("calls");
+        requestAnimationFrame(() => document.querySelector<HTMLElement>(".machine-v2-register-selected .machine-v2-register-value")?.focus());
+      }}>Inspect R{register}</button>)}
   </ContextInspector> : selectedObject && explicitObjectInspection ? <ContextInspector
     kind="Heap object"
     title={`${selectedObject.kind} #${selectedObject.objectId}`}
@@ -2894,6 +3327,7 @@ function App() {
   >
     <button type="button" className="machine-v2-button" onClick={() => focusMachineArea("objects")}>Show heap object</button>
     <button type="button" className="machine-v2-button" onClick={openObjectImplementation}>Open object type in C</button>
+    <button type="button" className="machine-v2-button" onClick={() => inspectAddress(selectedObject.address)}>Show raw bytes</button>
   </ContextInspector> : null;
   const machineVisualClosureCaptures = selectedObject?.kind === "closure"
     ? [{
@@ -3121,6 +3555,8 @@ function App() {
     changes={displayedTransition?.changes ?? []}
     changeContext={selectedHistoricalTransition ? "selected-transition" : "live-step"}
     traces={traces}
+    storage={objectStorage}
+    onStorageChange={setObjectStorage}
     onSelectObject={selectObjectTarget}
     onInspectAddress={inspectAddress}
     onPinWatch={pinWatchTarget}
@@ -3180,12 +3616,41 @@ function App() {
     }
   }, [workspaceMode, snapshot?.step, snapshot?.status, objectTarget, blocks, abi, compileDiagnostic, sharedLinkPreview]);
   const machineConsole = <div className="machine-v2-console-lines" role="log" aria-label="Program console">
+    {completion && <div>{completion.kind} · <code>{completion.text}</code></div>}
     {consoleLines.length ? consoleLines.map((line, index) => <div className={`console-line console-${line.stream}`} key={`${line.seq}-${index}`}>
       <span className="console-seq">{line.step}</span><span>{line.stream}</span><code>{line.text}</code>
     </div>) : <p className="machine-v2-empty">No output yet. `print` writes here while the program runs.</p>}
   </div>;
+  const memoryNeighbor = (direction: -1 | 1) => {
+    const entries = inspectionHistoryRef.current;
+    for (let i = inspectionHistoryIndexRef.current + direction; entries[i]; i += direction) {
+      if (entries[i].hexSelectedAddress !== undefined && entries[i].hexSelectedAddress !== hexSelectedAddress)
+        return () => moveInspectionHistory(direction, i);
+    }
+  };
+  const containing = hexSelectedAddress === undefined ? undefined :
+    blocks.find((block) => block.address <= hexSelectedAddress && hexSelectedAddress < block.address + block.size);
+  const memoryAllocationUnavailable = memoryTarget?.allocation && snapshot &&
+    !blocks.some((block) => allocationIdentity(block) === memoryTarget.allocation);
+  const memoryNavigation = {
+    rangeAnchor: hexAnchor, onRangeAnchor: setHexAnchor,
+    onPrevious: memoryNeighbor(-1), onNext: memoryNeighbor(1),
+    onContainingAllocation: containing ? () => {
+      const [label] = allocationKind(containing.tag, containing.size, abi);
+      setSelectedBlock(containing);
+      navigateMemory({ address: containing.address, size: containing.size, label });
+      if (workspaceMode === "machine") {
+        selectObjectTarget({ address: containing.address });
+        focusMachineArea("objects");
+      } else setRamView("struct");
+    } : undefined,
+  };
   const machineRawMemory = <div className="machine-v2-raw-memory">
+    {memoryAllocationUnavailable && <p role="status">
+      Allocation {memoryTarget.allocation} is unavailable at this execution position. Raw bytes show current linear memory.
+    </p>}
     <HexViewer
+      {...memoryNavigation}
       memoryTarget={memoryTarget}
       memorySize={memorySize}
       focusAddress={hexSelectedAddress ?? memoryTarget?.address ?? 0}
@@ -3201,7 +3666,26 @@ function App() {
     />
   </div>;
   const eventPagerForPaging = hasEventFilters ? eventFilterPager : eventBasePager;
+  const selectChangeForNavigation = (target: LuaChange | undefined) => {
+    if (!target) return;
+    setChangeFollowing(false);
+    const owner = transitions.find((entry) => entry.changes.some((item) => item.id === target.id));
+    if (owner) {
+      setSelectedTransitionId(owner.id);
+      if (owner.proto !== null) setSelectedProtoAddress(owner.proto);
+      if (owner.pc !== null) setSelectedPc(owner.pc);
+    } else {
+      setSelectedTransitionId(undefined);
+    }
+    setSelectedChangeId(target.id);
+    if (target.register !== undefined) setSelectedRegister(target.register);
+    if (target.objectId) selectObjectTarget({ objectId: target.objectId });
+    else if ((target.kind === "object" || target.kind === "free" || target.kind === "allocation") && typeof target.subject === "number")
+      selectObjectTarget({ address: target.subject });
+  };
   const machineBottom = <ChangesPane
+    changeFilter={changeFilter}
+    onFilterChange={setChangeFilter}
     activeTab={inspectorTab}
     onTabChange={setInspectorTab}
     changeGroups={changeGroups}
@@ -3241,8 +3725,22 @@ function App() {
         selectObjectTarget({ address: change.subject });
     }}
     onFocusSubject={(subject, change) => {
-      if (change.objectId) selectObjectTarget({ objectId: change.objectId });
-      else if (typeof subject === "number" && change.kind !== "register") selectObjectTarget({ address: subject });
+      if (change.objectId) {
+        selectObjectTarget({ objectId: change.objectId });
+        focusMachineArea("objects");
+      } else if (change.register !== undefined || change.kind === "frame") {
+        const owner = snapshot?.callInfos.find((entry) => entry.address === change.frameAddress &&
+          (!change.activation || change.activation === entry.activation));
+        if (!owner) {
+          setMessage("The recorded frame activation is unavailable at the current execution position.");
+          return;
+        }
+        setFrame(owner);
+        setSelectedRegister(change.register);
+        focusMachineArea("calls");
+      } else if (typeof subject === "number") {
+        inspectAddress(subject);
+      }
     }}
     onGoToChange={(change, group) => {
       const meta = mergedChangeEntries.find((entry) => entry.change?.id === change.id);
@@ -3276,26 +3774,8 @@ function App() {
     onLoadOlderChanges={loadOlderChanges}
     canLoadOlderChanges={changePager.loaded && changePager.start > 0 && !changePager.loading}
     loadingChanges={changePager.loading}
-    onPreviousChange={() => {
-      setChangeFollowing(false);
-      const index = allChanges.findIndex((change) => change.id === selectedChangeId);
-      const target = allChanges[Math.max(0, index < 0 ? allChanges.length - 1 : index - 1)];
-      if (!target) return;
-      const owner = transitions.find((entry) => entry.changes.some((item) => item.id === target.id));
-      if (owner) setSelectedTransitionId(owner.id);
-      else setSelectedTransitionId(undefined);
-      setSelectedChangeId(target.id);
-    }}
-    onNextChange={() => {
-      setChangeFollowing(false);
-      const index = allChanges.findIndex((change) => change.id === selectedChangeId);
-      const target = allChanges[Math.min(allChanges.length - 1, index < 0 ? 0 : index + 1)];
-      if (!target) return;
-      const owner = transitions.find((entry) => entry.changes.some((item) => item.id === target.id));
-      if (owner) setSelectedTransitionId(owner.id);
-      else setSelectedTransitionId(undefined);
-      setSelectedChangeId(target.id);
-    }}
+    onPreviousChange={selectChangeForNavigation}
+    onNextChange={selectChangeForNavigation}
     canPreviousChange={allChanges.length > 0}
     canNextChange={allChanges.length > 0}
     watchEntries={inspectorTab === "watches" ? watchEntries : []}
@@ -3394,8 +3874,10 @@ function App() {
       onClosePreview={() => { setSymbolPreview(undefined); setMacroTrail([]); }}
       macroTrail={macroTrail}
       onExpandNestedMacro={expandNestedMacro}
-      onBack={goBackInSource}
+      onBack={() => moveInSource(-1)}
       canGoBack={sourceHistory.length > 0}
+      onForward={() => moveInSource(1)}
+      canGoForward={sourceForward.length > 0}
       activeSymbol={symbolPreview?.name}
       annotations={sourceAnnotations}
       expandedAnnotations={expandedAnnotations}
@@ -3414,8 +3896,28 @@ function App() {
   const timeline = <ExecutionTimeline
     tracks={timelineTracks}
     cursor={step}
+    requested={requestedTimelinePosition}
+    running={running}
+    hook={microTarget}
+    pc={activePc}
+    onPc={(target) => {
+      if (!decodedRows.some((row) => row.pc === target)) return false;
+      setSelectedPc(target);
+      setNarrowWorkspaceTab("instructions");
+      setMessage(`Selected PC ${target} · execution unchanged`);
+      return true;
+    }}
+    onHook={(target) => {
+      setRunning(false);
+      cancelPendingTimelineSeek();
+      invalidateHistory();
+      microTargetRef.current = target;
+      workerRef.current?.postMessage({ type: "MICRO_SEEK", target });
+    }}
     range={{ start: timelineStart, end: timelineEnd }}
     message={message}
+    replayProgress={replayProgress}
+    onCancelReplay={cancelPendingTimelineSeek}
     history={{
       earliest: timelineEarliest,
       latest: timelineLatest,
@@ -3424,11 +3926,24 @@ function App() {
     }}
     unavailable={!snapshot ? "No runtime position has been recorded yet." : false}
     onSeek={sharedLinkPreview ? undefined : (position) => {
-      invalidateHistory();
-      workerRef.current?.postMessage({ type: "SEEK", step: position });
+      setRunning(false);
+      seekId.current--;
+      pendingTimelineSeekRef.current = position;
+      setRequestedTimelinePosition(position);
+      setMessage(position > maxStep
+        ? `Forward execution to step ${position}…`
+        : `Replaying to step ${position}…`);
+      if (timelineSeekFrameRef.current) return;
+      timelineSeekFrameRef.current = requestAnimationFrame(() => {
+        timelineSeekFrameRef.current = 0;
+        const target = pendingTimelineSeekRef.current;
+        if (target === undefined) return;
+        workerRef.current?.postMessage({ type: "SEEK", step: target, requestId: seekId.current, progress: true });
+      });
     }}
   />;
-  const machineStatus = compileDiagnostic ? "Compile error"
+  const machineStatus = !engineReady ? "Initializing" : compileDiagnostic ? "Compile error"
+    : requestedTimelinePosition !== undefined ? "Replaying"
     : programLoadPending || !snapshot ? "Compiling"
     : running ? "Running"
     : snapshot.status === 2 ? "Runtime error"
@@ -3437,7 +3952,7 @@ function App() {
     : "Paused";
 
   const stepTitle = `Step forward one ${stepUnit === "instruction" ? "VM instruction" : stepUnit === "micro" ? "captured event" : stepUnit === "gc" ? "explicit GC action" : "Lua line"}`;
-  const restartButton = <button onClick={restartChunk} disabled={Boolean(sharedLinkPreview)} title="Compile and reset the chunk">⟲ Restart</button>;
+  const restartButton = <button onClick={commands.restart.run} disabled={commands.restart.disabled} title="Compile and reset the chunk">⟲ Restart</button>;
   const backButton = <button aria-label="Step back" onClick={() => performStep(-1)} disabled={stepDisabled(-1)} title={`Step back one ${stepUnit === "instruction" ? "VM instruction" : stepUnit === "micro" ? "captured event" : stepUnit === "gc" ? "explicit GC action" : "Lua line"}`}>◀</button>;
   const stepUnitSelect = <label className="step-unit-label">
     <select aria-label="Step unit" value={stepUnit} onChange={(event) => setStepUnit(event.target.value as typeof stepUnit)}>
@@ -3447,10 +3962,10 @@ function App() {
       <option value="gc">GC step</option>
     </select>
   </label>;
-  const stepForwardButton = <button aria-label="Step forward" onClick={() => performStep(1)} disabled={stepDisabled(1)} title={stepTitle}>Step <span aria-hidden="true">→</span></button>;
+  const stepForwardButton = <button aria-label="Step forward" onClick={commands.forward.run} disabled={commands.forward.disabled} title={stepTitle}>Step <span aria-hidden="true">{phoneViewport ? ({instruction:"VM",micro:"event",line:"line",gc:"GC"})[stepUnit] : "→"}</span></button>;
   const stepWarning = stepUnit === "gc" ? <span className="step-unit-warning">explicit GC action</span> : null;
   const nextConceptButton = workspaceMode === "guided" ? <button onClick={() => selectConcept(activeConcept + 1)} disabled={activeConcept >= concepts.length - 1} title="Move through the C implementation concepts for this instruction">Next concept →</button> : null;
-  const runButton = <button onClick={() => setRunning(!running)} disabled={!engineReady || Boolean(compileDiagnostic) || Boolean(sharedLinkPreview)} className="primary-button">{running ? "Pause" : "Run"}</button>;
+  const runButton = <button onClick={commands.run.run} disabled={commands.run.disabled} className="primary-button">{running ? "Pause" : machineStatus === "Paused" ? "Resume" : "Run"}</button>;
   const speedControl = <label className="speed-control">
     <span className="speed-label">Speed {speed} Hz</span>
     <select aria-label="Execution speed" title={`${speed} Hz`} value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
@@ -3466,8 +3981,34 @@ function App() {
   };
 
   return (
-    <main className={`app-shell${workspaceMode === "machine" ? " machine-shell" : ""}`}
-      data-machine-theme={workspaceMode === "machine" ? machineTheme : undefined}>
+    <main className="app-shell machine-shell" data-machine-theme={machineTheme}
+      onScrollCapture={(event) => {
+        const element = event.target;
+        if (!(element instanceof HTMLElement)) return;
+        const entry = inspectionHistoryRef.current[inspectionHistoryIndexRef.current];
+        const selector = scrollSelectors.find((item) => element.matches(item));
+        if (selector && element.getClientRects().length) {
+          const position: [number, number] = [element.scrollLeft, element.scrollTop];
+          paneScrollRef.current.set(paneScrollKey(selector), position);
+          if (entry) entry.scroll[selector] = position;
+        }
+      }}
+      onKeyDownCapture={(event) => {
+        if (event.key === "Escape" && maxInspector && !machineMenu && !document.querySelector("dialog[open],[role=dialog]")) {
+          event.preventDefault(); setMaxInspector(false);
+        }
+      }}>
+      <input type="file" hidden accept=".json" ref={importFile} onChange={(event) => {
+        const file = event.target.files?.[0];
+        if (file) void importLocalWorkspace(file);
+        event.target.value = "";
+      }} />
+      <InstructionTools dialog={toolsDialog} row={decodedRows.find((row) => row.pc === activePc)} columns={columns}
+        update={setColumns} points={points} toggle={() => togglePc(activePc)} select={selectPc}
+        removeAll={() => {
+          if (!window.confirm("Remove all source and instruction breakpoints?")) return;
+          setSourceBreakpoints([]); setMachineBreakpoints([]); setBreakpoints([]); setDisabledPoints([]);
+        }} />
       <header className="toolbar">
         <div className="brand"><span className="brand-mark">L</span><strong>Lua 5.5.1</strong><span className="version">VM</span>
           {import.meta.env.VITE_LAB_STAGE === "preview" && <span className="release-stage-badge" title="Release qualification and owner acceptance are still in progress">PREVIEW</span>}
@@ -3527,19 +4068,40 @@ function App() {
            <CommandPalette triggerLabel={phoneViewport ? "More" : "Commands"} commands={[
             { label: "Machine", description: "Edit Lua, step and replay execution", run: () => switchView("machine") },
             { label: "Explore", description: "Browse all investigation tools", run: () => switchView("explore") },
-            ...exploreViews.map((view) => ({ label: view.label, description: view.description, run: () => switchView(view.mode) })),
-             { label: "Learn", description: "Map of Lua and guided chapters", run: () => switchView("guide") },
-             ...(phoneViewport ? [
+             ...exploreViews.map((view) => ({ label: view.label, description: view.description, run: () => switchView(view.mode) })),
+              { label: "Learn", description: "Map of Lua and guided chapters", run: () => switchView("guide") },
+              ...Object.entries(commands).filter(([, command]) => !command.disabled).map(([id, command]) =>
+                ({ ...command, id, description: `Execution · ${command.keys.join(" / ") || command.label}` })),
+              { label: "Reset layout", description: "Restore Machine and workbench pane defaults without clearing investigation data", run: () => {
+                setLayoutPreset("default");
+                setColWeights([1, 1.28, 1.17]);
+                setRowWeights([1, 1]);
+                setHistoryHeight(178);
+                setMaxInspector(false);
+                setConsoleOpen(true);
+                setColumns(defaultColumns);
+                setHistoryOpen(!phoneViewport);
+                setMachineLayoutResetVersion((version) => version + 1);
+              } },
+              { label: "Inspection back", description: "Return to the previous inspection context without changing execution", run: () => moveInspectionHistory(-1) },
+              { label: "Inspection forward", description: "Advance to the next inspection context without changing execution", run: () => moveInspectionHistory(1) },
+              { label: "Return live", description: "Restore live execution, thread, frame and object context", run: returnLive },
+              { label: "Instruction tools", description: "Breakpoints · columns · copy decoded instruction · follow branch", run: () => toolsDialog.current?.showModal() },
+              { label: "Export workspace", description: "Data · save JSON", run: exportLocalWorkspace },
+              { label: "Import workspace", description: "Data · preview JSON", run: () => importFile.current?.click() },
+              { label: "Clear local workspace", description: "Data · confirm removal", run: clearLocalWorkspace },
+              { label: "Show watches", description: "Watches · inspect bindings", run: () => { switchView("machine"); setHistoryOpen(true); setInspectorTab("watches"); } },
                { label: "Share", description: "Copy a link with source, chapter, and VM step", run: () => void shareWorkbench() },
-               ...(workspaceMode === "machine" ? [{
-                 label: machineTheme === "dark" ? "Switch to light theme" : "Switch to dark theme",
-                 description: "Change the Machine appearance",
-                 run: toggleTheme,
-               }] : []),
-             ] : []),
+                {
+                  label: machineTheme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+                  description: "Change the application appearance",
+                  run: toggleTheme,
+                },
            ]} />
-          {!phoneViewport && workspaceMode === "machine" && <button type="button" aria-pressed={machineTheme === "light"} onClick={toggleTheme}>Light theme</button>}
-          {!phoneViewport && <button onClick={() => void shareWorkbench()} title="Copy a share link with source, chapter, and VM step">Share</button>}
+           {!phoneViewport && <button type="button" aria-pressed={machineTheme === "light"} onClick={toggleTheme}>Light theme</button>}
+           {!phoneViewport && <button type="button" aria-label="Inspection back" title="Previous inspection context" data-history-version={inspectionHistoryVersion} disabled={inspectionHistoryIndexRef.current <= 0} onClick={() => moveInspectionHistory(-1)}>← Inspect</button>}
+           {!phoneViewport && <button type="button" aria-label="Inspection forward" title="Next inspection context" disabled={inspectionHistoryIndexRef.current >= inspectionHistoryRef.current.length - 1} onClick={() => moveInspectionHistory(1)}>Inspect →</button>}
+           {!phoneViewport && <button onClick={() => void shareWorkbench()} title="Copy a share link with source, chapter, and VM step">Share</button>}
         </div>
       </header>
 
@@ -3578,11 +4140,15 @@ function App() {
           areaHeaderActions={{ operation: moreMenuButton("operation"), objects: moreMenuButton("object") }}
           narrowTab={narrowWorkspaceTab}
           onNarrowTabChange={setNarrowWorkspaceTab}
-          banner={<><div className="machine-v2-position-strip" role="status">
+          maximized={maximizedMachineArea}
+          onMaximize={setMaximizedMachineArea}
+          resetVersion={machineLayoutResetVersion}
+          banner={<><div className="machine-v2-position-strip" role={running ? undefined : "status"}>
             <strong className="machine-status" data-status={machineStatus}>{machineStatus}</strong>
             <span>{liveProto?.name || "main chunk"}</span>
             {snapshot?.event.valid && <><span data-live-line={snapshot.event.line}>line {snapshot.event.line}</span><span>PC {snapshot.event.pc}</span></>}
             {executionThread && <span className="machine-live-thread">{executionThread.isMain ? "thread main" : `thread @0x${executionThread.address.toString(16)}`}</span>}
+            <span>Next {snapshot?.event.valid ? opcodeData[snapshot.event.word & 127]?.name ?? "—" : "—"} · last {transition?.opcode ?? "—"} · hook {microTarget} · 100 VM instructions/update</span>
             {inspectionAwayFromExecution && <>
               <span className="machine-v2-inspection-flag">{viewingOtherProto ? `Inspecting prototype ${activeProto?.name || "?"} · live ${liveProto?.name || "main chunk"} PC ${livePc}` : `Inspecting PC ${activePc} · live PC ${livePc}`}</span>
               <button type="button" className="machine-v2-button" onClick={returnToExecution}>Return to execution</button>
@@ -3599,10 +4165,13 @@ function App() {
             protos={allProtos}
             threads={threads}
             inspectedThread={inspectedThread}
+            selectedFrame={frame}
+            onFrame={(target) => { setFrame(target); setSelectedRegister(undefined); }}
             onSelectThread={(address) => {
               const thread = threads.find((item) => item.address === address);
-              if (!thread || thread.isActive) setInspectedThread(undefined);
-              else workerRef.current?.postMessage({ type: "INSPECT_THREAD", address });
+              setFrame(undefined);
+              setSelectedRegister(undefined);
+              inspectThread(thread && !thread.isActive ? address : undefined);
             }}
             onInspectValue={inspectedThread ? undefined : inspectSlot}
             onInspectUpvalue={inspectedThread ? undefined : (address) => selectObjectTarget({ address })}
@@ -3618,10 +4187,52 @@ function App() {
           objectMemory={machineObject}
           bottom={<>
             {timeline}
-            <button type="button" className="machine-history-toggle" aria-expanded={historyOpen} aria-controls="machine-history" onClick={() => setHistoryOpen((open) => !open)}>
+            <div className="inspector-controls">
+            <button type="button" className="machine-history-toggle" aria-expanded={historyOpen} aria-controls="machine-history" onClick={() => { setMaxInspector(false); setHistoryOpen((open) => !open); }}>
               {historyOpen ? "Hide history and inspectors" : "Show history and inspectors"}
+              {unread > 0 && ` · ${unread} unread`}
             </button>
-            <div id="machine-history" hidden={!historyOpen}>{machineBottom}</div>
+            {historyOpen && <button aria-pressed={maxInspector} onClick={() => setMaxInspector(!maxInspector)}>
+              {maxInspector ? "Restore inspectors" : "Maximize inspectors"}
+            </button>}
+            </div>
+            {historyOpen && !maxInspector && <div
+              className="machine-inspector-resizer"
+              onDoubleClick={() => setHistoryHeight(178)}
+              role="separator"
+              aria-label="Resize history and inspector area"
+              aria-orientation="horizontal"
+              aria-valuemin={120}
+              aria-valuemax={520}
+              aria-valuenow={historyHeight}
+              aria-valuetext={`${historyHeight} pixels`}
+              tabIndex={0}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === "Home") {
+                  event.preventDefault();
+                  setHistoryHeight(178);
+                } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                  event.preventDefault();
+                  const delta = event.key === "ArrowUp" ? 1 : -1;
+                  setHistoryHeight((height) => Math.max(120, Math.min(520, height + delta * (event.shiftKey ? 2 : 16))));
+                }
+              }}
+              onPointerDown={(event) => {
+                if (event.button !== 0 || !event.isPrimary) return;
+                event.currentTarget.focus();
+                event.currentTarget.setPointerCapture(event.pointerId);
+                historyResizeRef.current = { pointerId: event.pointerId, startY: event.clientY, height: historyHeight };
+              }}
+              onPointerMove={(event) => {
+                const drag = historyResizeRef.current;
+                if (!drag || drag.pointerId !== event.pointerId || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+                setHistoryHeight(Math.round(Math.max(120, Math.min(520, drag.height + drag.startY - event.clientY))));
+              }}
+              onPointerUp={() => { historyResizeRef.current = undefined; }}
+              onPointerCancel={() => { historyResizeRef.current = undefined; }}
+              title="Drag to resize; use arrow keys for precise adjustment; Enter restores default"
+            />}
+            <div id="machine-history" data-maximized={maxInspector} hidden={!historyOpen} style={{ "--machine-inspector-height": `${historyHeight}px` } as CSSProperties}>{machineBottom}</div>
           </>}
         />
       ) : workspaceMode === "explore" ? <ExplorePane
@@ -3663,7 +4274,7 @@ function App() {
               errorLine={compileErrorLine}
               compileDiagnostic={compileDiagnostic}
               onHoverLine={setHoveredSourceLine}
-              onRunShortcut={() => setRunning((value) => !value)}
+              onRunShortcut={commands.run.run}
               lines={consoleLines}
               consoleOpen={consoleOpen}
               onToggleConsole={() => setConsoleOpen((value) => !value)}
@@ -3722,8 +4333,10 @@ function App() {
               onClosePreview={() => { setSymbolPreview(undefined); setMacroTrail([]); }}
               macroTrail={macroTrail}
               onExpandNestedMacro={expandNestedMacro}
-              onBack={goBackInSource}
+              onBack={() => moveInSource(-1)}
               canGoBack={sourceHistory.length > 0}
+              onForward={() => moveInSource(1)}
+              canGoForward={sourceForward.length > 0}
               activeSymbol={symbolPreview?.name}
               annotations={sourceAnnotations}
               expandedAnnotations={expandedAnnotations}
@@ -3822,10 +4435,10 @@ function App() {
           gridTemplateAreas: '"editor v1a disasm v2 stack" "h h h h h" "ram v1b source source source"',
         }}
       >
-        <div className="grid-splitter vertical" style={{ gridArea: "v1a" }} role="separator" aria-orientation="vertical" onPointerDown={(event) => startResize(event, "col1")} />
-        <div className="grid-splitter vertical" style={{ gridArea: "v1b" }} role="separator" aria-orientation="vertical" onPointerDown={(event) => startResize(event, "col1")} />
-        <div className="grid-splitter vertical" style={{ gridArea: "v2" }} role="separator" aria-orientation="vertical" onPointerDown={(event) => startResize(event, "col2")} />
-        <div className="grid-splitter horizontal" style={{ gridArea: "h" }} role="separator" aria-orientation="horizontal" onPointerDown={(event) => startResize(event, "row1")} />
+        {splitter("col1", "v1a")}
+        {splitter("col1", "v1b")}
+        {splitter("col2", "v2")}
+        {splitter("row1", "h")}
         <section className="pane editor-pane">
           <div className="pane-tabs editor-view-tabs" role="tablist" aria-label="Editor and compiler views">
             <button role="tab" aria-selected={editorPaneTab === "editor"} className={editorPaneTab === "editor" ? "selected-tab" : ""} onClick={() => setEditorPaneTab("editor")}>Editor</button>
@@ -3843,7 +4456,7 @@ function App() {
             errorLine={compileErrorLine}
             compileDiagnostic={compileDiagnostic}
             onHoverLine={setHoveredSourceLine}
-            onRunShortcut={() => setRunning((value) => !value)}
+            onRunShortcut={commands.run.run}
             lines={consoleLines}
             consoleOpen={consoleOpen}
             onToggleConsole={() => setConsoleOpen((value) => !value)}
@@ -4054,7 +4667,7 @@ function App() {
           {stackTab === "stack" && <>
             {inspectedThread && <div className="stack-view-bar">
               <span>Viewing coroutine @0x{inspectedThread.address.toString(16).padStart(8, "0")}</span>
-              <button onClick={() => setInspectedThread(undefined)}>Return to active thread</button>
+              <button onClick={() => inspectThread()}>Return to active thread</button>
             </div>}
             {viewSnapshot && <div className="stack-view-bar stack-window-bar">
               <span>
@@ -4261,6 +4874,7 @@ function App() {
             memorySize={memorySize}
             focusAddress={hexSelectedAddress ?? memoryTarget?.address ?? 0}
             selectedAddress={hexSelectedAddress}
+            {...memoryNavigation}
             onSelectAddress={setHexSelectedAddress}
             scrollPositionRef={hexScrollPositionRef}
             pagesVersion={memoryPagesVersion}
@@ -4365,8 +4979,10 @@ function App() {
           onClosePreview={() => { setSymbolPreview(undefined); setMacroTrail([]); }}
           macroTrail={macroTrail}
           onExpandNestedMacro={expandNestedMacro}
-          onBack={goBackInSource}
+          onBack={() => moveInSource(-1)}
           canGoBack={sourceHistory.length > 0}
+          onForward={() => moveInSource(1)}
+          canGoForward={sourceForward.length > 0}
           activeSymbol={symbolPreview?.name}
           annotations={sourceAnnotations}
           expandedAnnotations={expandedAnnotations}
@@ -4434,7 +5050,11 @@ function App() {
       </div>}
 
       {machineMenu && <div role="menu" className="machine-menu"
-        style={{ left: Math.min(machineMenu.x, innerWidth - 170), top: Math.min(machineMenu.y, innerHeight - 90) }}
+        ref={(menu) => {
+          if (!menu) return;
+          menu.style.left = `${Math.max(0, Math.min(machineMenu.x, innerWidth - menu.offsetWidth))}px`;
+          menu.style.top = `${Math.max(0, Math.min(machineMenu.y, innerHeight - menu.offsetHeight))}px`;
+        }}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node)) closeMachineMenu(false);
         }}
@@ -4450,18 +5070,23 @@ function App() {
           }
         }}>
         {([
-          ["View implementation", machineMenu.area === "operation" ? openTransitionImplementation : openObjectImplementation],
-          ...(machineMenu.area === "operation"
-            ? [["Return to execution", returnToExecution]]
-            : [["Inspect object", inspectObject], ["Return to execution", returnToObjectExecution]]),
-        ] as Array<[string, () => void]>).map(([label, run], index) => <button key={label} type="button" role="menuitem" autoFocus={index === 0} onClick={() => {
+          ...(machineMenu.area === "workspace"
+            ? [...[commands.forward, commands.back].map((cmd) => [cmd.label, cmd.run, cmd.disabled]), ["Return live", returnLive]]
+            : [["View implementation", machineMenu.area === "operation" ? openTransitionImplementation : openObjectImplementation]]),
+          ...(machineMenu.area === "workspace"
+            ? []
+            : machineMenu.area === "operation"
+              ? [["Return to execution", returnToExecution]]
+              : [["Inspect object", inspectObject], ["Return to execution", returnToObjectExecution]]),
+        ] as Array<[string, () => void, boolean?]>).map(([label, run, disabled], index) => <button key={label} type="button" role="menuitem" aria-disabled={disabled} autoFocus={index === 0} onClick={() => {
+          if (disabled) return;
           closeMachineMenu(true);
           run();
         }}>{label}</button>)}
       </div>}
 
       <footer className="status-bar">
-        <span className={`status-dot ${engineReady ? "status-ready" : ""}`} /> {message}
+        <span className={`status-dot ${engineReady ? "status-ready" : ""}`} /> <span aria-live={running ? "off" : "polite"}>{message}</span>
         <span className="status-right">{engineReady ? `${activeProto?.instructions.length ?? 0} instructions · ${blocks.length} live blocks` : "No VM"} · source bundle {Object.keys(sources).length} files</span>
       </footer>
       {phoneTransport && <nav className="phone-transport" aria-label="Execution controls">

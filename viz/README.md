@@ -100,3 +100,16 @@ Comparing non-Lua allocator metadata and exhaustive source-hook coverage remain 
 - Coverage reviews are an agent-authored technical review with source-hash locks and passage rationales, not an independent human sign-off. They can be re-audited by changing `reviews.mjs`, re-reading the affected ranges and then running `npm run review:locks`.
 - The offline service worker requires a secure context (localhost or HTTPS) and one online visit to install; first-ever load cannot occur offline.
 - The Playwright runner (`scripts/run-browser-tests.mjs`) wraps Chrome tests with macOS `caffeinate` and uses installed Google Chrome. On a laptop, closing the lid or letting the machine suspend can pause the wall clock; a suspended run should be restarted rather than treated as a code failure.
+
+## Debugger shortcuts (v1.1)
+
+Use Ctrl/Cmd+K for commands. F10 or S steps the selected unit; Shift+S reverses it.
+Shift+F10 now opens the context menu. L steps a Lua line, F11 or M advances a
+runtime hook, B reverses a hook, Shift+B reverses a VM instruction, and G requests GC.
+Space toggles execution outside controls. In the editor use Ctrl/Cmd+Enter to run
+or pause, F9 to toggle a breakpoint, Ctrl/Cmd+F to search, Tab/Shift+Tab to indent
+or outdent, F4 to reveal the line’s bytecode, and Escape then Tab to leave.
+In bytecode, use arrows, Home/End and F9.
+Use Tools for columns, breakpoints and instruction copying. In raw memory, Shift
+extends selection and Ctrl/Cmd+C copies bytes. Timeline coordinates accept signed
+offsets; selecting a prototype-local PC leaves execution unchanged.

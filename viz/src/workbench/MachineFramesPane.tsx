@@ -31,6 +31,8 @@ export function MachineFramesPane({
   threads,
   inspectedThread,
   onSelectThread,
+  selectedFrame,
+  onFrame,
   defaultShowPhysical = false,
   closureCaptures = [],
   transitions = [],
@@ -49,6 +51,8 @@ export function MachineFramesPane({
   threads?: LuaThreadInfo[];
   inspectedThread?: { address: number; snapshot: LuaSnapshot };
   onSelectThread?: (address?: number) => void;
+  selectedFrame?: LuaCallInfo;
+  onFrame?: (frame?: LuaCallInfo) => void;
   defaultShowPhysical?: boolean;
   /** Explicit closure→UpVal evidence; absent evidence is never inferred from stack slots. */
   closureCaptures?: Array<{ closureAddress: number; upvalueAddresses: number[] }>;
@@ -60,14 +64,33 @@ export function MachineFramesPane({
   const shown = inspectedThread?.snapshot ?? snapshot;
   const frames = useMemo(() => [...(shown?.callInfos ?? [])].reverse(), [shown?.callInfos]);
   const current = frames.find((frame) => frame.current) ?? frames[0];
-  const [selectedAddress, setSelectedAddress] = useState<number>();
-  const [showPhysical, setShowPhysical] = useState(defaultShowPhysical);
+  const [localFrame, setLocalFrame] = useState<LuaCallInfo>();
+  const frameTarget = onFrame ? selectedFrame : localFrame;
+  const selectFrame = onFrame ?? setLocalFrame;
+  const matchingFrame = frames.find((frame) => frame.address === frameTarget?.address &&
+    frame.baseSlot === frameTarget.baseSlot && frame.proto === frameTarget.proto &&
+    (!frameTarget.activation || frameTarget.activation === frame.activation));
+  const [frameSelectionUnavailable, setFrameSelectionUnavailable] = useState(false);
+  const [showPhysical, setShowPhysical] = useState(() => {
+    try {
+      const stored = window.localStorage.getItem("lua-lab-physical-registers");
+      return stored === null ? defaultShowPhysical : stored === "true";
+    } catch {
+      return defaultShowPhysical;
+    }
+  });
 
   useEffect(() => {
-    setSelectedAddress(undefined);
-  }, [shown?.step, shown?.status, inspectedThread?.address]);
+    if (frameTarget && !matchingFrame && shown) {
+      setFrameSelectionUnavailable(true);
+      selectFrame(undefined);
+    }
+  }, [frameTarget, matchingFrame, shown]);
+  useEffect(() => {
+    try { window.localStorage.setItem("lua-lab-physical-registers", String(showPhysical)); } catch { /* Optional preference. */ }
+  }, [showPhysical]);
 
-  const selected = frames.find((frame) => frame.address === selectedAddress) ?? current;
+  const selected = matchingFrame ?? current;
   const registers = shown && selected
     ? shown.stack.filter((slot) => slot.slot >= selected.baseSlot && slot.slot < selected.topSlot)
     : [];
@@ -94,6 +117,9 @@ export function MachineFramesPane({
       {inspecting && <span role="status">inspection only · live execution unchanged</span>}
       {inspecting && <button type="button" className="machine-v2-button" onClick={() => onSelectThread?.()}>Return to active thread</button>}
     </div>}
+    {frameSelectionUnavailable
+      ? <p className="machine-v2-history-status" role="status">The selected frame activation is no longer available.</p>
+      : null}
     <div className="machine-v2-frames-body">
       <div className="machine-v2-frame-list" role="list" aria-label="Call frames">
         {!frames.length && <p className="machine-v2-empty">No frames yet. Run or step the program to enter the machine.</p>}
@@ -107,11 +133,12 @@ export function MachineFramesPane({
             role="listitem"
             aria-current={isSelected ? "true" : undefined}
             className={`machine-v2-frame ${liveFrame ? "machine-v2-frame-live" : ""} ${isSelected ? "machine-v2-frame-selected" : ""}`}
-            onClick={() => setSelectedAddress(frame.address)}
+            onClick={() => { setFrameSelectionUnavailable(false); selectFrame(frame); }}
             title={`CallInfo ${formatAddress(frame.address)} · base slot ${frame.baseSlot}`}
           >
             <span className="machine-v2-frame-marker" aria-hidden="true">{liveFrame ? "▸" : " "}</span>
             <span className="machine-v2-frame-name">{frameName(frame, byAddress)}</span>
+            {frame.activation && <small title={`Activation ${frame.activation}`}>{frame.activation}</small>}
             <span className="machine-v2-frame-pc">{frame.isLua ? `PC ${frame.pc}` : "native"}{luaLine ? ` · line ${luaLine}` : ""}</span>
             {liveFrame && <span className="machine-v2-frame-tag">live</span>}
           </button>;
@@ -153,7 +180,7 @@ export function MachineFramesPane({
                 ? () => onInspectAddress(pointerAddress)
                 : undefined;
             const slotTitle = addressButtonTitle(slot.address, `stack slot ${slot.slot}`);
-            const selectedLive = !inspecting && current?.address === selected.address && selectedRegister === index;
+            const selectedLive = !inspecting && selectedRegister === index;
             const objectHighlighted = pointerAddress !== undefined && pointerAddress === highlightedObjectAddress;
             const operand = capturedOperands.has(index);
             const write = observedWrites.has(index);
@@ -184,7 +211,7 @@ export function MachineFramesPane({
                   aria-label={`Pin ${local ? `local ${local}` : `register R${index}`} from frame ${formatAddress(selected.address)}`}
                   onClick={(event) => {
                     event.stopPropagation();
-                    const scope = { frameAddress: selected.address, activation: frameName(selected, byAddress), proto: selected.proto };
+                    const scope = { frameAddress: selected.address, activation: selected.activation ?? frameName(selected, byAddress), proto: selected.proto };
                     const request: PinWatchRequest = local
                       ? { kind: "local", local, ...scope }
                       : { kind: "register", register: index, ...scope };

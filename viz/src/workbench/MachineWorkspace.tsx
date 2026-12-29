@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import "../machine.css";
 
 export type WorkspaceAreaKey = "editor" | "instructions" | "calls" | "operation" | "objects";
@@ -62,6 +62,9 @@ export type MachineWorkspaceProps = {
   narrowTab?: WorkspaceAreaKey;
   defaultNarrowTab?: WorkspaceAreaKey;
   onNarrowTabChange?: (tab: WorkspaceAreaKey) => void;
+  maximized?: WorkspaceAreaKey;
+  onMaximize?: (area?: WorkspaceAreaKey) => void;
+  resetVersion?: number;
   className?: string;
   ariaLabel?: string;
 };
@@ -79,6 +82,9 @@ export function MachineWorkspace({
   narrowTab,
   defaultNarrowTab = "editor",
   onNarrowTabChange,
+  maximized,
+  onMaximize,
+  resetVersion = 0,
   className,
   ariaLabel = "Machine workspace",
 }: MachineWorkspaceProps) {
@@ -92,8 +98,20 @@ export function MachineWorkspace({
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const gridRef = useRef<HTMLDivElement>(null);
   const [splits, setSplits] = useState(loadSplits);
+  const [internalMaximized, setInternalMaximized] = useState<WorkspaceAreaKey>();
+  const maximizedArea = onMaximize ? maximized : internalMaximized;
+  const setMaximizedArea = onMaximize ?? setInternalMaximized;
   const liveSplits = useRef(splits);
   const drag = useRef<{ pointerId: number; from: number; size: number; start: number }>();
+  const lastReset = useRef(resetVersion);
+  useEffect(() => {
+    if (resetVersion === lastReset.current) return;
+    lastReset.current = resetVersion;
+    liveSplits.current = [...DEFAULT_SPLITS];
+    setSplits([...DEFAULT_SPLITS]);
+    setMaximizedArea(undefined);
+    try { window.localStorage.setItem(SPLIT_STORAGE, JSON.stringify(DEFAULT_SPLITS)); } catch { /* Optional preference. */ }
+  }, [resetVersion]);
   const contents: Record<WorkspaceAreaKey, ReactNode> = {
     editor,
     instructions: typeof instructions === "function" ? instructions() : instructions,
@@ -128,6 +146,8 @@ export function MachineWorkspace({
     setSplits(next);
   };
   const [first, second, row] = splits;
+  const toggleMaximize = (key: WorkspaceAreaKey) =>
+    setMaximizedArea(maximizedArea === key ? undefined : key);
   const gridStyle = {
     "--machine-source-width": `${first}%`,
     "--machine-state-boundary": `${second}%`,
@@ -135,7 +155,13 @@ export function MachineWorkspace({
     "--machine-top-height": `${row}%`,
   } as CSSProperties;
 
-  return <div className={`machine-v2-machine ${className ?? ""}`} aria-label={ariaLabel}>
+  return <div className={`machine-v2-machine ${maximizedArea ? "machine-v2-maximized" : ""} ${className ?? ""}`} aria-label={ariaLabel}
+    onKeyDown={(event) => {
+      if (!event.defaultPrevented && event.key === "Escape" && maximizedArea) {
+        event.preventDefault();
+        setMaximizedArea(undefined);
+      }
+    }}>
     {banner ? <div className="machine-v2-banner">{banner}</div> : null}
     <div className="machine-v2-narrow-tabs" role="tablist" aria-label="Workspace panes">
       {WORKSPACE_AREAS.map((area) => {
@@ -167,15 +193,21 @@ export function MachineWorkspace({
         return <section
           key={area.key}
           id={`machine-v2-area-${baseId}-${area.key}`}
-          className={`machine-v2-area machine-v2-area-${area.key} ${active ? "machine-v2-area-active" : ""}`}
+          className={`machine-v2-area machine-v2-area-${area.key} ${active ? "machine-v2-area-active" : ""} ${maximizedArea === area.key ? "machine-v2-area-maximized" : ""} ${maximizedArea && maximizedArea !== area.key ? "machine-v2-area-suppressed" : ""}`}
           aria-label={area.title}
           tabIndex={-1}
           data-machine-area={area.key}
           data-narrow-active={active ? "true" : "false"}
         >
-          {showAreaHeaders && <header className="machine-v2-area-head">
+          {showAreaHeaders && <header className="machine-v2-area-head" onDoubleClick={() => toggleMaximize(area.key)}>
             <h2>{area.title}</h2>
             <span className="machine-v2-area-hint">{area.hint}</span>
+            <button type="button" className="machine-v2-maximize-button"
+              aria-label={`${maximizedArea === area.key ? "Restore" : "Maximize"} ${area.title}`}
+              aria-pressed={maximizedArea === area.key}
+              onClick={() => toggleMaximize(area.key)}>
+              {maximizedArea === area.key ? "Restore" : "Maximize"}
+            </button>
             {areaHeaderActions?.[area.key] ? <div className="machine-v2-area-actions">{areaHeaderActions[area.key]}</div> : null}
           </header>}
           <div className="machine-v2-area-body">

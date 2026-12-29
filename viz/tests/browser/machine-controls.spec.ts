@@ -135,12 +135,14 @@ for (const viewport of VIEWPORTS) {
       await expect(menu).toHaveCount(0);
       await expect(opArea).toBeFocused();
 
+      const stepBeforeContextMenu = await stepNumber(page);
       await page.keyboard.press("Shift+F10");
       await expect(menu).toBeVisible();
       await expect(viewItem).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(menu).toHaveCount(0);
       await expect(opArea).toBeFocused();
+      await expect.poll(() => stepNumber(page)).toBe(stepBeforeContextMenu);
 
       await page.keyboard.press("ContextMenu");
       await expect(viewItem).toBeFocused();
@@ -237,6 +239,117 @@ for (const viewport of VIEWPORTS) {
     });
   });
 }
+
+test("keyboard stepping follows the selected unit and timeline accepts direct relative navigation", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await waitForCompiledMachine(page);
+  await enterProgram(page, DEMO);
+  const unit = page.getByLabel("Step unit");
+  await unit.selectOption("line");
+  await page.locator(".machine-v2-position-strip").click();
+
+  for (let index = 0; index < 3; index += 1) {
+    const before = await stepNumber(page);
+    await page.keyboard.press("F10");
+    await expect.poll(() => stepNumber(page), { timeout: 10_000 }).toBeGreaterThan(before);
+  }
+  const beforeReverse = await stepNumber(page);
+  await page.keyboard.press("Shift+S");
+  await expect.poll(() => stepNumber(page), { timeout: 10_000 }).toBeLessThan(beforeReverse);
+
+  const directPosition = page.getByLabel("Go to VM step");
+  await directPosition.fill("5");
+  await directPosition.press("Enter");
+  await expect.poll(() => stepNumber(page), { timeout: 10_000 }).toBe(5);
+  await directPosition.fill("+1");
+  await directPosition.press("Enter");
+  await expect.poll(() => stepNumber(page), { timeout: 10_000 }).toBe(6);
+});
+
+test("timeline replay exposes checkpoint progress and can be cancelled", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await waitForCompiledMachine(page);
+  await enterProgram(page, "while true do local x = 1 end");
+  const target = page.getByLabel("Go to VM step");
+  await target.fill("100000");
+  await target.press("Enter");
+  const cancel = page.getByRole("button", { name: "Cancel replay to 100000" });
+  await expect(cancel).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("status").filter({ hasText: /Replaying to step 100000/ }).first()).toBeVisible();
+  await cancel.click();
+  await expect(page.getByRole("status").filter({ hasText: /Replay cancelled at step/ }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel replay to 100000" })).toHaveCount(0);
+});
+
+test("inspection Back and Forward restore selections without moving execution", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await waitForCompiledMachine(page);
+  await enterProgram(page, DEMO);
+  await stepForward(page, 4);
+  await showPane(page, "instructions");
+  await page.locator('.disassembly-row[data-pc="1"] .disassembly-select').click();
+  await expect(page.locator(".machine-v2-banner")).toContainText("Inspecting PC 1");
+  const back = page.getByRole("button", { name: "Inspection back" });
+  const forward = page.getByRole("button", { name: "Inspection forward" });
+  await expect(back).toBeEnabled();
+  const liveStep = await stepNumber(page);
+  await back.click();
+  await expect(page.locator(".timeline-current")).toHaveText(`Step ${String(liveStep).padStart(5, "0")}`);
+  await expect(forward).toBeEnabled();
+  await forward.click();
+  await expect(page.locator(".machine-v2-banner")).toContainText("Inspecting PC 1");
+  await expect(page.locator(".timeline-current")).toHaveText(`Step ${String(liveStep).padStart(5, "0")}`);
+});
+
+test("maximizing a Machine pane preserves controls and restores the workspace", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await waitForCompiledMachine(page);
+  await enterProgram(page, DEMO);
+  await stepForward(page, 2);
+  const before = await stepNumber(page);
+  const instructions = page.locator('[data-machine-area="instructions"]');
+  const maximize = page.getByRole("button", { name: "Maximize Instructions" });
+  await maximize.click();
+  await expect(instructions).toHaveClass(/machine-v2-area-maximized/);
+  await expect(page.getByRole("button", { name: "Step forward" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(instructions).not.toHaveClass(/machine-v2-area-maximized/);
+  await expect.poll(() => stepNumber(page)).toBe(before);
+});
+
+test("change navigation stays inside the active filter", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await waitForCompiledMachine(page);
+  await enterProgram(page, `local total = 0
+for i = 1, 4 do
+  total = total + i
+end
+return total`);
+  await stepForward(page, 7);
+  const changesTab = page.getByRole("tab", { name: /Changes/ });
+  await changesTab.click();
+  const filter = page.getByRole("searchbox", { name: "Filter changes" });
+  await filter.fill("kind:register");
+  const panel = page.locator('[role="tabpanel"]').filter({ has: filter });
+  const rows = panel.locator(".machine-v2-change-row");
+  await expect(rows.first()).toBeVisible();
+  const count = await rows.count();
+  expect(count).toBeGreaterThan(0);
+  const next = panel.getByRole("button", { name: "Next →" });
+  if (count > 1) {
+    await rows.first().click();
+    await next.click();
+    await expect(panel.locator(".machine-v2-nav-position")).toHaveText(`2 / ${count}`);
+    await panel.getByRole("button", { name: "← Previous" }).click();
+    await expect(panel.locator(".machine-v2-nav-position")).toHaveText(`1 / ${count}`);
+  }
+  await expect(panel.locator(".machine-v2-filter-count")).toHaveText(new RegExp(`^${count} of \\d+ changes$`));
+});
 
 async function openPhoneOptions(page: Page) {
   const toggle = page.getByRole("button", { name: "Options", exact: true });

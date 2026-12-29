@@ -129,6 +129,8 @@ export function SourcePane({
   onExpandNestedMacro,
   onBack,
   canGoBack = false,
+  onForward,
+  canGoForward = false,
   activeSymbol,
   annotations = [],
   expandedAnnotations = [],
@@ -168,6 +170,8 @@ export function SourcePane({
   onExpandNestedMacro?: (callText: string, name: string) => void;
   onBack?: () => void;
   canGoBack?: boolean;
+  onForward?: () => void;
+  canGoForward?: boolean;
   activeSymbol?: string;
   annotations?: SourceAnnotation[];
   expandedAnnotations?: string[];
@@ -199,6 +203,7 @@ export function SourcePane({
     <section className="pane source-pane">
       <PaneHeader title="C Source" subtitle={followExecution ? "FOLLOW EXECUTION" : "FREE BROWSE"} actions={<div className="source-actions">
         {onBack && <button onClick={onBack} disabled={!canGoBack} title="Back to the previously viewed C definition">← Back</button>}
+        {onForward && <button onClick={onForward} disabled={!canGoForward} title="Forward to the next viewed C definition">Forward →</button>}
         <button className={`follow-toggle ${followExecution ? "selected-tab" : ""}`} aria-pressed={followExecution} onClick={onToggleFollow} title="Automatically switch C source files as execution advances">{followExecution ? "Follow on" : "Follow off"}</button>
         <select aria-label="C source file" value={sourceName} onChange={(event) => onSourceChange(event.target.value)}>{sourceNames.map((name) => <option key={name}>{name}</option>)}</select>
       </div>} />

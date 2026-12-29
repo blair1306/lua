@@ -15,7 +15,7 @@ test("infinite-loop execution yields to Pause and accepts a recovery program", a
 
   await expect(run).toHaveText("Pause");
   await run.click();
-  await expect(run).toHaveText("Run");
+  await expect(run).toHaveText("Resume");
   await page.waitForTimeout(500);
   const pausedAt = await stepNumber();
   await page.waitForTimeout(250);

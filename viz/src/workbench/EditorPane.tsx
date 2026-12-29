@@ -1,5 +1,8 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension, type Range } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, StateField, Transaction, type Extension, type Range } from "@codemirror/state";
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore, isolateHistory } from "@codemirror/commands";
+import { searchKeymap } from "@codemirror/search";
+import { keymap } from "@codemirror/view";
 import {
   Decoration,
   EditorView,
@@ -181,6 +184,7 @@ export function EditorPane({
   breakpoints,
   onToggleBreakpoint,
   onHoverLine,
+  onRevealLine,
   onCodeChange,
   onRunShortcut,
   lines,
@@ -198,6 +202,7 @@ export function EditorPane({
   breakpoints: number[];
   onToggleBreakpoint: (line: number) => void;
   onHoverLine?: (line: number | null) => void;
+  onRevealLine?: (line: number) => void;
   onCodeChange: (value: string) => void;
   onRunShortcut?: () => void;
   lines: LuaConsoleLine[];
@@ -215,6 +220,8 @@ export function EditorPane({
   const onCodeChangeRef = useRef(onCodeChange);
   const onToggleBreakpointRef = useRef(onToggleBreakpoint);
   const onHoverLineRef = useRef(onHoverLine);
+  const revealRef = useRef(onRevealLine);
+  revealRef.current = onRevealLine;
   const onRunShortcutRef = useRef(onRunShortcut);
   const breakpointsRef = useRef(breakpoints);
   onCodeChangeRef.current = onCodeChange;
@@ -237,31 +244,55 @@ export function EditorPane({
     breakpointCompartmentRef.current = breakpointCompartment;
     breakpointGutterRef.current = makeBreakpointGutter;
 
+    const runFromEditor = () => {
+      onRunShortcutRef.current?.();
+      return true;
+    };
     const state = EditorState.create({
       doc: code,
       extensions: [
         lineNumbers(),
         luaHighlighter,
         EditorState.tabSize.of(2),
+        history(),
+        keymap.of([
+          { key: "Ctrl-Enter", run: runFromEditor },
+          { key: "Meta-Enter", run: runFromEditor },
+          ...searchKeymap, ...historyKeymap, {
+          key: "Escape", run(view) {
+            view.setTabFocusMode(2000);
+            return true;
+          },
+        }, {
+          key: "Tab", shift(view) {
+            view.dispatch({ annotations: isolateHistory.of("full") });
+            return indentLess(view);
+          }, run(view) {
+            view.dispatch({ annotations: isolateHistory.of("full") });
+            if (!view.state.selection.main.empty) return indentMore(view);
+            view.dispatch(view.state.replaceSelection("  "));
+            return true;
+          },
+        }, ...defaultKeymap]),
         breakpointCompartment.of(makeBreakpointGutter(breakpointsRef.current)),
         activeLineField,
         inspectionLineField,
         hoveredLineField,
         errorLineField,
         EditorView.domEventHandlers({
+          dblclick(event, view) {
+            const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+            if (pos !== null) revealRef.current?.(view.state.doc.lineAt(pos).number);
+          },
           keydown(event, view) {
-            if (event.key === "Tab") {
+            if (event.key === "F4" && revealRef.current) {
               event.preventDefault();
-              const changes = view.state.changeByRange((range) => ({
-                changes: { from: range.from, to: range.to, insert: "  " },
-                range: EditorSelection.cursor(range.from + 2),
-              }));
-              view.dispatch(changes);
+              revealRef.current(view.state.doc.lineAt(view.state.selection.main.head).number);
               return true;
             }
-            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+            if (event.key === "F9") {
               event.preventDefault();
-              onRunShortcutRef.current?.();
+              onToggleBreakpointRef.current(view.state.doc.lineAt(view.state.selection.main.head).number);
               return true;
             }
             return false;
@@ -331,6 +362,7 @@ export function EditorPane({
     syncingRef.current = true;
     view.dispatch({
       changes: { from: 0, to: current.length, insert: code },
+      annotations: Transaction.addToHistory.of(false),
       effects: [
         setActiveLine.of(activeLine ?? null),
         setInspectionLine.of(inspectionLine ?? null),

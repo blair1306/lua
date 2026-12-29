@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const dist = resolve(import.meta.dirname, "../dist");
+const dist = process.argv[2] ? resolve(process.argv[2]) : resolve(import.meta.dirname, "../dist");
 const base = "/lua/";
 const index = readFileSync(join(dist, "index.html"), "utf8");
 const worker = readFileSync(join(dist, "sw.js"), "utf8");

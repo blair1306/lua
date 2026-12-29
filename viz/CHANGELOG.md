@@ -1,5 +1,14 @@
 # Lua Internals Lab — Release notes
 
+## 1.1.0
+
+- Step and reverse using the selected VM instruction, Lua line, runtime event, or GC unit. Use the timeline to enter absolute positions or signed offsets and monitor or cancel replay.
+- Browse recorded evidence without moving execution. Use inspection Back/Forward to revisit a selection or **Return live** to follow execution again.
+- Resize and temporarily maximize Machine panes, configure bytecode columns, manage source and instruction breakpoints, and navigate or copy raw memory ranges.
+- Use **F10** or **S** to step and **Shift+F10** to open the context menu. The Lua editor adds search, undo/redo, and multiline indentation.
+
+See the [ergonomics specification](specs/interface-ergonomics-v1.1.md) and the [qualification record](RELEASE.md).
+
 ## 1.0.0 release candidate
 
 Proposed first stable release of the browser-based Lua 5.5.1 source-reading and execution workbench. This candidate is not yet published.

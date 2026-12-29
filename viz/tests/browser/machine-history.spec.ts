@@ -62,6 +62,7 @@ for (const viewport of VIEWPORTS) {
       expect(liveStep).toBe(80);
 
       const changesPanel = page.locator(".machine-v2-changes");
+      if (await changesPanel.isHidden()) await page.getByRole("button", { name: /Show history and inspectors/ }).click();
       await changesPanel.locator(".machine-v2-changes-tabs").getByRole("tab", { name: /^Changes/ }).click();
       const changePanel = page.locator(".machine-v2-tabpanel:not([hidden])");
       const changeRows = changePanel.locator(".machine-v2-change-row");

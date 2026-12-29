@@ -230,6 +230,29 @@
   min-width: 0;
 }
 
+.machine-v2-maximized .machine-v2-grid { position: relative; }
+.machine-v2-area-maximized {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.machine-v2-area-suppressed { display: none; }
+.machine-v2-maximize-button {
+  min-height: 22px;
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--m2-line);
+  border-radius: 3px;
+  background: var(--m2-surface);
+  color: var(--m2-ink);
+  font: 10px/16px var(--m2-ui);
+  cursor: pointer;
+}
+.machine-v2-maximize-button:focus-visible { outline: 2px solid var(--m2-focus, #2875ad); outline-offset: 2px; }
+.machine-v2-area-head h2 { cursor: default; }
+
 .machine-v2-area-body {
   flex: 1 1 auto;
   display: flex;

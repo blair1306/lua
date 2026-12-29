@@ -366,6 +366,12 @@ async function testWorkerMicroPosition() {
     assert.equal(state.transition?.kind, "gc");
     assert.ok(state.microPosition >= 0 && state.microPosition <= previousPosition,
       "reverse GC reports the restored hook coordinate");
+
+    await requestState({ type: "LOAD", code: "local a = 1\nreturn a" });
+    state = await requestState({ type: "NEXT_LINE", direction: 1 });
+    assert.ok(state.snapshot.step > 0);
+    state = await requestState({ type: "NEXT_LINE", direction: -1 });
+    assert.equal(state.snapshot.step, 0, "reverse line from the first source boundary returns to the compile baseline");
   } finally {
     await harness.cleanup();
   }
@@ -588,9 +594,10 @@ async function testWorkerRuntime() {
       if (slot?.value === 1) break;
     }
     const localFrame = state.snapshot.callInfos.find((entry) => entry.current && entry.isLua);
+    assert.match(localFrame.activation, /^act\d+$/);
     const localWatch = await harness.request({
       type: "RUN_UNTIL_CHANGED", requestId: 6, maxSteps: 12,
-      watch: { kind: "local", frameAddress: localFrame.address, local: "x" },
+      watch: { kind: "local", frameAddress: localFrame.address, activation: localFrame.activation, local: "x" },
     }, (message) => message.type === "WATCH_RESULT" || message.type === "ENGINE_ERROR");
     assert.equal(localWatch.outcome, "changed");
     assert.equal(localWatch.change?.local, "x");

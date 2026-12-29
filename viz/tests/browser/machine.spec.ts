@@ -68,6 +68,8 @@ async function showPane(page: Page, area: PaneKey) {
 
 async function waitForCompiledMachine(page: Page) {
   await expect(page.locator(".machine-v2-machine")).toBeVisible();
+  const history = page.getByRole("button", { name: /Show history and inspectors/ });
+  if (await history.isVisible()) await history.click();
   await page.waitForFunction(
     () => document.querySelectorAll(".disassembly-row").length > 0,
     undefined,
@@ -686,6 +688,20 @@ for (const viewport of VIEWPORTS) {
       await expect(page.locator(".machine-v2-operation")).toContainText("live");
       await expect(page.locator(".machine-v2-operation")).not.toContainText("selected · inspection");
       await expect(page.locator(".machine-v2-operation")).not.toContainText("Viewing a selected historical transition");
+      await expect(page.locator(".timeline-current")).toHaveText("Step 00004");
+
+      await page.getByRole("tab", { name: /^Changes/ }).click();
+      await firstChange.click();
+      await showPane(page, "operation");
+      await expect(page.locator(".machine-v2-operation")).toContainText("selected · inspection");
+      await page.keyboard.press("Control+k");
+      const palette = page.getByRole("dialog", { name: "Commands" });
+      const search = palette.getByRole("searchbox", { name: "Find a command" });
+      await search.fill("Return live");
+      await search.press("Enter");
+      await expect(palette).toBeHidden();
+      await expect(page.locator(".machine-v2-operation")).not.toContainText("selected · inspection");
+      await expect(page.locator(".machine-v2-operation")).toContainText("live");
       await expect(page.locator(".timeline-current")).toHaveText("Step 00004");
     });
 

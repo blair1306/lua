@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import type { WorkerRequest, WorkerResponse, ResponseMeta, LuaProto, LuaSnapshot, LuaBlock, LuaTrace, AbiLayout, LuaGcSnapshot, LuaTableInspection, LuaStringInspection, LuaSymbolicTrace, LuaGcListPage, LuaValueEntry, LuaThreadInfo, LuaConsoleLine, LuaChange, LuaHistoryEntry, LuaHistoryPage, LuaObjectInspection, LuaObjectRef, LuaObservedValue, LuaTransition, LuaWatch } from "./protocol";
+import type { WorkerRequest, WorkerResponse, ResponseMeta, LuaProto, LuaSnapshot, LuaBlock, LuaTrace, LuaTimelineEvent, AbiLayout, LuaGcSnapshot, LuaTableInspection, LuaStringInspection, LuaSymbolicTrace, LuaGcListPage, LuaValueEntry, LuaThreadInfo, LuaConsoleLine, LuaChange, LuaHistoryEntry, LuaHistoryPage, LuaObjectInspection, LuaObjectRef, LuaObservedValue, LuaTransition, LuaWatch } from "./protocol";
 import { matchesBreakpoint } from "./breakpoints";
 
 type EmscriptenModule = {
@@ -1879,6 +1879,23 @@ function readSnapshotWithTransition(): { snapshot: LuaSnapshot; transition?: Lua
 }
 
 
+function collectTraceDelta(from: number) {
+  const first = decode<{
+    total: number;
+    earliest: number;
+    next: number;
+    more: boolean;
+    traces: LuaTrace[];
+  }>(moduleInstance!._viz_get_trace_since(from));
+  const traces = [...first.traces];
+  let page = first;
+  while (page.more) {
+    page = decode<typeof first>(moduleInstance!._viz_get_trace_since(page.next));
+    traces.push(...page.traces);
+  }
+  return { total: page.total, earliest: first.earliest, traces };
+}
+
 function postState(
   statusOverride?: number,
   bytes?: number[],
@@ -1892,6 +1909,7 @@ function postState(
   transitionOverride?: LuaTransition | LuaTransition["kind"] |
     ((transition: LuaTransition | undefined, traces: LuaTrace[], snapshot: LuaSnapshot) => LuaTransition | undefined),
   compileMs?: number,
+  timelineEvents?: LuaTimelineEvent[],
 ) {
   if (!moduleInstance) return;
   const rawState = readSnapshotWithTransition();
@@ -1903,22 +1921,6 @@ function postState(
     : undefined;
   if (forceTraceReset)
     traceBaseline = 0;
-  const collectTraceDelta = (from: number) => {
-    const first = decode<{
-      total: number;
-      earliest: number;
-      next: number;
-      more: boolean;
-      traces: LuaTrace[];
-    }>(moduleInstance!._viz_get_trace_since(from));
-    const traces = [...first.traces];
-    let page = first;
-    while (page.more) {
-      page = decode<typeof first>(moduleInstance!._viz_get_trace_since(page.next));
-      traces.push(...page.traces);
-    }
-    return { total: page.total, earliest: first.earliest, traces };
-  };
   let traceDelta = collectTraceDelta(traceBaseline);
   let traceReset = forceTraceReset;
   if (traceDelta.total < traceBaseline) {
@@ -1958,6 +1960,9 @@ function postState(
   if (traceReset)
     historyEvents = [];
   appendChangeHistory(transition, snapshot.step);
+  for (const frame of snapshot.callInfos) {
+    if (frame.activation) activationByFrame.set(frame.address, frame.activation);
+  }
   appendEventHistory(traceDelta.traces, snapshot.step, currentLedger);
   const response: WorkerResponse = {
     ...responseMeta(),
@@ -1968,6 +1973,7 @@ function postState(
     ...(protoPending ? { proto } : {}),
     blocks: blocksAll,
     traces: traceDelta.traces,
+    ...(timelineEvents?.length ? { timelineEvents } : {}),
     ...(transition ? { transition } : {}),
     history: historySummary(snapshot.step),
     traceReset,
@@ -2226,24 +2232,44 @@ async function seekToCoordinate(
   targetGc: number,
   isCurrent: () => boolean,
   post = true,
+  report = false,
 ): Promise<number | undefined> {
   if (!moduleInstance) return undefined;
   leaveMicroReplay();
   const goalStep = Math.max(0, Math.trunc(targetStep));
   const goalGc = Math.min(gcLog.length, Math.max(0, Math.trunc(targetGc)));
+  let restoreCheckpointStep = stepNumber;
   const needRestore = goalStep < stepNumber || goalGc < gcApplied;
   if (needRestore) {
     const checkpoint = findCheckpoint(goalStep, goalGc);
-    if (checkpoint) restoreCheckpoint(checkpoint);
-    else if (baseCheckpoint) restoreCheckpoint(baseCheckpoint);
+    if (checkpoint) {
+      restoreCheckpoint(checkpoint);
+      restoreCheckpointStep = checkpoint.step;
+    } else if (baseCheckpoint) {
+      restoreCheckpoint(baseCheckpoint);
+      restoreCheckpointStep = baseCheckpoint.step;
+    }
     forceTraceReset = true;
     forceConsoleReset = true;
     traceBaseline = 0;
     consoleBaseline = 0;
   }
   let status = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot()).status;
+  let lastProgress = -Infinity;
+  const progress = () => {
+    const now = performance.now();
+    if (now - lastProgress < 100) return;
+    lastProgress = now;
+    self.postMessage({
+      ...responseMeta(), type: "REPLAY_PROGRESS", requestedStep: goalStep,
+      currentStep: stepNumber, checkpointStep: restoreCheckpointStep,
+    } satisfies WorkerResponse);
+  };
+  if (report && goalStep - stepNumber >= SEEK_SLICE_STEPS) progress();
   let sinceYield = 0;
   let hooksAtSliceStart = moduleInstance._viz_get_runtime_hook_total();
+  let markerCursor = moduleInstance._viz_get_trace_total();
+  const timelineEvents: LuaTimelineEvent[] = [];
   suppressCheckpoints = true;
   try {
     while (true) {
@@ -2254,10 +2280,18 @@ async function seekToCoordinate(
       sinceYield++;
       const hookDelta = moduleInstance._viz_get_runtime_hook_total() - hooksAtSliceStart;
       if (sinceYield >= SEEK_SLICE_STEPS || hookDelta >= MAX_SLICE_HOOKS) {
+        if (report) {
+          const captured = collectTraceDelta(markerCursor);
+          markerCursor = captured.total;
+          for (const { runtimeHook, step, name, file, line } of captured.traces) {
+            if (runtimeHook) timelineEvents.push({ runtimeHook, step, name, file, line });
+          }
+        }
         sinceYield = 0;
         hooksAtSliceStart = moduleInstance._viz_get_runtime_hook_total();
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         if (!isCurrent()) return undefined;
+        if (report) progress();
       }
     }
     applyGcAtCurrentStep(goalGc);
@@ -2265,7 +2299,7 @@ async function seekToCoordinate(
     suppressCheckpoints = false;
   }
   if (!isCurrent()) return undefined;
-  if (post) postState(status);
+  if (post) postState(status, undefined, false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, timelineEvents);
   return status;
 }
 
@@ -2333,32 +2367,20 @@ async function stepLine(direction: 1 | -1, token: number) {
   }
   const wanted = signature(original);
   let target = stepNumber - 1;
-  let found: number | undefined;
   let attempts = 0;
   while (target >= 0) {
     if (!current()) return;
     await seekToCoordinate(target, targetGcForStep(target), current, false);
     if (!current()) return;
     const candidate = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
-    if (candidate.event.valid &&
+    if (target === 0 || (candidate.event.valid &&
         (!wanted.valid || candidate.event.line !== wanted.line ||
-         candidate.event.proto !== wanted.proto || signature(candidate).frame !== wanted.frame)) {
-      found = target;
-      break;
-    }
+         candidate.event.proto !== wanted.proto || signature(candidate).frame !== wanted.frame))) break;
     target--;
     if (++attempts % 20 === 0)
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
   if (!current()) return;
-  if (found === undefined) {
-    await seekToCoordinate(Math.max(0, original.step), targetGcForStep(original.step), current, false);
-    if (!current()) return;
-    const restored = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot());
-    postState(restored.status, undefined, false, undefined, undefined, undefined, undefined, undefined, undefined,
-      (transition) => transition ? { ...transition, kind: "line" } : transition);
-    return;
-  }
   const finalStatus = decode<LuaSnapshot>(moduleInstance._viz_get_snapshot()).status;
   postState(finalStatus, undefined, false, undefined, undefined, undefined, undefined, undefined, undefined,
     (transition) => transition ? { ...transition, kind: "line" } : transition);
@@ -3002,6 +3024,13 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     stopGeneration++;
     return;
   }
+  if (request.type === "CANCEL_SEEK") {
+    executionGeneration++;
+    microReplayGeneration++;
+    if (moduleInstance) postState(decode<LuaSnapshot>(moduleInstance._viz_get_snapshot()).status);
+    self.postMessage({ ...responseMeta(meta), type: "REPLAY_CANCELLED", currentStep: stepNumber });
+    return;
+  }
   if (request.type === "MICRO_SEEK") {
     stopGeneration++;
     executionGeneration++;
@@ -3076,7 +3105,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
           const targetStep = Math.max(0, Math.trunc(request.step));
           if (targetStep < stepNumber) truncateHistoryFromStep(targetStep);
           beginExecution();
-          void seekTo(request.step, () => token === executionGeneration)
+          void seekToCoordinate(targetStep, targetGcForStep(targetStep), () => token === executionGeneration, true, request.progress)
             .catch((error: unknown) => postEngineError(error, meta))
             .finally(endExecution);
           break;

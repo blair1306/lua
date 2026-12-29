@@ -1891,7 +1891,7 @@ function evaluateBindingScope(watch: LuaWatch, context: WatchStatusContext): Par
       return undefined;
     }
   } else if (watch.activation !== undefined) {
-    frame = frames.find((item) => findWatchProto(context, item.proto)?.name === watch.activation);
+    frame = frames.find((item) => (item.activation ?? findWatchProto(context, item.proto)?.name) === watch.activation);
     if (!frame) {
       if (snapshot.step > 0) {
         return {
@@ -1927,10 +1927,10 @@ function evaluateBindingScope(watch: LuaWatch, context: WatchStatusContext): Par
     }
     return undefined;
   }
-  if (watch.activation !== undefined && proto.name !== watch.activation) {
+  if (watch.activation !== undefined && (frame.activation ?? proto.name) !== watch.activation) {
     return {
       status: "scope-exited",
-      detail: `Frame address was reused by activation "${proto.name || "unknown"}".`,
+      detail: `Frame address was reused by activation "${frame.activation || proto.name || "unknown"}".`,
     };
   }
   const locals = Array.isArray(proto.locals) ? proto.locals : [];

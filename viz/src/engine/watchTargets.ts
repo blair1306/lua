@@ -215,7 +215,7 @@ function selectLuaFrame(
     frame = frames.find((item) => {
       if (!item.isLua) return false;
       const proto = findProto(context, item.proto);
-      return proto?.name === request.activation;
+      return (item.activation ?? proto?.name) === request.activation;
     });
     if (!frame) {
       return {
@@ -241,7 +241,7 @@ function withScope(
   proto: LuaProto,
   thread: number | undefined,
 ): Pick<LuaWatch, "thread" | "frameAddress" | "activation" | "proto" | "label"> {
-  const activation = proto.name?.trim();
+  const activation = frame.activation ?? proto.name?.trim();
   return {
     ...(thread !== undefined ? { thread } : {}),
     frameAddress: frame.address,
@@ -601,13 +601,14 @@ function activeFrameForScope(context: WatchTargetContext, watch: LuaWatch): LuaC
   if (!snapshot) return undefined;
   const frames = snapshot.callInfos ?? [];
   if (watch.frameAddress !== undefined) {
-    return frames.find((frame) => frame.isLua && frame.address === watch.frameAddress);
+    return frames.find((frame) => frame.isLua && frame.address === watch.frameAddress &&
+      (!watch.activation || !frame.activation || frame.activation === watch.activation));
   }
   if (watch.activation !== undefined) {
     return frames.find((frame) => {
       if (!frame.isLua) return false;
       const proto = findProto(context, frame.proto);
-      return proto?.name === watch.activation;
+      return (frame.activation ?? proto?.name) === watch.activation;
     });
   }
   return currentLuaFrame(snapshot);

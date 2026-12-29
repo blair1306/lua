@@ -164,7 +164,7 @@ LLVM exceptions, and accompanying notices.
 
 BUILD AND TEST TOOLING (NOT INCLUDED AS APPLICATION DEPENDENCIES)
 
-package.json declares CodeMirror state/view, React/React DOM, Vite and
+package.json declares CodeMirror commands/search/state/view, React/React DOM, Vite and
 @vitejs/plugin-react as dependencies. The application bundles browser code
 from React/React DOM and CodeMirror; Vite and its plugin are build tooling,
 not independently deployed packages. The rest of the declared
@@ -176,8 +176,15 @@ alone does not mean their code is redistributed in the browser.
 The browser bundle includes the following MIT-licensed packages (versions
 are pinned in package-lock.json):
 
+- @codemirror/commands 6.11.2
+- @codemirror/language 6.13.1
+- @codemirror/search 6.7.3
 - @codemirror/state 6.7.6
+- @codemirror/streamparser 6.0.0
 - @codemirror/view 6.44.5
+- @lezer/common 1.5.7
+- @lezer/highlight 1.2.5
+- @lezer/lr 1.4.14
 - @marijn/find-cluster-break 1.0.4
 - crelt 1.0.7
 - js-tokens 4.0.0

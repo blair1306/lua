@@ -618,7 +618,7 @@ export function deriveFrameOwnerScope(options: FrameOwnerScopeOptions): Causalit
   const protoPathLabel = stableProtoLabel(proto, options.proto ?? null, options.protos ?? null);
   const frameAddress = isFiniteNumber(frame.address) ? frame.address : null;
   const thread = isFiniteNumber(options.thread) ? options.thread : null;
-  const activation = protoName;
+  const activation = frame.activation ?? protoName;
   const stable = Boolean(protoPathLabel || protoName || (
     protoAddress !== null && frameAddress !== null
   ));
@@ -806,7 +806,7 @@ function selectLuaFrame(
         && isNonEmptyString(transition.activation)
         ? transition.activation.trim()
         : null;
-      const name = runtimeActivation
+      const name = frame.activation ?? runtimeActivation
         ?? (proto && typeof proto.name === "string" ? proto.name.trim() : "");
       if (name !== request.activation.trim()) {
         return {
@@ -1359,7 +1359,7 @@ function bindingTransitionStatus(
     // transition is explicitly bound to the resolved frame, frame identity
     // has already been established and its activation was checked during
     // frame selection.
-    && !(info.frameAddress !== null && transition.frameAddress === info.frameAddress)
+    && (info.frame?.activation || !(info.frameAddress !== null && transition.frameAddress === info.frameAddress))
     && transition.activation.trim() !== activation
   ) {
     return {
