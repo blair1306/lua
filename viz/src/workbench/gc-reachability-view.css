@@ -60,7 +60,7 @@
 .gc-reachability-evidence.is-weak-removal { border-color: #d9a441; }
 .gc-reachability-evidence.is-collector-step { border-color: var(--accent, #67b7ff); }
 .gc-reachability-evidence.is-reclamation,
-.gc-reachability-reclaimed { border-color: #e16d6d; color: #ffb0a8; }
+.gc-reachability-reclaimed { border-color: #e16d6d; color: var(--state-free-ink, #9a2736); }
 
 @media (max-width: 560px) {
   .gc-reachability-stage { padding: 0.5rem; }

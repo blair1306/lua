@@ -3,6 +3,8 @@ import "../machine.css";
 
 export type WorkspaceAreaKey = "editor" | "instructions" | "calls" | "operation" | "objects";
 
+export type TabIndicator = { tone: "change" | "error"; label: string };
+
 export const WORKSPACE_AREAS: Array<{ key: WorkspaceAreaKey; title: string; hint: string; short: string }> = [
   { key: "editor", title: "Lua", hint: "Source", short: "Source" },
   { key: "instructions", title: "Instructions", hint: "Bytecode", short: "Code" },
@@ -59,6 +61,8 @@ export type MachineWorkspaceProps = {
   /** Render built-in area title strips (default true). */
   showAreaHeaders?: boolean;
   areaHeaderActions?: Partial<Record<WorkspaceAreaKey, ReactNode>>;
+  /** Non-layout-shifting markers for inactive narrow tabs. */
+  tabIndicators?: Partial<Record<WorkspaceAreaKey, TabIndicator>>;
   narrowTab?: WorkspaceAreaKey;
   defaultNarrowTab?: WorkspaceAreaKey;
   onNarrowTabChange?: (tab: WorkspaceAreaKey) => void;
@@ -79,6 +83,7 @@ export function MachineWorkspace({
   bottom,
   showAreaHeaders = true,
   areaHeaderActions,
+  tabIndicators,
   narrowTab,
   defaultNarrowTab = "editor",
   onNarrowTabChange,
@@ -166,6 +171,7 @@ export function MachineWorkspace({
     <div className="machine-v2-narrow-tabs" role="tablist" aria-label="Workspace panes">
       {WORKSPACE_AREAS.map((area) => {
         const active = tab === area.key;
+        const indicator = active ? undefined : tabIndicators?.[area.key];
         return <button
           key={area.key}
           ref={(node) => { tabRefs.current[area.key] = node; }}
@@ -177,11 +183,12 @@ export function MachineWorkspace({
           tabIndex={active ? 0 : -1}
           className={`machine-v2-narrow-tab ${active ? "machine-v2-narrow-tab-active" : ""}`}
           aria-label={area.title}
-          title={area.title}
+          title={indicator ? `${area.title} · ${indicator.label}` : area.title}
           onClick={() => setTab(area.key)}
           onKeyDown={(event) => onTabKeyDown(event, area.key)}
         >
           {area.short}
+          {indicator ? <span className={`machine-v2-narrow-indicator machine-v2-narrow-indicator-${indicator.tone}`} aria-hidden="true">{indicator.tone === "error" ? "!" : ""}</span> : null}
         </button>;
       })}
     </div>

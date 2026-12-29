@@ -357,3 +357,92 @@ test.describe("touch investigation", () => {
     await expect(page.locator(".disassembly-row").first()).toBeVisible();
   });
 });
+
+test.describe("narrow tab indicators", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("inactive tabs report changes and compile errors without shifting layout", async ({ page }) => {
+    await ready(page);
+    const tabs = page.getByRole("tablist", { name: "Workspace panes" });
+    const source = tabs.getByRole("tab", { name: /^Lua/ });
+    const state = tabs.getByRole("tab", { name: /^Call stack/ });
+    const before = await state.boundingBox();
+    await page.getByLabel("Lua source editor").fill("local x = 1\nlocal y = x + 1\nreturn y");
+    await page.getByRole("navigation", { name: "Execution controls" }).getByRole("button", { name: "Step forward" }).tap();
+    await state.tap();
+    await source.tap();
+    await expect(state).toHaveAccessibleName(/^Call stack \/ Registers$/);
+    await expect(state).toHaveAccessibleDescription(/register or frame changed/);
+    await expect(state.locator(".machine-v2-narrow-indicator")).toHaveCSS("position", "absolute");
+    const after = await state.boundingBox();
+    expect(after?.width).toBe(before?.width);
+    expect(after?.height).toBe(before?.height);
+    await state.tap();
+    await expect(state).not.toHaveAccessibleDescription(/register or frame changed/);
+    await source.tap();
+    await page.getByLabel("Lua source editor").fill("local x = = 1");
+    await state.tap();
+    await expect(source).toHaveAccessibleDescription(/compile error/);
+    await expect(source.locator(".machine-v2-narrow-indicator-error")).toHaveText("!");
+  });
+});
+
+test("event track keeps the full recorded range distributed across markers", async ({ page }) => {
+  await ready(page);
+  await page.getByLabel("Lua source editor").fill("local n = 0\nfor i = 1, 4000 do n = n + #tostring(i) end\nreturn n");
+  const input = page.getByLabel("Go to VM step");
+  await input.fill("10000");
+  await page.getByRole("button", { name: "Go", exact: true }).click();
+  await expect(page.locator(".timeline-current")).toHaveText("Step 10000", { timeout: 60_000 });
+  await page.getByRole("button", { name: "Tracks", exact: true }).click();
+  await page.getByRole("group", { name: "Timeline tracks" }).getByRole("button", { name: "Events", exact: true }).click();
+  const markers = page.getByRole("group", { name: "Events markers", exact: true }).getByRole("button");
+  const names = await markers.evaluateAll((elements) => elements.map((element) => element.getAttribute("aria-label") ?? ""));
+  const positions = names.map((name) => Number(name.match(/steps (\d+)/)?.[1] ?? name.match(/at (\d+)/)?.[1]));
+  console.log(names.length, names.slice(0, 2), names.slice(-2));
+  expect(positions.every(Number.isFinite)).toBe(true);
+  const deciles = new Set(positions.map((position) => Math.min(9, Math.floor(position / 1000))));
+  expect(deciles.size).toBeGreaterThanOrEqual(9);
+  expect(Math.min(...positions)).toBeLessThan(1000);
+  expect(Math.max(...positions)).toBeGreaterThanOrEqual(9000);
+});
+
+test("status announcements cover completion, runtime errors and explicit replay without per-step chatter", async ({ page }) => {
+  await ready(page);
+  const announcer = page.locator('span[aria-live]').filter({ hasText: /./ }).first();
+  await expect(announcer).toHaveAttribute("aria-live", "polite");
+  await page.getByLabel("Lua source editor").fill("local t = nil\nreturn t.field");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page.locator(".machine-status")).toHaveAttribute("data-status", "Runtime error");
+  await expect(page.locator('span[aria-live="polite"]').filter({ hasText: /Lua runtime error/ })).toHaveCount(1);
+  await page.getByLabel("Lua source editor").fill("local x = 1\nreturn x");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page.locator(".machine-status")).toHaveAttribute("data-status", "Finished");
+  await expect(page.locator('span[aria-live="polite"]').filter({ hasText: /Chunk completed/ })).toHaveCount(1);
+  await page.getByLabel("Go to VM step").fill("1");
+  await page.getByLabel("Go to VM step").press("Enter");
+  await expect(page.locator(".timeline-current")).toHaveText("Step 00001");
+});
+
+test.describe("touch target sizes", () => {
+  for (const viewport of [{ width: 360, height: 800 }, { width: 390, height: 844 }]) {
+    test.describe(`${viewport.width}×${viewport.height}`, () => {
+      test.use({ viewport, hasTouch: true, isMobile: true });
+      test("primary execution controls are at least 44 CSS px and do not scroll horizontally", async ({ page }) => {
+        await ready(page);
+        const deck = page.getByRole("navigation", { name: "Execution controls" });
+        for (const name of ["Step back", "Step forward", "Options"]) {
+          const box = await deck.getByRole("button", { name, exact: true }).boundingBox();
+          expect(box?.width, name).toBeGreaterThanOrEqual(44);
+          expect(box?.height, name).toBeGreaterThanOrEqual(44);
+        }
+        const overflow = await deck.evaluate((element) => element.scrollWidth - element.clientWidth);
+        expect(overflow).toBeLessThanOrEqual(0);
+        const tabs = page.getByRole("tablist", { name: "Workspace panes" }).getByRole("tab");
+        for (let index = 0; index < 5; index += 1) {
+          const box = await tabs.nth(index).boundingBox();
+          expect(box?.height ?? 0).toBeGreaterThanOrEqual(24);
+        }
+      });
+    });
+  }
+});

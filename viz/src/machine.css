@@ -486,6 +486,36 @@
   background: var(--m2-selected);
 }
 
+.machine-v2-narrow-tab {
+  position: relative;
+}
+
+.machine-v2-narrow-indicator {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.machine-v2-narrow-indicator-change {
+  background: var(--m2-write-ink);
+}
+
+.machine-v2-narrow-indicator-error {
+  width: 10px;
+  height: 10px;
+  top: 1px;
+  right: 1px;
+  border-radius: 2px;
+  background: #b42318;
+  color: #fff;
+  font: 700 8px/10px var(--m2-mono);
+  text-align: center;
+}
+
 .machine-v2-button-primary {
   background: var(--m2-selected);
   border-color: var(--m2-line-strong);

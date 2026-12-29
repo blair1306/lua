@@ -1,5 +1,18 @@
 # Lua Internals Lab — Release Checklist
 
+## Post-v1.1.0 qualification (unreleased, for v1.1.1)
+
+Scope: the open v1.1.0 gaps for narrow-screen indicators, accessibility, touch and event-range evidence. Performance gates are excluded from this pass by owner decision.
+
+- Narrow tabs show non-layout-shifting indicators on inactive tabs for register/frame changes, object changes, compile errors and runtime errors. The state is exposed as the tab's accessible description; the tab name is unchanged.
+- The Learn map, lesson, notes and sharing surfaces follow the dark and light themes. Lighter greys in the map and lesson styles were darkened to meet 4.5:1 text contrast in light theme. GC reclamation text uses the theme's error ink.
+- Status announcements: the existing polite status message announces breakpoint hits, completion, runtime errors and replay completion. Continuous running updates stay silent (`aria-live="off"` while running). Covered by a browser test.
+- Event track: a 10,000-step run with about 4,000 `tostring` calls shows aggregated markers spanning the full recorded range, with markers in at least nine of ten step deciles.
+- Touch: at 360×800 and 390×844, Step back, Step forward and Options are at least 44×44 CSS px, the execution bar does not scroll horizontally, and every narrow tab is at least 24 px high.
+- Contrast audit (`tests/browser/accessibility.spec.ts`): desktop Machine, narrow Machine tabs in both themes, and the Learn view pass. This is a scripted check of visible text, not a full WCAG conformance audit.
+- Deferred by owner decision: Explore views (Compiler, Memory, GC, Reference) are not theme-consistent in dark mode. Their light surfaces and C-source colors fail contrast. The audit for them stays `test.fixme`.
+- Production browser suite after these changes: 122 passed, 1 skipped (the Explore audit above). Worker compile-to-disassembly: mean 2.470 ms, max 6.900 ms over 10 samples. Unit suite: 241 passed.
+
 ## v1.1.0 ergonomics candidate
 
 Specification: [Professional Interface Ergonomics](specs/interface-ergonomics-v1.1.md). The product owner approved the qualified v1.1.0 candidate on 2026-12-29.

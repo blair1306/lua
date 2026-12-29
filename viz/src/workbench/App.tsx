@@ -31,7 +31,7 @@ import { EditorPane } from "./EditorPane";
 import { registerAccess } from "../engine/registerAccess";
 import { deriveCausality } from "../engine/causality";
 import { MachineFramesPane } from "./MachineFramesPane";
-import { MachineWorkspace, type WorkspaceAreaKey } from "./MachineWorkspace";
+import { MachineWorkspace, type TabIndicator, type WorkspaceAreaKey } from "./MachineWorkspace";
 import { CommandPalette } from "./CommandPalette";
 import { ContextInspector } from "./ContextInspector";
 import { ExplorePane } from "./ExplorePane";
@@ -2480,6 +2480,18 @@ function App() {
   const liveSummaryChange = transition
     ? [...transition.changes].reverse().find((change) => change.before || change.after)
     : undefined;
+  const tabIndicators = useMemo<Partial<Record<WorkspaceAreaKey, TabIndicator>>>(() => {
+    const kinds = new Set(transition?.changes.map((change) => change.kind));
+    const indicators: Partial<Record<WorkspaceAreaKey, TabIndicator>> = {};
+    if (compileDiagnostic) indicators.editor = { tone: "error", label: "compile error" };
+    if (kinds.has("register") || kinds.has("frame") || kinds.has("binding") || kinds.has("return") || kinds.has("upvalue"))
+      indicators.calls = { tone: "change", label: "register or frame changed" };
+    if (snapshot?.status === 2 || transition?.operation === "errored")
+      indicators.operation = { tone: "error", label: "runtime error" };
+    if (kinds.has("object") || kinds.has("allocation") || kinds.has("free") || kinds.has("gc"))
+      indicators.objects = { tone: "change", label: "object changed" };
+    return indicators;
+  }, [compileDiagnostic, snapshot?.status, transition]);
   const displayedDecoded = displayedTransition?.word !== null && displayedTransition?.word !== undefined
     ? decodeInstruction(displayedTransition.word, opcodeDescriptors)
     : liveDecoded;
@@ -4138,6 +4150,7 @@ function App() {
           className="machine-v2-default"
           ariaLabel="Lua machine workspace"
           areaHeaderActions={{ operation: moreMenuButton("operation"), objects: moreMenuButton("object") }}
+          tabIndicators={tabIndicators}
           narrowTab={narrowWorkspaceTab}
           onNarrowTabChange={setNarrowWorkspaceTab}
           maximized={maximizedMachineArea}

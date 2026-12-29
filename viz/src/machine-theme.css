@@ -232,3 +232,41 @@
 }
 .machine-shell [data-observed-access="operand-write"] { border-bottom-color: var(--state-read-ink); }
 .machine-shell .machine-v2-register-table { flex: 0 0 auto; min-height: 0; }
+
+.machine-shell[data-machine-theme="dark"] .status-right { color: var(--ink-secondary); }
+.machine-shell[data-machine-theme="dark"] .run-state { border-color: var(--border-strong); background: var(--bg-subtle); color: var(--ink-secondary); }
+.machine-shell[data-machine-theme="dark"] .run-state.run-paused { border-color: var(--state-pc-ink); background: var(--state-pc-bg); color: var(--state-pc-ink); }
+.machine-shell[data-machine-theme="dark"] .run-state.run-error { border-color: var(--state-free-ink); background: var(--state-free-bg); color: var(--state-free-ink); }
+.machine-shell[data-machine-theme="dark"] .run-state.run-done { border-color: var(--state-write-ink); background: var(--bg-subtle); color: var(--state-write-ink); }
+
+/* Map, Guide, lesson, notes and sharing surfaces follow the workspace theme. */
+.machine-shell[data-machine-theme="dark"] :is(.map-view, .guide-tab-body) { background: var(--bg-chrome); color: var(--ink-primary); }
+.machine-shell[data-machine-theme="dark"] :is(.map-detail, .map-chapters, .map-layer, .map-connection, .map-coverage,
+  .map-actions button, .map-file-button, .map-files button, .guide-tabs button, .lesson-actions button, .reverse-button,
+  .lesson-source-link, .hint-toggle, .inline-annotation, .note-open, .bookmark-open, .check-example, .check-field textarea,
+  .check-field input, .check-actions button, .share-actions button, .note-composer button, .notes-list, .bookmarks-list,
+  .share-dialog, .share-summary, .share-code-preview pre, .experiment-banner, .workspace-notice, .shared-link-banner,
+  .lesson-error, .lesson-hint, .lesson-evidence, .lesson-source-only, .macro-nested, .macro-nested button, .macro-warning)
+  { background: var(--bg-surface); color: var(--ink-primary); border-color: var(--border-hairline); }
+.machine-shell[data-machine-theme="dark"] :is(.map-actions .primary-button, .map-route, .map-layer-selected, .map-summary,
+  .map-chapter-index, .guide-tabs button.selected-tab, .map-actions button.selected-tab, .map-layer:hover, .map-chapter:hover,
+  .map-files button:hover, .inline-annotation-toggle:hover, .note-open:hover, .bookmark-open:hover, .lesson-actions .primary-button,
+  .map-connection-arrow, .experiment-paused, .check-complete, .check-hints, .check-answer, .lesson-investigation)
+  { background: var(--bg-selected); color: var(--ink-primary); border-color: var(--border-strong); }
+.machine-shell[data-machine-theme="dark"] :is(.map-eyebrow, .map-header p, .map-legend, .map-detail-head p, .map-section h3,
+  .map-chapter > span, .map-chapter small, .map-layer > span, .map-layer small, .map-coverage, .map-coverage small, .map-files button span,
+  .map-connection p, .lesson-progress, .lesson-investigation span, .guide-tabs small, .guide-empty, .check-question > span,
+  .inline-annotation-toggle small, .inline-annotation-body, .note-open span, .bookmark-open span, .check-example span, .share-dialog-head span,
+  .share-summary dt, .share-code-preview > span, .notes-empty, .notes-head span, .macro-expansion > small, .map-route small, .map-route i)
+  { color: var(--ink-secondary); }
+.machine-shell[data-machine-theme="dark"] :is(.map-header h1, .map-detail-head h2, .map-connection strong, .map-chapter strong,
+  .map-layer strong, .map-route strong, .note-open strong, .bookmark-open strong, .check-example strong, .shared-link-banner strong,
+  .inline-annotation-question, .lesson-investigation strong, .map-chapter-index summary) { color: var(--ink-primary); }
+.machine-shell[data-machine-theme="dark"] :is(.map-actions .primary-button, .map-actions button.selected-tab, .guide-tabs button.selected-tab,
+  .map-chapter-index, .map-chapter-index summary, .map-layer-selected > span, .map-chapter b, .lesson-badge, .lesson-evidence span)
+  { color: var(--ink-link); }
+.machine-shell[data-machine-theme="dark"] .lesson-error { color: var(--state-free-ink); }
+.machine-shell[data-machine-theme="dark"] .lesson-evidence { color: var(--state-write-ink); }
+.machine-shell[data-machine-theme="dark"] .lesson-source-only { color: var(--state-pc-ink); }
+.machine-shell[data-machine-theme="dark"] :is(.map-detail-head > span, .map-coverage strong, .map-layer-selected + .map-layer) { color: var(--ink-secondary); }
+.machine-shell[data-machine-theme="light"] .toolbar :is(.version, .select-label) { color: var(--ink-secondary); }
