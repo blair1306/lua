@@ -1,5 +1,13 @@
 # Lua Internals Lab — Release notes
 
+## 1.3.0
+
+- The Garbage collection lab now opens with an interactive GC flow: the live collector state strip, white/gray/black object counts from the captured GC lists, and the recent captured collector events.
+- Click a tri-color card to filter objects, click an address to inspect it, and step the captured collector events at your own pace. Reduced-motion preference disables automatic motion.
+- The GC flow is contrast-checked in both themes.
+
+See the [qualification record](RELEASE.md).
+
 ## 1.2.0
 
 - Captured instruction playback now shows an animated execution flow: Read, Execute and Write stages with real operand and effect values from the selected transition.

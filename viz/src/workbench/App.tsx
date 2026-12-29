@@ -40,6 +40,7 @@ import { MachineWelcome, MACHINE_WELCOME_EXAMPLES } from "./MachineWelcome";
 import { MachineDiagram } from "./MachineDiagram";
 import { InstructionVisual } from "./InstructionVisual";
 import { InstructionPlayback } from "./InstructionPlayback";
+import { GCInteractiveFlow } from "./GCInteractiveFlow";
 import { HeapGraph } from "./HeapGraph";
 import { StateComparisonView } from "./StateComparisonView";
 import { TablesLab } from "./TablesLab";
@@ -3529,7 +3530,16 @@ function App() {
             case "metamethods":
               return <MetamethodsLab transitions={transitions} traces={traces} />;
             case "gc":
-              return <GCLab snapshot={gc} listPage={gcListPage} inspection={selectedObject} traces={traces} />;
+              return <>
+                <GCInteractiveFlow
+                  snapshot={gc}
+                  traces={traces}
+                  inspection={selectedObject}
+                  selectedObjectAddress={objectTarget?.address ?? selectedObject?.address}
+                  onSelectObject={(address) => selectObjectTarget({ address })}
+                />
+                <GCLab snapshot={gc} listPage={gcListPage} inspection={selectedObject} traces={traces} />
+              </>;
             case "coroutines":
               return <CoroutinesLab threads={threads} snapshot={inspectedThread?.snapshot ?? snapshot} transition={displayedTransition} />;
             case "compiler":

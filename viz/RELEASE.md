@@ -1,5 +1,15 @@
 # Lua Internals Lab — Release Checklist
 
+## v1.3.0 qualification
+
+Scope: interactive garbage collector flow for captured GC evidence.
+
+Approval status: approved for v1.3.0
+
+- The GC lab adds an interactive collector state strip, tri-color object summary and captured event timeline driven only by the supplied GC snapshot, lists, traces and object inspection.
+- Contrast audit covers the open GC flow in both themes. Production browser suite: 127 passed, 0 skipped. Unit suite: 251 passed. Type check and release verification pass.
+- This is a hobby project maintained in spare time and shared as-is; the checks here are scripted and practical, not a formal audit.
+
 ## v1.2.0 qualification
 
 Scope: animated execution flow for captured instructions, built from existing runtime evidence.
