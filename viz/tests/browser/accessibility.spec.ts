@@ -178,3 +178,15 @@ test("text contrast meets WCAG 2.2 AA in the interactive coroutine flow in both 
     await audit(page, "Coroutine flow", theme);
   }
 });
+
+test("text contrast meets WCAG 2.2 AA in prediction challenges in both themes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ready(page);
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
+  await page.getByText("Practice with prediction challenges", { exact: true }).click();
+  for (const theme of ["dark", "light"] as const) {
+    const current = await page.locator("main").getAttribute("data-machine-theme");
+    if (current !== theme) await page.getByRole("button", { name: theme === "dark" ? "Dark theme" : "Light theme", exact: true }).click();
+    await audit(page, "Learning challenges", theme);
+  }
+});

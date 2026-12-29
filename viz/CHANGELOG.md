@@ -1,5 +1,13 @@
 # Lua Internals Lab — Release notes
 
+## 1.6.0
+
+- The Machine workspace adds prediction challenges: load a small example, choose what you predict the VM will do, step, and compare your answer against the captured register, value or GC evidence.
+- Challenges track your score across the session and explain mismatches from observed data. A source-mismatch notice tells you when the latest transition predates the loaded example.
+- Dark-theme contrast of the welcome screen Step button was fixed; prediction challenges are contrast-checked in both themes.
+
+See the [qualification record](RELEASE.md).
+
 ## 1.5.0
 
 - The Coroutines lab now opens with a call-stack and coroutine flow: captured thread lanes with the active thread highlighted, its call frames and registers, and read/write highlights from the current transition.

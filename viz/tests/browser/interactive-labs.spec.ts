@@ -49,3 +49,20 @@ test("interactive coroutine flow renders captured evidence", async ({ page }) =>
   await expect(coroutines.getByRole("heading", { name: /Thread lanes/ })).toBeVisible();
   await expect(coroutines.getByRole("heading", { name: "Selected thread evidence" })).toBeVisible();
 });
+
+test("prediction challenges load an example and compare against captured evidence", async ({ page }) => {
+  test.setTimeout(60_000);
+  await waitReady(page);
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
+  await page.getByText("Practice with prediction challenges", { exact: true }).click();
+  const challenges = page.locator(".learning-challenges");
+  await expect(challenges.getByRole("heading", { name: "Predict, then check captured evidence" })).toBeVisible();
+  await expect(challenges.getByRole("group", { name: "Learning challenges" }).getByRole("button").first()).toBeVisible();
+
+  await challenges.getByRole("button", { name: "Load example" }).click();
+  await expect(page.locator(".timeline-event")).toContainText(/Loaded|ready/, { timeout: 15_000 });
+  const choice = challenges.getByRole("radio").first();
+  await choice.check();
+  await challenges.getByRole("button", { name: "Step to compare" }).click();
+  await expect(challenges.getByRole("status").first()).toBeVisible();
+});

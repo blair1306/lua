@@ -1,5 +1,15 @@
 # Lua Internals Lab — Release Checklist
 
+## v1.6.0 qualification
+
+Scope: interactive prediction challenges checked only against captured runtime evidence.
+
+Approval status: approved for v1.6.0
+
+- The Machine workspace adds a prediction challenge section with loadable examples, capture-gated comparison, explanations citing observed evidence, and session score tracking.
+- Contrast audit covers the open challenge panel and welcome screen primary button in both themes. Production browser suite: 133 passed, 0 skipped. Unit suite: 275 passed. Type check and release verification pass.
+- This is a hobby project maintained in spare time and shared as-is; the checks here are scripted and practical, not a formal audit.
+
 ## v1.5.0 qualification
 
 Scope: call stack and coroutine flow visualization from captured threads, frames and transition changes.

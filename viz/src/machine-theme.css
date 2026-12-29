@@ -672,3 +672,9 @@
   color: var(--ink-secondary) !important;
 }
 .machine-shell[data-machine-theme="dark"] .stack-marker span { color: var(--ink-secondary) !important; }
+
+.machine-shell[data-machine-theme="dark"] .machine-welcome .machine-welcome-primary {
+  color: var(--bg-surface);
+  border-color: var(--ink-link);
+  background: var(--ink-link);
+}

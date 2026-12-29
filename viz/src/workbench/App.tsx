@@ -43,6 +43,7 @@ import { InstructionPlayback } from "./InstructionPlayback";
 import { GCInteractiveFlow } from "./GCInteractiveFlow";
 import { CompilerFlow } from "./CompilerFlow";
 import { CoroutineFlow } from "./CoroutineFlow";
+import { LearningChallenges } from "./LearningChallenges";
 import { HeapGraph } from "./HeapGraph";
 import { StateComparisonView } from "./StateComparisonView";
 import { TablesLab } from "./TablesLab";
@@ -3512,6 +3513,16 @@ function App() {
         <summary>Animate captured instruction</summary>
         <InstructionPlayback transition={displayedTransition} onReverse={() => performStep(-1)} />
       </details>}
+      <details className="machine-v2-learning-challenges">
+        <summary>Practice with prediction challenges</summary>
+        <LearningChallenges
+          transition={displayedTransition ?? null}
+          snapshot={snapshot ?? null}
+          gc={gc ?? null}
+          onLoadSource={handleCodeChange}
+          onStep={() => performStep(1)}
+        />
+      </details>
     <details className="machine-v2-state-comparison">
       <summary>Compare two captured states</summary>
       <StateComparisonView snapshot={snapshot ?? undefined} />
