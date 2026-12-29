@@ -1,5 +1,12 @@
 # Lua Internals Lab — Release notes
 
+## 1.1.2
+
+- Dark-mode Explore views (Compiler, Memory, GC, Reference) use theme variables for their panels, traces, heap, RAM and GC surfaces. Light-theme greys in these views were darkened to meet 4.5:1 text contrast.
+- The Explore contrast audit now runs in both themes and is no longer skipped.
+
+See the [qualification record](RELEASE.md).
+
 ## 1.1.1
 
 - Narrow Machine tabs show non-layout-shifting indicators for register/frame changes, object changes, compile errors and runtime errors. The state is exposed as the tab description.

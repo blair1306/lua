@@ -270,3 +270,405 @@
 .machine-shell[data-machine-theme="dark"] .lesson-source-only { color: var(--state-pc-ink); }
 .machine-shell[data-machine-theme="dark"] :is(.map-detail-head > span, .map-coverage strong, .map-layer-selected + .map-layer) { color: var(--ink-secondary); }
 .machine-shell[data-machine-theme="light"] .toolbar :is(.version, .select-label) { color: var(--ink-secondary); }
+
+/* Explore workspaces use theme variables instead of light-only CSS. */
+.machine-shell[data-machine-theme="dark"] :is(.explore-view, .compiler-lab, .memory-lab, .gc-lab) {
+  --text: var(--ink-primary);
+  --muted: var(--ink-secondary);
+  --surface: var(--bg-surface);
+  --border: var(--border-hairline);
+  --accent: var(--ink-link);
+  color: var(--ink-primary);
+  background: var(--bg-chrome);
+}
+.machine-shell[data-machine-theme="dark"] :is(.explore-view, .compiler-lab, .memory-lab, .gc-lab) :is(h1, h2, h3, h4, p, small, dt, dd, summary, code, strong, li, span) {
+  color: var(--ink-primary);
+}
+.machine-shell[data-machine-theme="dark"] :is(.explore-view, .compiler-lab, .memory-lab, .gc-lab) :is(.explore-eyebrow, .explore-view header p, .explore-cards strong span, .explore-cards small,
+  .compiler-lab-header > p, .compiler-lab-note, .compiler-lab-eyebrow, .compiler-lab-proto summary span,
+  .compiler-lab-metadata dt, .memory-lab__header p, .memory-lab__meta, .memory-lab__address,
+  .memory-lab__struct summary span, .memory-lab__facts dt, .memory-lab__bytes li span,
+  .gc-lab__eyebrow, .gc-lab__caveat, .gc-lab__muted, .gc-lab__stats dt) {
+  color: var(--ink-secondary);
+}
+.machine-shell[data-machine-theme="dark"] :is(.explore-view button, .compiler-lab-source, .compiler-lab-evidence > section,
+  .compiler-lab-proto, .compiler-lab-instructions button, .memory-lab__struct, .memory-lab__facts div,
+  .memory-lab__bytes li, .gc-lab__panel, .gc-lab__stats div, .gc-lab__objects li) {
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border-color: var(--border-hairline);
+}
+.machine-shell[data-machine-theme="dark"] .explore-view button:hover,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button:hover,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button:focus-visible {
+  background: var(--bg-selected);
+  color: var(--ink-primary);
+  outline-color: var(--ink-link);
+}
+.machine-shell[data-machine-theme="dark"] .explore-view button:focus-visible { outline-color: var(--ink-link); }
+.machine-shell[data-machine-theme="dark"] :is(.compiler-lab-source pre, .compiler-lab-instructions button) { background: var(--bg-subtle); color: var(--ink-primary); }
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions code,
+.machine-shell[data-machine-theme="dark"] .gc-lab__tag--collector-step { color: var(--ink-link); }
+.machine-shell[data-machine-theme="dark"] :is(.compiler-lab-note, .compiler-lab-unavailable p) { color: var(--ink-secondary); }
+.machine-shell[data-machine-theme="dark"] .gc-lab__positive { color: var(--state-write-ink); }
+.machine-shell[data-machine-theme="dark"] .gc-lab__tag--weak-removal { color: var(--state-pc-ink); }
+
+/* Reference / C-source syntax colors remain legible on the dark surface. */
+.machine-shell[data-machine-theme="dark"] :is(.reference-pane, .source-pane, .source-code, .compiler-lab-source) {
+  --ink: var(--ink-primary);
+  --muted: var(--ink-secondary);
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+}
+.machine-shell[data-machine-theme="dark"] .source-code,
+.machine-shell[data-machine-theme="dark"] .source-pane,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-source,
+.machine-shell[data-machine-theme="dark"] .source-tabs,
+.machine-shell[data-machine-theme="dark"] .source-line,
+.machine-shell[data-machine-theme="dark"] .source-line code {
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+}
+.machine-shell[data-machine-theme="dark"] .source-line:hover { background: var(--bg-subtle); }
+.machine-shell[data-machine-theme="dark"] .source-line.source-active-line { background: var(--state-pc-bg); }
+.machine-shell[data-machine-theme="dark"] .source-line.source-active-line .line-number {
+  border-left-color: var(--state-pc-ink);
+  background: var(--state-pc-bg);
+  color: var(--state-pc-ink);
+}
+.machine-shell[data-machine-theme="dark"] .source-line.source-jump-line { background: var(--state-read-bg); }
+.machine-shell[data-machine-theme="dark"] .source-line.source-jump-line .line-number {
+  border-left-color: var(--ink-link);
+  background: var(--state-read-bg);
+  color: var(--state-read-ink);
+}
+.machine-shell[data-machine-theme="dark"] .line-number {
+  border-right-color: var(--border-hairline);
+  background: var(--bg-chrome);
+  color: var(--ink-secondary);
+}
+.machine-shell[data-machine-theme="dark"] :is(.line-number, .editor-tab-hint, .trace-diff-empty, .trace-diff-row,
+  .bit-group-name, .bit-legend, .heap-canvas-status, .heap-legend, .memory-lab__address,
+  .compiler-lab-header > p, .compiler-lab-note) { color: var(--ink-secondary) !important; }
+.machine-shell[data-machine-theme="dark"] .c-identifier,
+.machine-shell[data-machine-theme="dark"] .c-token.c-identifier,
+.machine-shell[data-machine-theme="dark"] .c-token.c-punct,
+.machine-shell[data-machine-theme="dark"] .c-token.c-keyword,
+.machine-shell[data-machine-theme="dark"] .c-token.c-type,
+.machine-shell[data-machine-theme="dark"] .c-token.c-string,
+.machine-shell[data-machine-theme="dark"] .c-token.c-number {
+  color: var(--ink-primary);
+}
+.machine-shell[data-machine-theme="dark"] :is(.c-symbol-link, .c-token.c-symbol-link, .value-link) {
+  color: var(--ink-link);
+  text-decoration-color: var(--border-strong);
+}
+.machine-shell[data-machine-theme="dark"] :is(.c-symbol-link:hover, .c-token.c-symbol-link:hover) {
+  color: var(--ink-primary);
+  background: var(--bg-selected);
+}
+.machine-shell[data-machine-theme="dark"] :is(.c-symbol-link.c-symbol-active, .c-token.c-symbol-link.c-symbol-active) {
+  color: var(--state-pc-ink);
+  background: var(--state-pc-bg);
+  outline-color: var(--state-pc-ink);
+}
+.machine-shell[data-machine-theme="dark"] .c-token.c-comment { color: var(--ink-muted); font-style: italic; }
+
+.machine-shell[data-machine-theme="dark"] :is(.instruction-visual, .byte-visual, .bit-legend, .trace-diff-row,
+  .trace-diff-empty, .heap-canvas-status, .heap-legend, .ram-map, .ram-legend) {
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border-color: var(--border-hairline);
+}
+
+.machine-shell[data-machine-theme="dark"] :is(.trace-diffs, .trace-diff-empty, .bit-group-name,
+  .bit-group-bits, .bit-group-bits span, .ram-address, .ram-empty, .ram-legend) {
+  color: var(--ink-primary) !important;
+  background: var(--bg-surface) !important;
+  border-color: var(--border-hairline) !important;
+}
+.machine-shell[data-machine-theme="dark"] .trace-diffs { background: var(--bg-surface); border-color: var(--border-hairline); }
+.machine-shell[data-machine-theme="dark"] .trace-diffs > strong { color: var(--ink-primary); }
+.machine-shell[data-machine-theme="dark"] .trace-diffs > strong small,
+.machine-shell[data-machine-theme="dark"] .trace-diffs b,
+.machine-shell[data-machine-theme="dark"] .trace-diffs > small,
+.machine-shell[data-machine-theme="dark"] .trace-diff-empty { color: var(--ink-secondary); }
+.machine-shell[data-machine-theme="dark"] .trace-diffs button { background: var(--bg-subtle); color: var(--ink-primary); }
+.machine-shell[data-machine-theme="dark"] .trace-diffs button:hover { background: var(--bg-selected); }
+.machine-shell[data-machine-theme="dark"] .trace-diffs code { color: var(--ink-link); }
+.machine-shell[data-machine-theme="dark"] .trace-diffs del { color: var(--state-free-ink); }
+.machine-shell[data-machine-theme="dark"] .trace-diffs ins { color: var(--state-write-ink); }
+
+.machine-shell[data-machine-theme="dark"] .bit-group,
+.machine-shell[data-machine-theme="dark"] .bit-group-bits span { border-color: var(--border-hairline); }
+.machine-shell[data-machine-theme="dark"] .bit-group-name { color: var(--ink-secondary); background: var(--bg-chrome); }
+.machine-shell[data-machine-theme="dark"] .bit-group-bits span { color: var(--ink-secondary); background: var(--bg-surface); }
+.machine-shell[data-machine-theme="dark"] .bit-group-bits span.bit-set { color: var(--state-read-ink); background: var(--state-read-bg); }
+
+.machine-shell[data-machine-theme="dark"] .ram-empty { background: var(--bg-surface); border-color: var(--border-hairline); color: var(--ink-secondary); }
+.machine-shell[data-machine-theme="dark"] .ram-address,
+.machine-shell[data-machine-theme="dark"] .ram-legend { color: var(--ink-secondary); }
+.machine-shell[data-machine-theme="dark"] .ram-legend { border-top-color: var(--border-hairline); }
+
+.machine-shell[data-machine-theme="dark"] .compiler-lab-source,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-evidence > section,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-proto,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-source pre,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button {
+  color: var(--ink-primary) !important;
+  background: var(--bg-surface) !important;
+  border-color: var(--border-hairline) !important;
+}
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button > span,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button > code,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-constants,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-metadata dd { color: var(--ink-primary); }
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button:hover,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button:focus-visible { background: var(--bg-selected) !important; }
+
+.machine-shell[data-machine-theme="dark"] .source-tabs,
+.machine-shell[data-machine-theme="dark"] .source-tabs button,
+.machine-shell[data-machine-theme="dark"] .source-pane,
+.machine-shell[data-machine-theme="dark"] .source-code,
+.machine-shell[data-machine-theme="dark"] .source-line,
+.machine-shell[data-machine-theme="dark"] .source-line code,
+.machine-shell[data-machine-theme="dark"] .line-number {
+  color: var(--ink-primary) !important;
+  background: var(--bg-surface) !important;
+}
+.machine-shell[data-machine-theme="dark"] .line-number { color: var(--ink-secondary) !important; border-right-color: var(--border-hairline); }
+.machine-shell[data-machine-theme="dark"] .source-tabs { border-bottom-color: var(--border-hairline); }
+.machine-shell[data-machine-theme="dark"] .source-line:hover { background: var(--bg-subtle) !important; }
+
+.machine-shell[data-machine-theme="dark"] .editor-tab-hint,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-evidence,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-evidence > section,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-proto,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-metadata,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-constants,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions,
+.machine-shell[data-machine-theme="dark"] .heap-canvas-status,
+.machine-shell[data-machine-theme="dark"] .heap-legend,
+.machine-shell[data-machine-theme="dark"] .ram-map,
+.machine-shell[data-machine-theme="dark"] .ram-legend,
+.machine-shell[data-machine-theme="dark"] .pane-tabs,
+.machine-shell[data-machine-theme="dark"] .pane-tabs button {
+  color: var(--ink-secondary) !important;
+  background: var(--bg-surface) !important;
+  border-color: var(--border-hairline) !important;
+}
+.machine-shell[data-machine-theme="dark"] .compiler-lab-metadata dt,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-metadata dd,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-constants,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button > span,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions code,
+.machine-shell[data-machine-theme="dark"] .heap-canvas-status,
+.machine-shell[data-machine-theme="dark"] .heap-legend,
+.machine-shell[data-machine-theme="dark"] .ram-address,
+.machine-shell[data-machine-theme="dark"] .ram-legend,
+.machine-shell[data-machine-theme="dark"] .pane-tabs .editor-tab-hint {
+  color: var(--ink-secondary) !important;
+}
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions code,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-metadata dd,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-constants,
+.machine-shell[data-machine-theme="dark"] .heap-canvas-status,
+.machine-shell[data-machine-theme="dark"] .ram-address,
+.machine-shell[data-machine-theme="dark"] .ram-legend { background: var(--bg-surface) !important; }
+
+/* Complete dark-theme Explore surface contract. */
+.machine-shell[data-machine-theme="dark"] :is(.compiler-lab, .memory-lab, .gc-lab, .explore-view, .reference-pane) {
+  --text: var(--ink-primary);
+  --muted: var(--ink-secondary);
+  --surface: var(--bg-surface);
+  --chrome: var(--bg-chrome);
+  --selected: var(--bg-selected);
+  --border: var(--border-hairline);
+  --accent: var(--ink-link);
+}
+.machine-shell[data-machine-theme="dark"] :is(.compiler-lab, .memory-lab, .gc-lab, .explore-view, .reference-pane,
+  .compiler-lab-evidence > section, .compiler-lab-proto, .compiler-lab-source, .compiler-lab-source pre,
+  .compiler-lab-instructions, .compiler-lab-instructions button, .compiler-lab-metadata,
+  .compiler-lab-constants, .memory-lab__struct, .memory-lab__facts div, .memory-lab__bytes li,
+  .gc-lab__panel, .gc-lab__stats div, .gc-lab__objects li, .trace-diffs, .trace-diffs button,
+  .bit-group-name, .bit-group-bits, .bit-group-bits span, .ram-map, .ram-empty, .ram-legend,
+  .heap-canvas-status, .pane-tabs, .pane-tabs button) {
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border-color: var(--border-hairline);
+}
+.machine-shell[data-machine-theme="dark"] :is(.compiler-lab-header > p, .compiler-lab-note, .compiler-lab-eyebrow,
+  .compiler-lab-proto summary span, .compiler-lab-metadata dt, .compiler-lab-metadata dd,
+  .compiler-lab-constants, .compiler-lab-instructions button > span, .editor-tab-hint,
+  .memory-lab__header p, .memory-lab__meta, .memory-lab__address, .memory-lab__struct summary span,
+  .memory-lab__facts dt, .memory-lab__bytes li span, .memory-lab__unavailable,
+  .gc-lab__eyebrow, .gc-lab__caveat, .gc-lab__muted, .gc-lab__stats dt, .gc-lab__notice,
+  .trace-diffs > strong, .trace-diffs > strong small, .trace-diffs b,
+  .trace-diffs > small, .trace-diff-empty, .bit-group-name, .bit-group-bits span,
+  .bit-legend, .heap-canvas-status, .heap-legend, .ram-address, .ram-legend,
+  .pane-tabs button, .pane-tabs .editor-tab-hint) {
+  color: var(--ink-secondary);
+}
+.machine-shell[data-machine-theme="dark"] :is(.compiler-lab-instructions code, .trace-diffs code,
+  .memory-lab__address strong, .gc-lab__tag--collector-step) { color: var(--ink-link); }
+.machine-shell[data-machine-theme="dark"] .trace-diffs del { color: var(--state-free-ink); }
+.machine-shell[data-machine-theme="dark"] .trace-diffs ins { color: var(--state-write-ink); }
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button:hover,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button:focus-visible,
+.machine-shell[data-machine-theme="dark"] .trace-diffs button:hover,
+.machine-shell[data-machine-theme="dark"] .pane-tabs button.selected-tab { background: var(--bg-selected); }
+.machine-shell[data-machine-theme="dark"] .source-tabs,
+.machine-shell[data-machine-theme="dark"] .source-code,
+.machine-shell[data-machine-theme="dark"] .source-line,
+.machine-shell[data-machine-theme="dark"] .source-line code,
+.machine-shell[data-machine-theme="dark"] .line-number {
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+}
+.machine-shell[data-machine-theme="dark"] .line-number { color: var(--ink-secondary); border-right-color: var(--border-hairline); }
+.machine-shell[data-machine-theme="dark"] .source-tabs { border-bottom-color: var(--border-hairline); }
+.machine-shell[data-machine-theme="dark"] .source-line:hover { background: var(--bg-subtle); }
+
+/* Exact dark Explore contrast fixes for 13 audited text/surface combinations. */
+.machine-shell[data-machine-theme="dark"] .compiler-lab-evidence,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-evidence > section,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-proto,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-metadata,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-constants,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions,
+.machine-shell[data-machine-theme="dark"] .trace-diffs,
+.machine-shell[data-machine-theme="dark"] .ram-map,
+.machine-shell[data-machine-theme="dark"] .ram-empty,
+.machine-shell[data-machine-theme="dark"] .ram-legend,
+.machine-shell[data-machine-theme="dark"] .heap-canvas-status,
+.machine-shell[data-machine-theme="dark"] .heap-legend,
+.machine-shell[data-machine-theme="dark"] .pane-tabs,
+.machine-shell[data-machine-theme="dark"] .pane-tabs button {
+  color: var(--ink-secondary) !important;
+  background: var(--bg-surface) !important;
+  border-color: var(--border-hairline) !important;
+}
+.machine-shell[data-machine-theme="dark"] .compiler-lab-proto,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-metadata,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-constants,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions li,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button > *,
+.machine-shell[data-machine-theme="dark"] .trace-diffs,
+.machine-shell[data-machine-theme="dark"] .trace-diffs > *,
+.machine-shell[data-machine-theme="dark"] .trace-diffs button,
+.machine-shell[data-machine-theme="dark"] .trace-diffs button > *,
+.machine-shell[data-machine-theme="dark"] .ram-map,
+.machine-shell[data-machine-theme="dark"] .ram-map > *,
+.machine-shell[data-machine-theme="dark"] .ram-address,
+.machine-shell[data-machine-theme="dark"] .ram-empty,
+.machine-shell[data-machine-theme="dark"] .ram-legend,
+.machine-shell[data-machine-theme="dark"] .ram-legend span,
+.machine-shell[data-machine-theme="dark"] .heap-canvas-status,
+.machine-shell[data-machine-theme="dark"] .heap-legend,
+.machine-shell[data-machine-theme="dark"] .heap-legend span,
+.machine-shell[data-machine-theme="dark"] .pane-tabs,
+.machine-shell[data-machine-theme="dark"] .pane-tabs button,
+.machine-shell[data-machine-theme="dark"] .pane-tabs .editor-tab-hint {
+  color: var(--ink-secondary) !important;
+  background: transparent;
+}
+.machine-shell[data-machine-theme="dark"] .compiler-lab-constants,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-metadata dd,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions code,
+.machine-shell[data-machine-theme="dark"] .heap-canvas-status,
+.machine-shell[data-machine-theme="dark"] .ram-address,
+.machine-shell[data-machine-theme="dark"] .ram-legend,
+.machine-shell[data-machine-theme="dark"] .pane-tabs .editor-tab-hint {
+  color: var(--ink-secondary) !important;
+  background: var(--bg-surface) !important;
+}
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions code,
+.machine-shell[data-machine-theme="dark"] .trace-diffs code,
+.machine-shell[data-machine-theme="dark"] .value-link,
+.machine-shell[data-machine-theme="dark"] .c-symbol-link,
+.machine-shell[data-machine-theme="dark"] .c-token.c-symbol-link { color: var(--ink-link) !important; }
+.machine-shell[data-machine-theme="dark"] .trace-diffs del { color: var(--state-free-ink) !important; }
+.machine-shell[data-machine-theme="dark"] .trace-diffs ins { color: var(--state-write-ink) !important; }
+.machine-shell[data-machine-theme="dark"] .trace-diffs button:hover,
+.machine-shell[data-machine-theme="dark"] .compiler-lab-instructions button:hover,
+.machine-shell[data-machine-theme="dark"] .pane-tabs button.selected-tab { background: var(--bg-selected) !important; }
+
+/* Dark Explore panels: Compiler, prototype, trace, symbolic, heap and GC surfaces. */
+.machine-shell[data-machine-theme="dark"] :is(.compiler-tab, .compiler-timeline, .compiler-heading, .token-strip,
+  .expdesc-list, .expdesc-row, .expdesc-detail, .proto-summary, .disassembly-heading, .proto-metadata,
+  .proto-metadata-grid section, .proto-metadata-grid section > div, .symbolic-panel, .symbolic-controls,
+  .symbolic-results, .symbolic-row, .trace-diffs, .trace-diff-empty, .table-heading, .stack-row, .gc-state-strip,
+  .heap-canvas-status, .heap-legend, .ram-map, .ram-legend, .ram-address, .pane-tabs, .pane-tabs button) {
+  color: var(--ink-secondary) !important;
+  background-color: var(--bg-surface) !important;
+  border-color: var(--border-hairline) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.compiler-heading strong, .expdesc-row strong, .expdesc-detail strong,
+  .proto-metadata-grid section > strong, .symbolic-controls > strong, .trace-diffs > strong, .proto-summary span:first-child,
+  .table-heading span) {
+  color: var(--ink-primary) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.token-strip button, .expdesc-block-chain button, .trace-diffs code,
+  .proto-metadata-grid code, .symbolic-row strong, .symbolic-controls button, .gc-state-strip .gc-state-active,
+  .expdesc-row strong, .pane-tabs button.selected-tab) {
+  color: var(--ink-link) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.token-strip button, .trace-diffs button, .symbolic-controls button,
+  .symbolic-controls select, .expdesc-row, .symbolic-row, .gc-state-strip span, .heap-access-select) {
+  background-color: var(--bg-subtle) !important;
+  color: var(--ink-secondary) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.expdesc-row:hover, .expdesc-selected, .token-strip button:hover,
+  .trace-diffs button:hover, .symbolic-row:hover, .gc-state-strip .gc-state-active, .pane-tabs button.selected-tab) {
+  background-color: var(--bg-selected) !important;
+}
+.machine-shell[data-machine-theme="dark"] .trace-diffs del { color: var(--state-free-ink) !important; }
+.machine-shell[data-machine-theme="dark"] .trace-diffs ins { color: var(--state-write-ink) !important; }
+.machine-shell[data-machine-theme="dark"] .trace-diffs b { color: var(--ink-muted) !important; }
+.machine-shell[data-machine-theme="dark"] :is(.trace-strip, .trace-event-list, .trace-event-list button, .ram-controls,
+  .ram-controls button, .source-tabs button, .stack-tabs, .ram-mode-strip, .stack-tabs button, .ram-mode-strip button) {
+  color: var(--ink-secondary) !important;
+  background-color: var(--bg-surface) !important;
+  border-color: var(--border-hairline) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.trace-event-list button, .ram-controls button.selected-tab,
+  .ram-mode-strip button.selected-tab, .stack-tabs button.selected-tab, .source-tabs button.active-source-tab) {
+  background-color: var(--bg-selected) !important;
+  color: var(--ink-primary) !important;
+}
+.machine-shell[data-machine-theme="dark"] .proto-metadata summary { color: var(--ink-primary) !important; }
+.machine-shell[data-machine-theme="dark"] :is(.section-label, .trace-strip, .trace-detail, .gc-inspector, .gc-inspector > summary,
+  .gc-summary, .gc-lists, .gc-lists section, .gc-lists section > div) {
+  color: var(--ink-secondary) !important;
+  background-color: var(--bg-surface) !important;
+  border-color: var(--border-hairline) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.trace-detail strong, .gc-lists section > strong, .gc-inspector > summary,
+  .section-label > span) {
+  color: var(--ink-primary) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.trace-detail code, .trace-detail span, .gc-summary span, .gc-lists section > strong small) {
+  color: var(--ink-secondary) !important;
+}
+.machine-shell[data-machine-theme="dark"] .gc-lists section > strong small { color: var(--ink-muted) !important; }
+.machine-shell[data-machine-theme="dark"] .gc-event-strip strong { color: var(--ink-secondary) !important; }
+.machine-shell[data-machine-theme="dark"] :is(.pane-footer span, .disassembly-table span, .disassembly-row span,
+  .disassembly-heading span, .symbolic-controls span, .symbolic-row span, .symbolic-row code, .compiler-tab span,
+  .compiler-tab small, .gc-inspector span, .expdesc-row span, .proto-summary span, .gc-event-strip span,
+  .gc-event-strip button, .ram-controls span, .ram-mode-strip span, .stack-tabs span) {
+  color: var(--ink-secondary) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.disasm-pc, .disasm-line, .disasm-raw-hex, .disasm-opcode, .disasm-operands, .stack-location) {
+  color: var(--ink-secondary) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.bytecode-row span, .bytecode-row, .bytecode-row code) {
+  color: var(--ink-secondary) !important;
+}
+.machine-shell[data-machine-theme="dark"] :is(.stack-row > span, .stack-row.stack-reserved, .stack-row.stack-reserved .value-link) {
+  color: var(--ink-secondary) !important;
+}
+.machine-shell[data-machine-theme="dark"] .stack-marker span { color: var(--ink-secondary) !important; }

@@ -108,8 +108,7 @@ test("text contrast meets WCAG 2.2 AA in Machine and Learn views in both themes"
   }
 });
 
-// Known gap: Explore views (Compiler, Memory, GC, Reference) still use light-only surfaces and C-source colors in dark theme.
-test.fixme("text contrast meets WCAG 2.2 AA in Explore views in both themes", async ({ page }) => {
+test("text contrast meets WCAG 2.2 AA in Explore views in both themes", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await ready(page);
   const nav = page.getByRole("navigation", { name: "Workspace view" });

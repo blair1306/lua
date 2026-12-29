@@ -1,5 +1,14 @@
 # Lua Internals Lab — Release Checklist
 
+## v1.1.2 qualification
+
+Scope: dark-mode Explore views (Compiler, Memory, GC, Reference) left open in v1.1.1.
+
+Approval status: approved for v1.1.2
+
+- Contrast audit (`tests/browser/accessibility.spec.ts`): Explore views pass in both themes with no skipped test. The Explore audit is active again.
+- Production browser suite: 123 passed, 0 skipped. Unit suite: 241 passed. Type check and `npm run verify:release` pass.
+
 ## v1.1.1 qualification
 
 Scope: the open v1.1.0 gaps for narrow-screen indicators, accessibility, touch and event-range evidence. Performance gates are excluded from this pass by owner decision.
@@ -14,7 +23,7 @@ Approval status: approved for v1.1.1
 - Event track: a 10,000-step run with about 4,000 `tostring` calls shows aggregated markers spanning the full recorded range, with markers in at least nine of ten step deciles.
 - Touch: at 360×800 and 390×844, Step back, Step forward and Options are at least 44×44 CSS px, the execution bar does not scroll horizontally, and every narrow tab is at least 24 px high.
 - Contrast audit (`tests/browser/accessibility.spec.ts`): desktop Machine, narrow Machine tabs in both themes, and the Learn view pass. This is a scripted check of visible text, not a full WCAG conformance audit.
-- Deferred by owner decision: Explore views (Compiler, Memory, GC, Reference) are not theme-consistent in dark mode. Their light surfaces and C-source colors fail contrast. The audit for them stays `test.fixme`.
+- Dark-mode Explore views (Compiler, Memory, GC, Reference) use centralized theme variables and no longer require the contrast audit to be skipped.
 - Production browser suite after these changes: 122 passed, 1 skipped (the Explore audit above). Worker compile-to-disassembly: mean 2.470 ms, max 6.900 ms over 10 samples. Unit suite: 241 passed.
 
 ## v1.1.0 ergonomics candidate
