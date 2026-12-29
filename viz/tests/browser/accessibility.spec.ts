@@ -150,3 +150,17 @@ test("text contrast meets WCAG 2.2 AA in the interactive GC flow in both themes"
     await audit(page, "GC interactive flow", theme);
   }
 });
+
+test("text contrast meets WCAG 2.2 AA in the interactive compiler flow in both themes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ready(page);
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await page.getByText("Explore captured execution and labs", { exact: true }).click();
+  await page.getByText("Explore Lua internals laboratories", { exact: true }).click();
+  await page.getByLabel("Laboratory module").selectOption("compiler");
+  for (const theme of ["dark", "light"] as const) {
+    const current = await page.locator("main").getAttribute("data-machine-theme");
+    if (current !== theme) await page.getByRole("button", { name: theme === "dark" ? "Dark theme" : "Light theme", exact: true }).click();
+    await audit(page, "Compiler flow", theme);
+  }
+});

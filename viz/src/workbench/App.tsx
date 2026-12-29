@@ -41,6 +41,7 @@ import { MachineDiagram } from "./MachineDiagram";
 import { InstructionVisual } from "./InstructionVisual";
 import { InstructionPlayback } from "./InstructionPlayback";
 import { GCInteractiveFlow } from "./GCInteractiveFlow";
+import { CompilerFlow } from "./CompilerFlow";
 import { HeapGraph } from "./HeapGraph";
 import { StateComparisonView } from "./StateComparisonView";
 import { TablesLab } from "./TablesLab";
@@ -3543,10 +3544,24 @@ function App() {
             case "coroutines":
               return <CoroutinesLab threads={threads} snapshot={inspectedThread?.snapshot ?? snapshot} transition={displayedTransition} />;
             case "compiler":
-              return <CompilerLab source={code} protos={allProtos} onSelectInstruction={({ proto, instruction }) => {
-                setSelectedProtoAddress(proto.address);
-                setSelectedPc(instruction.pc);
-              }} />;
+              return <>
+                <CompilerFlow
+                  tokens={compilerTokens}
+                  expdescTraces={expdescTraces.map(({ trace }) => trace)}
+                  proto={activeProto}
+                  instruction={displayedDecoded}
+                  selectedHook={traceCursor}
+                  onSelectHook={setTraceCursor}
+                  onSelectPc={(pc) => {
+                    if (activeProto) setSelectedProtoAddress(activeProto.address);
+                    setSelectedPc(pc);
+                  }}
+                />
+                <CompilerLab source={code} protos={allProtos} onSelectInstruction={({ proto, instruction }) => {
+                  setSelectedProtoAddress(proto.address);
+                  setSelectedPc(instruction.pc);
+                }} />
+              </>;
             case "memory":
               return <MemoryLab abi={abi} blocks={blocks} address={memoryTarget?.address} bytes={memoryTarget ? hexBytes : undefined} />;
           }

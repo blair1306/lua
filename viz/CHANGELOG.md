@@ -1,5 +1,13 @@
 # Lua Internals Lab — Release notes
 
+## 1.4.0
+
+- The Compiler lab now opens with an interactive pipeline: captured llex.c tokens, parser expression states (expdesc), prototype constants, upvalues and locals, and the decoded bytecode instruction.
+- Click a token, expression snapshot or prototype instruction to inspect it, and step the pipeline stages with play/pause. Reduced-motion preference keeps manual navigation without automatic motion.
+- The compiler flow is contrast-checked in both themes.
+
+See the [qualification record](RELEASE.md).
+
 ## 1.3.0
 
 - The Garbage collection lab now opens with an interactive GC flow: the live collector state strip, white/gray/black object counts from the captured GC lists, and the recent captured collector events.

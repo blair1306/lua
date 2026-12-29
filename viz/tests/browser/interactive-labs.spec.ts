@@ -24,3 +24,16 @@ test("interactive GC flow renders captured evidence", async ({ page }) => {
   await expect(gc.getByRole("heading", { name: "Tri-color object summary" })).toBeVisible();
   await expect(gc.getByRole("heading", { name: "Captured collector events" })).toBeVisible();
 });
+
+test("interactive compiler flow renders captured evidence", async ({ page }) => {
+  await waitReady(page);
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await expect.poll(async () => Number((await page.locator(".timeline-current").innerText()).match(/(\d+)/)?.[1] ?? -1)).toBe(1);
+  await openLabs(page);
+  await page.getByLabel("Laboratory module").selectOption("compiler");
+  const compiler = page.locator(".compiler-flow");
+  await expect(compiler.getByRole("heading", { name: "Compiler flow" })).toBeVisible();
+  await expect(compiler.getByRole("list", { name: "Compiler pipeline stages" })).toBeVisible();
+  await expect(compiler.getByRole("heading", { name: /Tokens/ })).toBeVisible();
+  await expect(compiler.getByRole("heading", { name: /Expression states/ })).toBeVisible();
+});

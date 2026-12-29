@@ -1,5 +1,15 @@
 # Lua Internals Lab — Release Checklist
 
+## v1.4.0 qualification
+
+Scope: interactive compiler pipeline visualization from captured traces and prototype evidence.
+
+Approval status: approved for v1.4.0
+
+- The Compiler lab adds a four-stage pipeline (tokens, expression states, prototype data, bytecode) with captured-vs-static labelling, selectable rows and reduced-motion-safe playback.
+- Contrast audit covers the open compiler flow in both themes. Production browser suite: 129 passed, 0 skipped. Unit suite: 256 passed. Type check and release verification pass.
+- This is a hobby project maintained in spare time and shared as-is; the checks here are scripted and practical, not a formal audit.
+
 ## v1.3.0 qualification
 
 Scope: interactive garbage collector flow for captured GC evidence.
