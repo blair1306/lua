@@ -42,6 +42,7 @@ import { InstructionVisual } from "./InstructionVisual";
 import { InstructionPlayback } from "./InstructionPlayback";
 import { GCInteractiveFlow } from "./GCInteractiveFlow";
 import { CompilerFlow } from "./CompilerFlow";
+import { CoroutineFlow } from "./CoroutineFlow";
 import { HeapGraph } from "./HeapGraph";
 import { StateComparisonView } from "./StateComparisonView";
 import { TablesLab } from "./TablesLab";
@@ -3542,7 +3543,19 @@ function App() {
                 <GCLab snapshot={gc} listPage={gcListPage} inspection={selectedObject} traces={traces} />
               </>;
             case "coroutines":
-              return <CoroutinesLab threads={threads} snapshot={inspectedThread?.snapshot ?? snapshot} transition={displayedTransition} />;
+              return <>
+                <CoroutineFlow
+                  threads={threads}
+                  snapshot={inspectedThread?.snapshot ?? snapshot}
+                  transition={displayedTransition}
+                  onSelectThread={(address) => inspectThread(address)}
+                  onSelectRegister={(register) => {
+                    setSelectedRegister(register);
+                    focusMachineArea("calls");
+                  }}
+                />
+                <CoroutinesLab threads={threads} snapshot={inspectedThread?.snapshot ?? snapshot} transition={displayedTransition} />
+              </>;
             case "compiler":
               return <>
                 <CompilerFlow

@@ -37,3 +37,15 @@ test("interactive compiler flow renders captured evidence", async ({ page }) => 
   await expect(compiler.getByRole("heading", { name: /Tokens/ })).toBeVisible();
   await expect(compiler.getByRole("heading", { name: /Expression states/ })).toBeVisible();
 });
+
+test("interactive coroutine flow renders captured evidence", async ({ page }) => {
+  await waitReady(page);
+  await page.getByRole("button", { name: "Step forward", exact: true }).click();
+  await expect.poll(async () => Number((await page.locator(".timeline-current").innerText()).match(/(\d+)/)?.[1] ?? -1)).toBe(1);
+  await openLabs(page);
+  await page.getByLabel("Laboratory module").selectOption("coroutines");
+  const coroutines = page.locator(".coroutine-flow");
+  await expect(coroutines.getByRole("heading", { name: "Call stack & coroutine flow" })).toBeVisible();
+  await expect(coroutines.getByRole("heading", { name: /Thread lanes/ })).toBeVisible();
+  await expect(coroutines.getByRole("heading", { name: "Selected thread evidence" })).toBeVisible();
+});

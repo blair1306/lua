@@ -1,0 +1,318 @@
+.coroutine-flow {
+  --cf-ink: var(--ink-primary, #1e293b);
+  --cf-ink-secondary: var(--ink-secondary, #41546c);
+  --cf-surface: var(--bg-surface, #fff);
+  --cf-subtle: var(--bg-subtle, #f5f7fb);
+  --cf-chrome: var(--bg-chrome, #edf1f6);
+  --cf-selected: var(--bg-selected, #e6effc);
+  --cf-line: var(--border-hairline, #ccd5e2);
+  --cf-line-strong: var(--border-strong, #8494ab);
+  --cf-link: var(--ink-link, #245b9c);
+  --cf-pc-bg: var(--state-pc-bg, #fff0ce);
+  --cf-pc-ink: var(--state-pc-ink, #6d4407);
+  --cf-read-bg: var(--state-read-bg, #e6effc);
+  --cf-read-ink: var(--state-read-ink, #254e85);
+  --cf-write-bg: var(--state-write-bg, #e2f7eb);
+  --cf-write-ink: var(--state-write-ink, #176043);
+  display: grid;
+  gap: 0.85rem;
+  min-width: 0;
+  padding: 0.9rem;
+  border: 1px solid var(--cf-line);
+  border-radius: 8px;
+  background: var(--cf-surface);
+  color: var(--cf-ink);
+}
+
+.coroutine-flow__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--cf-line);
+}
+.coroutine-flow h2,
+.coroutine-flow h3,
+.coroutine-flow h4,
+.coroutine-flow p,
+.coroutine-flow dl { margin: 0; }
+.coroutine-flow h2 { font-size: 1.1rem; }
+.coroutine-flow h3 { font-size: 0.92rem; }
+.coroutine-flow h4 { font-size: 0.84rem; }
+.coroutine-flow h3 span,
+.coroutine-flow h4 span { color: var(--cf-ink-secondary); font-size: 0.75rem; font-weight: 400; }
+.coroutine-flow__eyebrow {
+  margin-bottom: 0.2rem;
+  color: var(--cf-ink-secondary);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.coroutine-flow__note,
+.coroutine-flow__status {
+  color: var(--cf-ink-secondary);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+.coroutine-flow__note { margin-top: 0.2rem; max-width: 38rem; }
+
+.coroutine-flow__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.coroutine-flow button {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--cf-line-strong);
+  border-radius: 4px;
+  background: var(--cf-surface);
+  color: var(--cf-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.coroutine-flow button:disabled {
+  background: var(--cf-subtle);
+  color: var(--cf-ink-secondary);
+  cursor: default;
+}
+.coroutine-flow button:focus-visible {
+  outline: 2px solid var(--cf-link);
+  outline-offset: 2px;
+}
+.coroutine-flow__control[aria-pressed="true"] {
+  border-color: var(--cf-link);
+  background: var(--cf-selected);
+  font-weight: 700;
+}
+
+.coroutine-flow__unavailable {
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--cf-line);
+  border-left: 3px solid var(--cf-pc-ink);
+  border-radius: 4px;
+  background: var(--cf-subtle);
+  color: var(--cf-ink-secondary);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.coroutine-flow__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.5fr);
+  align-items: start;
+  gap: 0.85rem;
+}
+.coroutine-flow__pane {
+  display: grid;
+  align-content: start;
+  gap: 0.55rem;
+  min-width: 0;
+  padding: 0.7rem;
+  border: 1px solid var(--cf-line);
+  border-radius: 6px;
+  background: var(--cf-chrome);
+}
+.coroutine-flow__subpane {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--cf-line);
+}
+.coroutine-flow__lanes,
+.coroutine-flow__frames,
+.coroutine-flow__registers,
+.coroutine-flow__changes {
+  display: grid;
+  gap: 0.4rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.coroutine-flow__lane,
+.coroutine-flow__frame {
+  display: grid;
+  gap: 0.3rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.55rem 0.65rem;
+  background: var(--cf-subtle);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.coroutine-flow__lane[aria-current="true"] {
+  border-left: 3px solid var(--cf-pc-ink);
+  background: var(--cf-pc-bg);
+}
+.coroutine-flow__lane[aria-pressed="true"] {
+  border-color: var(--cf-link);
+  background: var(--cf-selected);
+}
+.coroutine-flow__lane[aria-current="true"][aria-pressed="true"] {
+  border-left-color: var(--cf-pc-ink);
+  background: var(--cf-pc-bg);
+}
+.coroutine-flow__lane-title,
+.coroutine-flow__frame-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.coroutine-flow__lane-meta,
+.coroutine-flow__frame-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.7rem;
+  color: var(--cf-ink-secondary);
+  font-size: 0.76rem;
+}
+.coroutine-flow__badge,
+.coroutine-flow__status-pill {
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--cf-line-strong);
+  border-radius: 999px;
+  background: var(--cf-surface);
+  color: var(--cf-ink-secondary);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+.coroutine-flow__badge--active {
+  border-color: var(--cf-pc-ink);
+  background: var(--cf-pc-bg);
+  color: var(--cf-pc-ink);
+}
+.coroutine-flow__frame[aria-current="true"] {
+  border-left: 3px solid var(--cf-pc-ink);
+  background: var(--cf-pc-bg);
+}
+.coroutine-flow__frame[aria-pressed="true"] {
+  border-color: var(--cf-link);
+}
+.coroutine-flow__frame[aria-current="true"][aria-pressed="true"] {
+  border-left-color: var(--cf-pc-ink);
+}
+
+.coroutine-flow__lane[data-focused="true"],
+.coroutine-flow__frame[data-focused="true"] {
+  border-color: var(--cf-link);
+}
+.coroutine-flow.is-animating .coroutine-flow__lane[data-focused="true"],
+.coroutine-flow.is-animating .coroutine-flow__frame[data-focused="true"] {
+  animation: coroutine-flow-focus 1s ease-in-out infinite;
+}
+@keyframes coroutine-flow-focus {
+  0%, 100% { background-color: var(--cf-selected); }
+  50% { background-color: var(--cf-pc-bg); }
+}
+
+.coroutine-flow__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.4rem;
+}
+.coroutine-flow__facts div {
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--cf-line);
+  border-radius: 4px;
+  background: var(--cf-subtle);
+}
+.coroutine-flow__facts dt {
+  color: var(--cf-ink-secondary);
+  font-size: 0.72rem;
+}
+.coroutine-flow__facts dd {
+  margin: 0.15rem 0 0;
+  font-size: 0.8rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.coroutine-flow__registers {
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+}
+.coroutine-flow__register {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+  padding: 0.5rem 0.6rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.coroutine-flow__register[aria-pressed="true"] {
+  outline: 2px solid var(--cf-link);
+  outline-offset: 1px;
+}
+.coroutine-flow__register-name {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-weight: 700;
+}
+.coroutine-flow__register-value { font-size: 0.82rem; }
+.coroutine-flow__register-meta,
+.coroutine-flow__register-access { font-size: 0.72rem; }
+
+.coroutine-flow__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.coroutine-flow__legend span,
+.coroutine-flow__changes li,
+.coroutine-flow [data-access="read"],
+.coroutine-flow [data-access="write"],
+.coroutine-flow [data-access="read-write"] {
+  border-radius: 4px;
+}
+.coroutine-flow__legend span {
+  padding: 0.15rem 0.45rem;
+  border: 1px solid currentColor;
+}
+.coroutine-flow [data-access="read"] {
+  border-color: var(--cf-read-ink);
+  background: var(--cf-read-bg);
+  color: var(--cf-read-ink);
+}
+.coroutine-flow [data-access="write"] {
+  border-color: var(--cf-write-ink);
+  background: var(--cf-write-bg);
+  color: var(--cf-write-ink);
+}
+.coroutine-flow [data-access="read-write"] {
+  border-color: var(--cf-read-ink);
+  border-left: 3px solid var(--cf-read-ink);
+  background: var(--cf-write-bg);
+  color: var(--cf-write-ink);
+}
+.coroutine-flow__changes li {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.45rem 0.55rem;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .coroutine-flow { padding: 0.65rem; }
+  .coroutine-flow__layout { grid-template-columns: 1fr; }
+  .coroutine-flow__registers { grid-template-columns: 1fr; }
+  .coroutine-flow__header { display: grid; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coroutine-flow *,
+  .coroutine-flow *::before,
+  .coroutine-flow *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

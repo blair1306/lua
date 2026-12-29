@@ -1,5 +1,15 @@
 # Lua Internals Lab — Release Checklist
 
+## v1.5.0 qualification
+
+Scope: call stack and coroutine flow visualization from captured threads, frames and transition changes.
+
+Approval status: approved for v1.5.0
+
+- The Coroutines lab adds thread lanes, selected-thread call frames and registers, transition-backed read/write highlights, selectable lanes and registers, and reduced-motion-safe focus stepping.
+- Contrast audit covers the open coroutine flow in both themes. Production browser suite: 131 passed, 0 skipped. Unit suite: 266 passed. Type check and release verification pass.
+- This is a hobby project maintained in spare time and shared as-is; the checks here are scripted and practical, not a formal audit.
+
 ## v1.4.0 qualification
 
 Scope: interactive compiler pipeline visualization from captured traces and prototype evidence.

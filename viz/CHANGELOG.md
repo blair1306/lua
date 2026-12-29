@@ -1,5 +1,13 @@
 # Lua Internals Lab — Release notes
 
+## 1.5.0
+
+- The Coroutines lab now opens with a call-stack and coroutine flow: captured thread lanes with the active thread highlighted, its call frames and registers, and read/write highlights from the current transition.
+- Click a thread lane or register to inspect it, and step visual focus between captured lanes and frames. Reduced-motion preference keeps manual focus stepping without automatic motion.
+- The coroutine flow is contrast-checked in both themes.
+
+See the [qualification record](RELEASE.md).
+
 ## 1.4.0
 
 - The Compiler lab now opens with an interactive pipeline: captured llex.c tokens, parser expression states (expdesc), prototype constants, upvalues and locals, and the decoded bytecode instruction.
