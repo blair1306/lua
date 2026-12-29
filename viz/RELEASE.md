@@ -6,6 +6,8 @@ Scope: dark-mode Explore views (Compiler, Memory, GC, Reference) left open in v1
 
 Approval status: approved for v1.1.2
 
+This is a hobby project maintained in spare time and shared as-is. Do not worry too much about formal sign-off or full conformance; the checks here are scripted and practical, not a formal audit.
+
 - Contrast audit (`tests/browser/accessibility.spec.ts`): Explore views pass in both themes with no skipped test. The Explore audit is active again.
 - Production browser suite: 123 passed, 0 skipped. Unit suite: 241 passed. Type check and `npm run verify:release` pass.
 

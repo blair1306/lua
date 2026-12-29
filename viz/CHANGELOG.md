@@ -5,6 +5,8 @@
 - Dark-mode Explore views (Compiler, Memory, GC, Reference) use theme variables for their panels, traces, heap, RAM and GC surfaces. Light-theme greys in these views were darkened to meet 4.5:1 text contrast.
 - The Explore contrast audit now runs in both themes and is no longer skipped.
 
+This is a hobby project maintained in spare time and shared as-is. Do not worry too much about formal sign-off or full conformance; the checks above are scripted and practical, not a formal audit.
+
 See the [qualification record](RELEASE.md).
 
 ## 1.1.1
