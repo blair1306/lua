@@ -25,4 +25,16 @@ describe("MemoryObjectExplorer", () => {
     expect(html).toContain("Object inspection unavailable for this address");
     expect(html).not.toContain("strong</strong>");
   });
+  it("distinguishes supplied incoming edges and warns when inspection was truncated", () => {
+    const html = renderToStaticMarkup(<MemoryObjectExplorer blocks={blocks}
+      inspection={{
+        ...inspection, references: [], truncated: true,
+        incoming: [{ address: 0x9876, objectId: "root", kind: "table",
+          label: "owner", relationship: "strong" }],
+      }} selectedAddress={0x1234} onSelectAddress={() => {}} />);
+    expect(html).toContain('aria-label="Incoming reference"');
+    expect(html).toContain("0x00009876");
+    expect(html).toContain("other references may exist");
+    expect(html).not.toContain('aria-label="Outgoing reference"');
+  });
 });
