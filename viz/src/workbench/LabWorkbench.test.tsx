@@ -3,11 +3,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { chooseLuaLabModule, LabWorkbench, LUA_LAB_MODULES } from "./LabWorkbench";
 
 describe("LabWorkbench", () => {
-  it("offers all seven typed modules and does not render a lab before selection", () => {
+  it("offers all eight typed modules and does not render a lab before selection", () => {
     const renderLab = vi.fn(() => <div>Lab body</div>);
     const html = renderToStaticMarkup(<LabWorkbench renderLab={renderLab} />);
 
-    expect(LUA_LAB_MODULES).toHaveLength(7);
+    expect(LUA_LAB_MODULES).toHaveLength(8);
     expect(html).toContain('aria-label="Laboratory module"');
     expect(html).toContain("Select a module to open its workspace.");
     expect(renderLab).not.toHaveBeenCalled();

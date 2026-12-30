@@ -56,6 +56,8 @@ export type LearningChallengeProps = {
   transition?: LuaTransition | null;
   snapshot?: LuaSnapshot | null;
   gc?: LuaGcSnapshot | null;
+  source?: string;
+  programLoadPending?: boolean;
   onLoadSource?: (source: string) => void;
   onStep?: () => void;
   className?: string;
@@ -305,6 +307,8 @@ export function LearningChallenges({
   transition,
   snapshot,
   gc,
+  source,
+  programLoadPending = false,
   onLoadSource,
   onStep,
   className,
@@ -340,6 +344,10 @@ export function LearningChallenges({
 
   useEffect(() => {
     if (!selected || !awaiting[selected.id]) return;
+    if (programLoadPending || source !== undefined && source !== selected.source
+      || !snapshot || snapshot.step === 0 || !evidence) return;
+    if (baselines[selected.id]?.step !== null && baselines[selected.id]?.step !== undefined
+      && evidence.transition.toStep <= baselines[selected.id]!.step!) return;
     const predictionId = predictions[selected.id];
     if (!predictionId) return;
     const evaluated = compareLearningPrediction(selected, predictionId, evidence);
@@ -354,7 +362,7 @@ export function LearningChallenges({
       setAwaiting((old) => ({ ...old, [selected.id]: false }));
       setStats((old) => ({ score: old.score + (evaluated.status === "match" ? 1 : 0), attempts: old.attempts + 1 }));
     }
-  }, [awaiting, evidence, predictions, selected]);
+  }, [awaiting, evidence, predictions, selected, source, programLoadPending, snapshot, baselines]);
 
   const phase: LearningPhase = selected
     ? results[selected.id] ? "compare" : awaiting[selected.id] ? "run" : "predict"
@@ -400,6 +408,17 @@ export function LearningChallenges({
   };
 
   const stepToCompare = (challenge: LearningChallenge) => {
+    if (source !== undefined && source !== challenge.source) {
+      setMessages((old) => ({ ...old, [challenge.id]: "Load this challenge's example before comparing evidence." }));
+      return;
+    }
+    if (programLoadPending || !snapshot) {
+      setMessages((old) => ({ ...old, [challenge.id]: "Wait for the example to compile before stepping." }));
+      return;
+    }
+    setBaselines((old) => ({ ...old, [challenge.id]: {
+      challengeId: challenge.id, step: snapshot.step, gc: gc ?? null,
+    } }));
     setResults((old) => ({ ...old, [challenge.id]: undefined }));
     setMessages((old) => ({ ...old, [challenge.id]: undefined }));
     setAwaiting((old) => ({ ...old, [challenge.id]: true }));

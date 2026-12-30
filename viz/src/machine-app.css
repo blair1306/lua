@@ -336,6 +336,30 @@
 .machine-shell .machine-v2-operation-stack > .machine-v2-pane,
 .machine-shell .machine-v2-object-composite > .machine-v2-object-pane { flex: 0 0 auto; }
 .machine-shell .machine-v2-investigation-tools { flex: 0 0 auto; }
+.machine-v2-quick-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  background: var(--bg-surface);
+}
+.machine-v2-quick-tools button {
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  cursor: pointer;
+  font: inherit;
+}
+.machine-v2-quick-tools button[aria-current="true"] { border-color: var(--ink-link); background: var(--bg-selected); }
+.machine-v2-quick-tools button:focus-visible { outline: 2px solid var(--ink-link); outline-offset: 2px; }
+@media (max-width: 820px) {
+  .machine-v2-quick-tools button { min-height: 44px; }
+}
 .machine-entry-instruction {
   display: grid;
   gap: 6px;

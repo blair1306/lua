@@ -15,11 +15,11 @@ test("layout qualification across viewport sizes, both themes and Chrome page zo
     const zoomControl = settings.locator("#zoomLevel");
     const page = await context.newPage();
     await ready(page);
-    for (const theme of ["dark", "light"]) {
-      if (theme === "light") {
+    for (const theme of ["light", "dark"]) {
+      if (theme === "dark") {
         await zoomControl.selectOption("1");
         await page.setViewportSize({ width: 1440, height: 900 });
-        await page.getByRole("button", { name: "Light theme" }).click();
+        await page.getByRole("button", { name: "Dark theme" }).click();
       }
       await expect(page.locator("main")).toHaveAttribute("data-machine-theme", theme);
       for (const zoom of [1, 1.25, 1.5]) {

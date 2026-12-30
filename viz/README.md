@@ -2,13 +2,13 @@
 
 Lua Internals Lab is a browser workbench for developers who want to see how Lua 5.5.1 works under the hood. It runs this repository’s Lua sources in WebAssembly using an instrumented build overlay. The original C sources stay intact.
 
-**[Open the GitHub Pages preview](https://blair1306.github.io/lua/)** / [Release notes](CHANGELOG.md) / [Qualification record](RELEASE.md)
+**[Open Lua Internals Lab](https://blair1306.github.io/lua/)** / [Release notes](CHANGELOG.md) / [Qualification record](RELEASE.md)
 
-1. Open **Machine** and press **Step**. Follow the highlighted source and bytecode, then inspect the registers and captured effects. The starter program demonstrates why changing `b.x` changes what `a.x` reads.
-2. Open **Explore** for compiler output, memory, garbage collection, or the original C implementation.
-3. Open **Learn** for the Map of Lua and all 14 guided chapters. Chapter 06 traces an addition through the VM.
+1. Open **Machine → Start here** for a six-stop journey from Lua source to garbage collection. Load the example explicitly, step the VM, and mark stops complete when evidence is available.
+2. Use **GC**, **Compiler**, **Coroutines**, **Memory**, **Libraries**, and **Challenges** for direct access to the interactive tools. The starter program demonstrates why changing `b.x` changes what `a.x` reads.
+3. Open **Explore** for the full workbench or **Learn** for the Map of Lua and all 14 guided chapters. Chapter 06 traces an addition through the VM.
 
-On phones, Step is in the bottom bar, execution settings are under **Options**, and sharing and appearance are under **More**. Open **Show history and inspectors** whenever you need Changes, Watches, Events, Console, or Raw memory.
+On phones, switch to the **Effects** pane for the learning tools. Step is in the bottom bar, execution settings are under **Options**, and sharing and appearance are under **More**. Open **Show history and inspectors** whenever you need Changes, Watches, Events, Console, or Raw memory. Light mode is the default; the appearance switch preserves your choice.
 
 ## Requirements
 

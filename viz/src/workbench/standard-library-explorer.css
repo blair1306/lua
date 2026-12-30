@@ -1,0 +1,12 @@
+.standard-library-explorer { display: grid; gap: 10px; padding: 10px; background: var(--bg-surface); color: var(--ink-primary); border: 1px solid var(--border-hairline); border-radius: 6px; }
+.standard-library-explorer h2, .standard-library-explorer h3, .standard-library-explorer p { margin: 0; }
+.standard-library-explorer header p, .standard-library-explorer li p { color: var(--ink-secondary); }
+.standard-library-explorer label { display: grid; gap: 4px; }
+.standard-library-explorer input { min-height: 36px; border: 1px solid var(--border-hairline); border-radius: 4px; background: var(--bg-surface); color: var(--ink-primary); padding: 6px; font: inherit; }
+.standard-library-explorer ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px; padding: 0; margin: 0; list-style: none; }
+.standard-library-explorer li { display: grid; align-content: start; gap: 8px; padding: 8px; border: 1px solid var(--border-hairline); border-radius: 5px; background: var(--bg-subtle); }
+.standard-library-explorer li pre { margin: 0; max-height: 110px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--ink-primary); }
+.standard-library-explorer li div { display: flex; flex-wrap: wrap; gap: 6px; }
+.standard-library-explorer button { min-height: 36px; border: 1px solid var(--border-hairline); border-radius: 4px; background: var(--bg-surface); color: var(--ink-primary); padding: 5px; cursor: pointer; font: inherit; }
+.standard-library-explorer button:disabled { cursor: not-allowed; color: var(--ink-secondary); }
+.standard-library-explorer button:focus-visible, .standard-library-explorer input:focus-visible { outline: 2px solid var(--ink-link); outline-offset: 2px; }

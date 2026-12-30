@@ -1,5 +1,15 @@
 # Lua Internals Lab — Release Checklist
 
+## v2.0.0 qualification
+
+Scope: v1.7 discoverability and light default; v1.8 memory/object explorer; v1.9 standard-library internals; v2.0 guided source-to-GC journey. Original Lua root sources remain unchanged, and `master` remains README-only.
+
+Approval status: approved for v2.0.0
+
+- New views use supplied runtime or bundled-source evidence, not inferred pointers or collector events. The guided journey never runs code automatically.
+- Browser acceptance covers direct shortcuts, a real captured `MOVE` prediction, memory selection, C-source navigation, and a narrow touch viewport. Scripted contrast checks cover the new views in both themes; these are not a formal WCAG conformance audit.
+- This is a hobby project maintained in spare time and shared as-is. Full qualification and deployment results are recorded by the tag workflow.
+
 ## v1.6.0 qualification
 
 Scope: interactive prediction challenges checked only against captured runtime evidence.

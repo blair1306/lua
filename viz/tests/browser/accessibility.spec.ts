@@ -190,3 +190,17 @@ test("text contrast meets WCAG 2.2 AA in prediction challenges in both themes", 
     await audit(page, "Learning challenges", theme);
   }
 });
+
+test("text contrast meets WCAG 2.2 AA in the journey, memory and library tools in both themes", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ready(page);
+  const tools = page.getByRole("navigation", { name: "Learning tools" });
+  for (const theme of ["light", "dark"] as const) {
+    const current = await page.locator("main").getAttribute("data-machine-theme");
+    if (current !== theme) await page.getByRole("button", { name: theme === "light" ? "Light theme" : "Dark theme", exact: true }).click();
+    for (const [label, name] of [["Start here", "Journey"], ["Memory", "Memory explorer"], ["Libraries", "Standard library"]] as const) {
+      await tools.getByRole("button", { name: label, exact: true }).click();
+      await audit(page, name, theme);
+    }
+  }
+});

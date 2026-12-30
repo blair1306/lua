@@ -54,6 +54,9 @@ import { GCLab } from "./GCLab";
 import { CoroutinesLab } from "./CoroutinesLab";
 import { CompilerLab } from "./CompilerLab";
 import { MemoryLab } from "./MemoryLab";
+import { MemoryObjectExplorer } from "./MemoryObjectExplorer";
+import { StandardLibraryExplorer } from "./StandardLibraryExplorer";
+import { LearningJourney, type JourneyStage } from "./LearningJourney";
 import { ComparativeExperiment, type ComparativeAction, type ComparativeEvidence } from "./ComparativeExperiment";
 import { deriveComparativeOutcome } from "../engine/comparativeOutcome";
 import { DeferredDetails } from "./DeferredDetails";
@@ -96,9 +99,9 @@ const MACHINE_THEME_KEY = "lua-lab-machine-theme";
 
 function loadMachineTheme(): "light" | "dark" {
   try {
-    return window.localStorage.getItem(MACHINE_THEME_KEY) === "light" ? "light" : "dark";
+    return window.localStorage.getItem(MACHINE_THEME_KEY) === "dark" ? "dark" : "light";
   } catch {
-    return "dark";
+    return "light";
   }
 }
 
@@ -553,6 +556,8 @@ function App() {
   const [symbolQuery, setSymbolQuery] = useState("");
   const [hoveredField, setHoveredField] = useState<{ offset: number; width: number; label: string }>();
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("machine");
+  const [quickTool, setQuickTool] = useState<"gc" | "compiler" | "coroutines" | "memory" | "stdlib" | "challenges" | "journey">();
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [editorPaneTab, setEditorPaneTab] = useState<"editor" | "compiler">("editor");
   const [conceptIndex, setConceptIndex] = useState(0);
   const [lessonStopIndex, setLessonStopIndex] = useState(0);
@@ -1086,6 +1091,7 @@ function App() {
         (memoryTarget.address !== next.address || memoryTarget.label !== next.label || memoryTarget.allocation !== next.allocation))
       setMemoryHistory((current) => [...current.slice(-19), memoryTarget]);
     setMemoryTarget(next);
+    setHexBytes([]);
     setHexAnchor(undefined);
     setHexSelectedAddress(target.address);
     hexScrollPositionRef.current = -1;
@@ -1519,7 +1525,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (workspaceMode !== "reference" && workspaceMode !== "guided" && workspaceMode !== "workbench") return;
+    if (workspaceMode !== "reference" && workspaceMode !== "guided" && workspaceMode !== "workbench"
+      && quickTool !== "stdlib" && quickTool !== "journey") return;
     if (Object.keys(sources).length) return;
     let active = true;
     void (async () => {
@@ -1540,7 +1547,7 @@ function App() {
       }
     })();
     return () => { active = false; };
-  }, [workspaceMode, sources]);
+  }, [workspaceMode, quickTool, sources]);
 
   useEffect(() => {
     let active = true;
@@ -3506,19 +3513,62 @@ function App() {
     />
   </>;
   const machineOperation = <div className="machine-v2-operation-stack">
-    <DeferredDetails className="machine-v2-investigation-tools" summary="Explore captured execution and labs">
+    <nav className="machine-v2-quick-tools" aria-label="Learning tools">
+      {([
+        ["journey", "Start here"],
+        ["gc", "GC"],
+        ["compiler", "Compiler"],
+        ["coroutines", "Coroutines"],
+        ["memory", "Memory"],
+        ["stdlib", "Libraries"],
+        ["challenges", "Challenges"],
+      ] as const).map(([id, label]) => <button key={id} type="button" onClick={() => {
+        setQuickTool(id);
+        setToolsOpen(true);
+      }} aria-current={quickTool === id ? "true" : undefined}>{label}</button>)}
+    </nav>
+    <DeferredDetails className="machine-v2-investigation-tools" summary="Explore captured execution and labs" open={toolsOpen} onOpenChange={setToolsOpen}>
       {machineExamples}
       {visualExperiment}
+      <details className="machine-v2-learning-journey" open={quickTool === "journey" ? true : undefined}
+        onToggle={(event) => { if (!event.currentTarget.open && quickTool === "journey") setQuickTool(undefined); }}>
+        <summary>Journey from source to GC</summary>
+        <LearningJourney
+          evidence={{
+            source: Boolean(code.trim()),
+            bytecode: decodedRows.length > 0 && !compileDiagnostic && !programLoadPending,
+            execution: Boolean(displayedTransition),
+            memory: blocks.length > 0,
+            gc: Boolean(gc),
+            reference: Boolean(sources["lvm.c"]),
+          }}
+          onLoadExample={() => handleCodeChange('local a = { x = 42 }\nlocal b = a\nb.x = 100\ncollectgarbage("step")\nreturn a.x')}
+          onOpenStage={(stage: JourneyStage) => {
+            if (stage === "reference") {
+              switchView("reference");
+              navigateToSource("lvm.c", 1);
+            } else if (stage === "source" || stage === "execution") {
+              setQuickTool(undefined);
+              if (stage === "execution") focusMachineArea("instructions");
+            } else {
+              setQuickTool(stage === "bytecode" ? "compiler" : stage);
+            }
+          }}
+        />
+      </details>
       {displayedTransition && <details className="machine-v2-execution-playback">
         <summary>Animate captured instruction</summary>
         <InstructionPlayback transition={displayedTransition} onReverse={() => performStep(-1)} />
       </details>}
-      <details className="machine-v2-learning-challenges">
+      <details className="machine-v2-learning-challenges" open={quickTool === "challenges" ? true : undefined}
+        onToggle={(event) => { if (!event.currentTarget.open && quickTool === "challenges") setQuickTool(undefined); }}>
         <summary>Practice with prediction challenges</summary>
         <LearningChallenges
           transition={displayedTransition ?? null}
           snapshot={snapshot ?? null}
           gc={gc ?? null}
+          source={code}
+          programLoadPending={programLoadPending}
           onLoadSource={handleCodeChange}
           onStep={() => performStep(1)}
         />
@@ -3527,9 +3577,11 @@ function App() {
       <summary>Compare two captured states</summary>
       <StateComparisonView snapshot={snapshot ?? undefined} />
     </details>
-    <details className="machine-v2-labs">
+    <details className="machine-v2-labs" open={quickTool && quickTool !== "challenges" && quickTool !== "journey" ? true : undefined}
+      onToggle={(event) => { if (!event.currentTarget.open && quickTool && quickTool !== "challenges" && quickTool !== "journey") setQuickTool(undefined); }}>
       <summary>Explore Lua internals laboratories</summary>
       <LabWorkbench
+        initialSelectedId={quickTool === "challenges" || quickTool === "journey" ? undefined : quickTool}
         limitations={[
           "Each laboratory displays only supplied runtime and ABI evidence.",
           "Unavailable fields are not inferred from formatted values or static descriptions.",
@@ -3570,8 +3622,8 @@ function App() {
             case "compiler":
               return <>
                 <CompilerFlow
-                  tokens={compilerTokens}
-                  expdescTraces={expdescTraces.map(({ trace }) => trace)}
+                  tokens={traces.filter((trace) => trace.category === "compiler" && trace.name === "token")}
+                  expdescTraces={traces.filter((trace) => trace.expdesc !== undefined)}
                   proto={activeProto}
                   instruction={displayedDecoded}
                   selectedHook={traceCursor}
@@ -3587,7 +3639,22 @@ function App() {
                 }} />
               </>;
             case "memory":
-              return <MemoryLab abi={abi} blocks={blocks} address={memoryTarget?.address} bytes={memoryTarget ? hexBytes : undefined} />;
+              return <>
+                <MemoryObjectExplorer blocks={blocks} inspection={selectedObject}
+                  selectedAddress={memoryTarget?.address ?? selectedObject?.address}
+                  onSelectAddress={(address) => {
+                    navigateMemory({ address, label: "selected allocation", size: blocks.find((block) => block.address === address)?.size ?? 16 });
+                    selectObjectTarget({ address });
+                  }} />
+                <MemoryLab abi={abi} blocks={blocks} address={memoryTarget?.address} bytes={memoryTarget && hexBytes.length ? hexBytes : undefined} />
+              </>;
+            case "stdlib":
+              return <StandardLibraryExplorer symbols={cSymbols}
+                onLoadExample={handleCodeChange}
+                onOpenSource={(file, line) => {
+                  switchView("reference");
+                  navigateToSource(file, line);
+                }} />;
           }
         }}
       />
@@ -4159,7 +4226,7 @@ function App() {
                   run: toggleTheme,
                 },
            ]} />
-           {!phoneViewport && <button type="button" aria-pressed={machineTheme === "light"} onClick={toggleTheme}>Light theme</button>}
+            {!phoneViewport && <button type="button" onClick={toggleTheme}>{machineTheme === "light" ? "Dark theme" : "Light theme"}</button>}
            {!phoneViewport && <button type="button" aria-label="Inspection back" title="Previous inspection context" data-history-version={inspectionHistoryVersion} disabled={inspectionHistoryIndexRef.current <= 0} onClick={() => moveInspectionHistory(-1)}>← Inspect</button>}
            {!phoneViewport && <button type="button" aria-label="Inspection forward" title="Next inspection context" disabled={inspectionHistoryIndexRef.current >= inspectionHistoryRef.current.length - 1} onClick={() => moveInspectionHistory(1)}>Inspect →</button>}
            {!phoneViewport && <button onClick={() => void shareWorkbench()} title="Copy a share link with source, chapter, and VM step">Share</button>}

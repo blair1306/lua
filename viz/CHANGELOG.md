@@ -1,5 +1,15 @@
 # Lua Internals Lab — Release notes
 
+## 2.0.0
+
+- **v1.7 · Find the tools:** direct Machine shortcuts for GC, Compiler, Coroutines, Memory, Libraries, Challenges and the guided journey. Light theme is now the default; saved theme preferences still win. Compiler traces are available in Machine mode, and the theme-switch button names the action it performs.
+- **v1.8 · Inspect memory:** filter captured allocations, select an address, and browse only object references returned by inspection. Raw bytes are not interpreted as pointers.
+- **v1.9 · Read the standard library:** searchable examples for eight Lua functions link to their definitions in the bundled original C source, when indexed.
+- **v2.0 · Follow the journey:** six guided stops take one program from Lua source through compiled bytecode, observed execution, memory, collector state and C source. Stops are gated on supplied evidence; progress stays in this browser tab.
+- Prediction challenges now wait for a newly captured instruction after loading the matching example before showing a verdict. The new views have mobile and light/dark contrast checks.
+
+See the [qualification record](RELEASE.md). This is a hobby project, not a formal accessibility certification.
+
 ## 1.6.0
 
 - The Machine workspace adds prediction challenges: load a small example, choose what you predict the VM will do, step, and compare your answer against the captured register, value or GC evidence.

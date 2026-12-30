@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./lab-workbench.css";
 
 export const LUA_LAB_MODULES = [
@@ -9,6 +9,7 @@ export const LUA_LAB_MODULES = [
   { id: "coroutines", title: "Coroutines", description: "Suspension and resumption." },
   { id: "compiler", title: "Compiler", description: "Compilation stages and bytecode." },
   { id: "memory", title: "Memory", description: "Runtime memory layout and values." },
+  { id: "stdlib", title: "Standard library", description: "Functions and their original C implementations." },
 ] as const;
 
 export type LuaLabModule = (typeof LUA_LAB_MODULES)[number];
@@ -28,6 +29,8 @@ export function chooseLuaLabModule(id: string, onSelect: (module: LuaLabModule) 
 }
 
 export type LabWorkbenchProps = {
+  /** Optional direct navigation into a module; the selector remains user-editable. */
+  initialSelectedId?: LuaLabModuleId;
   evidence?: LabEvidence;
   limitations?: readonly string[];
   /** Child content is rendered only for the explicitly selected module. */
@@ -35,8 +38,11 @@ export type LabWorkbenchProps = {
   onSelect?: (module: LuaLabModule) => void;
 };
 
-export function LabWorkbench({ evidence, limitations = [], renderLab, onSelect }: LabWorkbenchProps) {
+export function LabWorkbench({ evidence, limitations = [], renderLab, onSelect, initialSelectedId }: LabWorkbenchProps) {
   const [selectedId, setSelectedId] = useState<LuaLabModuleId | "">("");
+  useEffect(() => {
+    if (initialSelectedId) setSelectedId(initialSelectedId);
+  }, [initialSelectedId]);
   const selected = findLuaLabModule(selectedId);
 
   function select(id: string) {

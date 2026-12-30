@@ -14,10 +14,11 @@ test("Machine theme and pane sizes persist, and narrow layouts hide desktop spli
   await page.setViewportSize({ width: 1440, height: 900 });
   await waitReady(page);
   const shell = page.locator(".machine-shell");
-  await expect(shell).toHaveAttribute("data-machine-theme", "dark");
-  const theme = page.getByRole("button", { name: "Light theme" });
+  await expect(shell).toHaveAttribute("data-machine-theme", "light");
+  const theme = page.getByRole("button", { name: "Dark theme", exact: true });
   await theme.click();
-  await expect(theme).toHaveAttribute("aria-pressed", "true");
+  await expect(shell).toHaveAttribute("data-machine-theme", "dark");
+  await page.getByRole("button", { name: "Light theme", exact: true }).click();
   const separator = page.getByRole("separator", { name: "Resize source and bytecode" });
   const source = page.locator('[data-machine-area="editor"]');
   const initialWidth = (await source.boundingBox())!.width;

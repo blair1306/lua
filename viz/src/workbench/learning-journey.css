@@ -1,0 +1,12 @@
+.learning-journey { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--border-hairline); border-radius: 6px; background: var(--bg-surface); color: var(--ink-primary); }
+.learning-journey header { display: grid; gap: 6px; }
+.learning-journey h2, .learning-journey h3, .learning-journey p { margin: 0; }
+.learning-journey p, .learning-journey [role="status"] { color: var(--ink-secondary); }
+.learning-journey ol { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.learning-journey li { display: grid; gap: 6px; padding: 8px; border-left: 3px solid var(--border-strong); background: var(--bg-subtle); }
+.learning-journey li[data-evidence="available"] { border-left-color: var(--state-write-ink); }
+.learning-journey li div { display: flex; flex-wrap: wrap; gap: 6px; }
+.learning-journey button { min-height: 36px; width: fit-content; padding: 5px 9px; border: 1px solid var(--border-hairline); border-radius: 4px; background: var(--bg-surface); color: var(--ink-primary); cursor: pointer; font: inherit; }
+.learning-journey button:disabled { color: var(--ink-secondary); cursor: not-allowed; }
+.learning-journey button[aria-pressed="true"] { border-color: var(--ink-link); background: var(--bg-selected); }
+.learning-journey button:focus-visible { outline: 2px solid var(--ink-link); outline-offset: 2px; }

@@ -1,0 +1,64 @@
+.memory-object-explorer {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+}
+.memory-object-explorer h2, .memory-object-explorer h3, .memory-object-explorer p { margin: 0; }
+.memory-object-explorer header p, .memory-object-explorer > p { color: var(--ink-secondary); }
+.memory-object-explorer label { display: grid; gap: 4px; }
+.memory-object-explorer input {
+  min-height: 36px;
+  padding: 5px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font: inherit;
+}
+.memory-object-explorer ul { padding: 0; margin: 0; list-style: none; }
+.memory-object-explorer__blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+}
+.memory-object-explorer li button {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.memory-object-explorer li button[aria-pressed="true"] { border-color: var(--ink-link); background: var(--bg-selected); }
+.memory-object-explorer li button:focus-visible, .memory-object-explorer input:focus-visible {
+  outline: 2px solid var(--ink-link);
+  outline-offset: 2px;
+}
+.memory-object-explorer li button span, .memory-object-explorer section li > span { color: var(--ink-secondary); }
+.memory-object-explorer section { display: grid; gap: 5px; }
+.memory-object-explorer__graph { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.memory-object-explorer__graph .memory-object-explorer__node {
+  display: grid;
+  gap: 3px;
+  padding: 8px;
+  border: 2px solid var(--ink-link);
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+.memory-object-explorer__graph ul { display: grid; gap: 5px; }
+.memory-object-explorer__graph li { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.memory-object-explorer__graph li > span:first-child { font-size: 1.3em; color: var(--ink-link); }
