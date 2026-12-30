@@ -19,17 +19,20 @@ export function MetamethodsLab({
 
     <section aria-labelledby="metamethods-runtime-title">
       <h3 id="metamethods-runtime-title">Runtime evidence</h3>
-      {evidence.length ? <ol>
-        {evidence.map((transition) => <li key={transition.id}>
-          <strong>Step {transition.step}: {transition.operation === "called" ? "call observed" : "transition evidence"}</strong>
-          <p>{transition.description || "No transition description supplied."}</p>
-          {transition.branches.length > 0 && <ul aria-label={`Branches at step ${transition.step}`}>
-            {transition.branches.map((branch, index) => <li key={`${branch.label}-${index}`}>
-              {branch.label}: {branch.outcome}{branch.detail ? ` — ${branch.detail}` : ""}
-            </li>)}
-          </ul>}
-        </li>)}
-      </ol> : <p>No call, fallback, or branch evidence supplied.</p>}
+      {evidence.length ? <>
+        <p>{evidence.length} captured step{evidence.length === 1 ? "" : "s"} with call/branch evidence.</p>
+        <ol className="metamethods-lab-timeline" aria-label="Metamethod dispatch evidence">
+          {evidence.map((transition) => <li key={transition.id}>
+            <strong>Step {transition.step}: {transition.operation === "called" ? "call observed" : "transition evidence"}</strong>
+            <p>{transition.description || "No transition description supplied."}</p>
+            {transition.branches.length > 0 && <ul aria-label={`Branches at step ${transition.step}`}>
+              {transition.branches.map((branch, index) => <li key={`${branch.label}-${index}`}>
+                {branch.label}: {branch.outcome}{branch.detail ? ` — ${branch.detail}` : ""}
+              </li>)}
+            </ul>}
+          </li>)}
+        </ol>
+      </> : <p>No call, fallback, or branch evidence supplied. Metamethod dispatch cannot be established from these records.</p>}
       <h4>Trace records</h4>
       {traces.length ? <ul>
         {traces.map((trace, index) => <li key={`${trace.hook}-${index}`}>

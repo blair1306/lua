@@ -1,3 +1,4 @@
+import { useState } from "react";
 import "./machine-welcome.css";
 
 export type MachineExample = {
@@ -6,6 +7,20 @@ export type MachineExample = {
   description: string;
   source: string;
 };
+
+const SAVED_KEY = "lua-lab-saved-examples";
+type SavedExample = { id: string; title: string; source: string; savedAt: number };
+function loadSaved(): SavedExample[] {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(SAVED_KEY) ?? "[]") as unknown;
+    return Array.isArray(value) ? value.filter((item): item is SavedExample =>
+      Boolean(item && typeof item === "object" && typeof (item as SavedExample).id === "string"
+        && typeof (item as SavedExample).title === "string" && typeof (item as SavedExample).source === "string")) : [];
+  } catch { return []; }
+}
+function storeSaved(items: SavedExample[]) {
+  try { window.localStorage.setItem(SAVED_KEY, JSON.stringify(items.slice(0, 12))); } catch { /* local only */ }
+}
 
 /** Small, self-contained examples intended for explicit insertion into the editor. */
 export const MACHINE_WELCOME_EXAMPLES: readonly MachineExample[] = [
@@ -57,6 +72,8 @@ export function MachineWelcome({
   onChooseExample,
 }: MachineWelcomeProps) {
   const failed = compileState === "error" || Boolean(compileError);
+  const [saved, setSaved] = useState<SavedExample[]>(loadSaved);
+  const [saveName, setSaveName] = useState("");
   const status = failed
     ? `Compile error${compileError ? `: ${compileError}` : "."}`
     : compileState === "compiling"
@@ -98,6 +115,28 @@ export function MachineWelcome({
             </button>
           ))}
         </div>
+        <details className="machine-welcome-saved">
+          <summary>Saved examples</summary>
+          <p>Save the current editor source locally for later. Nothing is uploaded.</p>
+          <div className="machine-welcome-saved-row">
+            <input aria-label="Saved example name" value={saveName} onChange={(event) => setSaveName(event.target.value)} placeholder="Example name" />
+            <button type="button" onClick={() => {
+              const title = saveName.trim() || `Example ${saved.length + 1}`;
+              const next = [{ id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, title, source: programText, savedAt: Date.now() }, ...saved].slice(0, 12);
+              setSaved(next); storeSaved(next); setSaveName("");
+            }}>Save current source</button>
+          </div>
+          {saved.length ? <ul className="machine-welcome-saved-list" aria-label="Saved examples">
+            {saved.map((item) => <li key={item.id}>
+              <button type="button" onClick={() => onChooseExample({ id: item.id, title: item.title, description: "Saved locally", source: item.source })}>
+                <strong>{item.title}</strong><span>{item.source.slice(0, 48).replace(/\s+/g, " ")}{item.source.length > 48 ? "…" : ""}</span>
+              </button>
+              <button type="button" className="machine-welcome-saved-delete" aria-label={`Delete ${item.title}`} onClick={() => {
+                const next = saved.filter((entry) => entry.id !== item.id); setSaved(next); storeSaved(next);
+              }}>Delete</button>
+            </li>)}
+          </ul> : <p className="machine-welcome-hint">No saved examples yet.</p>}
+        </details>
       </div>
     </section>
   );

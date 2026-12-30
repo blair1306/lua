@@ -3,3 +3,9 @@
 .tables-lab-partitions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .tables-lab-partitions section { display: grid; align-content: start; gap: 0.4rem; }
 .tables-lab button { text-align: left; }
+.tables-lab-bar { display: flex; min-height: 28px; border: 1px solid var(--border-hairline); border-radius: 4px; overflow: hidden; background: var(--bg-subtle); }
+.tables-lab-bar-array, .tables-lab-bar-hash { display: flex; align-items: center; justify-content: center; min-width: 0; padding: 2px 6px; font-size: 0.85em; color: var(--ink-primary); }
+.tables-lab-bar-array { background: color-mix(in srgb, var(--bg-selected) 80%, var(--bg-surface)); border-right: 1px solid var(--border-hairline); }
+.tables-lab-bar-hash { background: color-mix(in srgb, var(--state-pc-bg) 70%, var(--bg-surface)); }
+.tables-lab-bar span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tables-lab-counts { color: var(--ink-secondary); }
