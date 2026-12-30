@@ -103,8 +103,11 @@ async function waitReady(page: Page) {
 }
 
 async function openLabs(page: Page) {
-  await page.getByText("Explore captured execution and labs", { exact: true }).click();
-  await page.getByText("Explore Lua internals laboratories", { exact: true }).click();
+  const tools = page.locator("details.machine-v2-investigation-tools");
+  if ((await tools.getAttribute("open")) === null) await page.getByText("Explore captured execution and labs", { exact: true }).click();
+  const labs = page.getByText("Explore Lua internals laboratories", { exact: true });
+  const labsDetails = page.locator("details.machine-v2-labs");
+  if ((await labsDetails.getAttribute("open")) === null) await labs.click();
 }
 
 test("interactive GC flow renders captured evidence", async ({ page }) => {
@@ -149,8 +152,10 @@ test("interactive coroutine flow renders captured evidence", async ({ page }) =>
 test("prediction challenges load an example and compare against captured evidence", async ({ page }) => {
   test.setTimeout(60_000);
   await waitReady(page);
-  await page.getByText("Explore captured execution and labs", { exact: true }).click();
-  await page.getByText("Practice with prediction challenges", { exact: true }).click();
+  const tools = page.locator("details.machine-v2-investigation-tools");
+  if ((await tools.getAttribute("open")) === null) await page.getByText("Explore captured execution and labs", { exact: true }).click();
+  const challengesDetails = page.locator("details.machine-v2-learning-challenges");
+  if ((await challengesDetails.getAttribute("open")) === null) await page.getByText("Practice with prediction challenges", { exact: true }).click();
   const challenges = page.locator(".learning-challenges");
   await expect(challenges.getByRole("heading", { name: "Predict, then check captured evidence" })).toBeVisible();
   await expect(challenges.getByRole("group", { name: "Learning challenges" }).getByRole("button").first()).toBeVisible();

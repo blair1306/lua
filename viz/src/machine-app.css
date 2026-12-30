@@ -356,6 +356,7 @@
   font: inherit;
 }
 .machine-v2-quick-tools button[aria-current="true"] { border-color: var(--ink-link); background: var(--bg-selected); }
+.machine-v2-quick-tools button.machine-v2-quick-tools-primary { border-color: var(--ink-link); background: color-mix(in srgb, var(--bg-selected) 70%, var(--bg-surface)); font-weight: 700; }
 .machine-v2-quick-tools button:focus-visible { outline: 2px solid var(--ink-link); outline-offset: 2px; }
 @media (max-width: 820px) {
   .machine-v2-quick-tools button { min-height: 44px; }

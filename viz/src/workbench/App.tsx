@@ -556,8 +556,8 @@ function App() {
   const [symbolQuery, setSymbolQuery] = useState("");
   const [hoveredField, setHoveredField] = useState<{ offset: number; width: number; label: string }>();
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("machine");
-  const [quickTool, setQuickTool] = useState<"gc" | "compiler" | "coroutines" | "memory" | "stdlib" | "challenges" | "journey">();
-  const [toolsOpen, setToolsOpen] = useState(false);
+  const [quickTool, setQuickTool] = useState<"gc" | "compiler" | "coroutines" | "memory" | "stdlib" | "challenges" | "journey" | undefined>("journey");
+  const [toolsOpen, setToolsOpen] = useState(true);
   const [editorPaneTab, setEditorPaneTab] = useState<"editor" | "compiler">("editor");
   const [conceptIndex, setConceptIndex] = useState(0);
   const [lessonStopIndex, setLessonStopIndex] = useState(0);
@@ -3461,12 +3461,19 @@ function App() {
       />
       : null;
   const firstBytecode = !compileDiagnostic && !programLoadPending ? decodedRows[0] : undefined;
+  const explainDecoded = displayedDecoded ?? liveDecoded;
   const machineOperationEvidence = atProgramStart && firstBytecode ? <section className="machine-entry-instruction" aria-label="First instruction">
     <span>COMPILED BYTECODE · NOT YET EXECUTED</span>
     <div><small>PC {firstBytecode.pc}</small> <strong>{firstBytecode.decoded.name}</strong></div>
     <code>{describeInstruction(firstBytecode.decoded).expression}</code>
-    <p>Step to capture the first operation and its effects.</p>
+    <p>{describeInstruction(firstBytecode.decoded).summary} Step to capture the first operation and its effects.</p>
   </section> : <>
+    {explainDecoded && <section className="machine-entry-instruction" aria-label="Instruction explanation">
+      <span>{displayedTransition ? "CURRENT INSTRUCTION" : "NEXT INSTRUCTION"}</span>
+      <div><small>PC {displayedTransition?.pc ?? frame?.pc ?? "?"}</small> <strong>{explainDecoded.name}</strong></div>
+      <code>{describeInstruction(explainDecoded).expression}</code>
+      <p>{describeInstruction(explainDecoded).summary}</p>
+    </section>}
     {displayedTransition && <InstructionVisual instruction={displayedDecoded} transition={displayedTransition}
       onInspectRegister={liveRegisterEvidence ? (register) => {
         setSelectedRegister(register);
@@ -3522,15 +3529,16 @@ function App() {
         ["memory", "Memory"],
         ["stdlib", "Libraries"],
         ["challenges", "Challenges"],
-      ] as const).map(([id, label]) => <button key={id} type="button" onClick={() => {
+      ] as const).map(([id, label]) => <button key={id} type="button" className={id === "journey" ? "machine-v2-quick-tools-primary" : undefined} onClick={() => {
         setQuickTool(id);
         setToolsOpen(true);
+        setNarrowWorkspaceTab("operation");
       }} aria-current={quickTool === id ? "true" : undefined}>{label}</button>)}
     </nav>
     <DeferredDetails className="machine-v2-investigation-tools" summary="Explore captured execution and labs" open={toolsOpen} onOpenChange={setToolsOpen}>
       {machineExamples}
       {visualExperiment}
-      <details className="machine-v2-learning-journey" open={quickTool === "journey" ? true : undefined}
+      <details className="machine-v2-learning-journey" open={quickTool === "journey" || quickTool === undefined ? true : undefined}
         onToggle={(event) => { if (!event.currentTarget.open && quickTool === "journey") setQuickTool(undefined); }}>
         <summary>Journey from source to GC</summary>
         <LearningJourney

@@ -46,17 +46,21 @@ export function MemoryObjectExplorer({ blocks, inspection, selectedAddress, onSe
       {!matched ? <p>Object inspection unavailable for this address. Select a captured object to request references.</p>
         : references.length ? <div className="memory-object-explorer__graph" aria-label="Captured object graph">
           <div className="memory-object-explorer__node" aria-label="Selected object">
-            <strong>{inspection.kind}</strong> <code>{addressText(inspection.address)}</code>
+            <small>Selected object</small>
+            <strong>{inspection.kind}</strong>
+            <code>{addressText(inspection.address)}</code>
           </div>
-          <ul>{references.map((ref, index) =>
-            <li key={`${ref.objectId}-${ref.relationship}-${index}`}>
-              <span aria-label={index < outgoing.length ? "Outgoing reference" : "Incoming reference"}>
-                {index < outgoing.length ? "→" : "←"}
-              </span>
-              <button type="button" onClick={() => onSelectAddress(ref.address)}>
-                <strong>{ref.relationship}</strong> · {ref.label} · <code>{addressText(ref.address)}</code>
-              </button>{ref.source && <span> · {ref.source}</span>}
-            </li>)}</ul>
+          <ul aria-label="Object references">
+            {references.map((ref, index) => {
+              const direction = index < outgoing.length ? "Outgoing reference" : "Incoming reference";
+              return <li key={`${ref.objectId}-${ref.relationship}-${index}`}>
+                <span aria-label={direction} title={direction}>{index < outgoing.length ? "→" : "←"}</span>
+                <button type="button" onClick={() => onSelectAddress(ref.address)}>
+                  <strong>{ref.relationship}</strong> · {ref.label} · <code>{addressText(ref.address)}</code>
+                </button>{ref.source && <span className="memory-object-explorer__source"> · {ref.source}</span>}
+              </li>;
+            })}
+          </ul>
         </div> : <p>No references were supplied for this object; this does not prove it is unreachable.</p>}
       {matched && inspection?.truncated && <p>Object inspection is truncated; other references may exist.</p>}
     </section>

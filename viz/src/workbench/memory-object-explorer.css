@@ -31,7 +31,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 3px 8px;
-  width: 100%;
   min-height: 36px;
   padding: 6px;
   border: 1px solid var(--border-hairline);
@@ -43,6 +42,8 @@
   text-align: left;
   overflow-wrap: anywhere;
 }
+.memory-object-explorer__blocks li button { width: 100%; }
+.memory-object-explorer__graph li button { width: auto; flex: 1 1 12rem; }
 .memory-object-explorer li button[aria-pressed="true"] { border-color: var(--ink-link); background: var(--bg-selected); }
 .memory-object-explorer li button:focus-visible, .memory-object-explorer input:focus-visible {
   outline: 2px solid var(--ink-link);
@@ -54,11 +55,18 @@
 .memory-object-explorer__graph .memory-object-explorer__node {
   display: grid;
   gap: 3px;
+  min-width: 140px;
   padding: 8px;
   border: 2px solid var(--ink-link);
   border-radius: 5px;
+  background: var(--bg-selected);
   overflow-wrap: anywhere;
 }
-.memory-object-explorer__graph ul { display: grid; gap: 5px; }
+.memory-object-explorer__graph .memory-object-explorer__node small { color: var(--ink-secondary); }
+.memory-object-explorer__graph ul { display: grid; gap: 5px; flex: 1 1 260px; }
 .memory-object-explorer__graph li { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.memory-object-explorer__graph li > span:first-child { font-size: 1.3em; color: var(--ink-link); }
+.memory-object-explorer__graph li > span:first-child { min-width: 1em; font-size: 1.3em; color: var(--ink-link); }
+.memory-object-explorer__source { font-size: 0.85em; }
+@media (max-width: 820px) {
+  .memory-object-explorer button, .memory-object-explorer input { min-height: 44px; }
+}
