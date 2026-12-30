@@ -38,6 +38,15 @@ test("Memory explorer selects captured allocations and the library catalog opens
   await expect(page.getByRole("navigation", { name: "Workspace view" })).toContainText("Reference");
 });
 
+test("the nested laboratory selector loads the library source index too", async ({ page }) => {
+  await waitReady(page);
+  await openLabs(page);
+  await page.getByLabel("Laboratory module").selectOption("stdlib");
+  const catalog = page.getByRole("region", { name: "Standard library internals" });
+  const math = catalog.getByRole("listitem").filter({ hasText: "math.sin" });
+  await expect(math.getByRole("button", { name: "Open C implementation" })).toBeEnabled({ timeout: 15_000 });
+});
+
 test("the guided journey never marks an unobserved execution complete", async ({ page }) => {
   await waitReady(page);
   await page.getByRole("navigation", { name: "Learning tools" }).getByRole("button", { name: "Start here" }).click();

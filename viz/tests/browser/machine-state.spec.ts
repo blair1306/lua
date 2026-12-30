@@ -346,8 +346,8 @@ test.describe("phone touch layout", () => {
     await expect(page.getByRole("tab", { name: "Changes" })).toBeHidden();
 
     await page.getByRole("button", { name: "More", exact: true }).tap();
-    await page.getByRole("button", { name: /^Switch to light theme/ }).tap();
-    await expect(page.locator(".machine-shell")).toHaveAttribute("data-machine-theme", "light");
+    await page.getByRole("button", { name: /^Switch to dark theme/ }).tap();
+    await expect(page.locator(".machine-shell")).toHaveAttribute("data-machine-theme", "dark");
     await expect(page.getByRole("button", { name: "More", exact: true })).toBeFocused();
   });
 

@@ -3582,6 +3582,10 @@ function App() {
       <summary>Explore Lua internals laboratories</summary>
       <LabWorkbench
         initialSelectedId={quickTool === "challenges" || quickTool === "journey" ? undefined : quickTool}
+        onSelect={(module) => {
+          setQuickTool(module.id === "gc" || module.id === "compiler" || module.id === "coroutines"
+            || module.id === "memory" || module.id === "stdlib" ? module.id : undefined);
+        }}
         limitations={[
           "Each laboratory displays only supplied runtime and ABI evidence.",
           "Unavailable fields are not inferred from formatted values or static descriptions.",
